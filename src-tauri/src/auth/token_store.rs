@@ -1,6 +1,6 @@
 use keyring::{Entry, Error};
 
-const SERVICE: &str = "id.co.excellent.lettra";
+const SERVICE: &str = "id.web.afatyo.lettra";
 
 fn entry(email: &str) -> Result<Entry, String> {
     Entry::new(SERVICE, email).map_err(|e| e.to_string())
