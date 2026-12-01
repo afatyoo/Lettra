@@ -36,13 +36,14 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
   const [collapsed, setCollapsed] = useState(false);
   const [confirm, setConfirm] = useState<"destroy" | "logout" | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [limit, setLimit] = useState(500);
   const viewRef = useRef(view);
   viewRef.current = view;
 
   const reload = useCallback(() => {
     const v = viewRef.current;
-    backend.snapshot(v).then((s) => { if (viewRef.current === v) setData(s); }).catch((e) => setNotice(String(e)));
-  }, [backend]);
+    backend.snapshot(v, limit).then((s) => { if (viewRef.current === v) setData(s); }).catch((e) => setNotice(String(e)));
+  }, [backend, limit]);
 
   useEffect(() => { reload(); }, [view, reload]);
   useEffect(() => backend.subscribe(reload, setStatus), [backend, reload]);
@@ -289,7 +290,14 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
             );
           })}
           {backend.live && !query && activeId && (
-            <button className="more" onClick={() => backend.loadOlder(activeId).then((n) => n === 0 && setNotice("Tidak ada email yang lebih lama.")).catch(fail)}>Muat email lama</button>
+            <button className="more" onClick={() => {
+              backend.loadOlder(activeId)
+                .then((n) => {
+                  if (data.emails.length >= limit) setLimit((old) => old + 500);
+                  if (n === 0) setNotice("Tidak ada email yang lebih lama.");
+                })
+                .catch(fail);
+            }}>Muat email lama</button>
           )}
         </div>
       </section>

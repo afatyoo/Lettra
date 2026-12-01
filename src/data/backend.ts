@@ -24,7 +24,7 @@ export interface Backend {
   account: string;
   live: boolean;
   labels: Label[];
-  snapshot(view: View): Promise<Snapshot>;
+  snapshot(view: View, limit?: number): Promise<Snapshot>;
   subscribe(onChange: () => void, onStatus: (s: Status) => void): () => void;
   open(id: string, allowRemote: boolean): Promise<Opened>;
   action(kind: Action, id: string, value?: boolean, mailbox?: string): Promise<void>;
@@ -45,7 +45,7 @@ export function liveBackend(account: string): Backend {
     account,
     live: true,
     labels: [],
-    snapshot: (v) => invoke("snapshot", { mailbox: v.mailbox, starred: !!v.starred }),
+    snapshot: (v, limit) => invoke("snapshot", { mailbox: v.mailbox, starred: !!v.starred, limit: limit ?? null }),
     subscribe(onChange, onStatus) {
       const offs = [listen("changed", onChange), listen<Status>("status", (e) => onStatus(e.payload))];
       return () => offs.forEach((p) => p.then((off) => off()));
@@ -79,7 +79,7 @@ export function demoBackend(): Backend {
     account: "uji@lettra.test",
     live: false,
     labels: sampleLabels,
-    async snapshot(v) {
+    async snapshot(v, limit) {
       const mailbox = v.mailbox ?? "inbox";
       return {
         folders: sampleFolders.map((f) => ({
@@ -89,7 +89,8 @@ export function demoBackend(): Backend {
         })),
         emails: emails
           .filter((m) => (v.starred ? m.flagged : v.label ? m.labels?.includes(v.label) : m.mailboxIds.includes(mailbox)))
-          .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt)),
+          .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt))
+          .slice(0, limit ?? 500),
         outbox: [],
         addresses: [...new Set(emails.map((m) => m.fromEmail))],
       };

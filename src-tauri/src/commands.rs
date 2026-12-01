@@ -184,14 +184,16 @@ pub async fn logout(app: AppHandle, state: State<'_, AppState>) -> Result<(), St
 }
 
 #[tauri::command]
-pub fn snapshot(state: State<'_, AppState>, mailbox: Option<String>, starred: bool) -> Result<Snapshot, String> {
+pub fn snapshot(state: State<'_, AppState>, mailbox: Option<String>, starred: bool, limit: Option<u32>) -> Result<Snapshot, String> {
     let a = active(&state)?;
     let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
     let folders = db.mailboxes()?;
     let mailbox = mailbox.or_else(|| folders.iter().find(|f| f.role.as_deref() == Some("inbox")).map(|f| f.id.clone()));
+    // Batas tampilan bisa dinaikkan lewat "Muat email lama"; dijaga supaya tidak kebesaran.
+    let limit = limit.unwrap_or(500).clamp(50, 20_000) as usize;
     let emails = match (starred, mailbox) {
-        (true, _) => db.flagged(500)?,
-        (false, Some(id)) => db.emails_in(&id, 500)?,
+        (true, _) => db.flagged(limit)?,
+        (false, Some(id)) => db.emails_in(&id, limit)?,
         (false, None) => Vec::new(),
     };
     let outbox = db
