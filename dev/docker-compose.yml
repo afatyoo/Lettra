@@ -1,0 +1,13 @@
+services:
+  stalwart:
+    image: stalwartlabs/stalwart:v1
+    container_name: lettra-stalwart
+    init: true
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - etc:/etc/stalwart
+      - data:/var/lib/stalwart
+volumes:
+  etc:
+  data:
