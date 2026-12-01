@@ -28,6 +28,8 @@ pub fn run() {
             commands::search,
             commands::save_attachment,
             commands::open_link,
+            commands::settings,
+            commands::set_setting,
         ])
         .run(tauri::generate_context!())
         .expect("gagal menjalankan Lettra");

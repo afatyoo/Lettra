@@ -5,6 +5,7 @@ use crate::store::{Attachment, Email, Mailbox};
 use crate::{auth, discovery, sanitize, sync};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -332,6 +333,41 @@ pub fn open_link(app: AppHandle, url: String) -> Result<(), String> {
         return Err("Jenis tautan ini tidak dibuka".into());
     }
     app.opener().open_url(parsed.as_str(), None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Setelan yang disimpan per akun di tabel `meta`.
+const SETTING_KEYS: [&str; 1] = ["signature"];
+const SETTING_MAX: usize = 500;
+
+#[tauri::command]
+pub fn settings(state: State<'_, AppState>) -> Result<BTreeMap<String, String>, String> {
+    let a = active(&state)?;
+    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    let mut out = BTreeMap::new();
+    for key in SETTING_KEYS {
+        if let Some(value) = db.meta(key)? {
+            out.insert(key.to_string(), value);
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Result<(), String> {
+    if !SETTING_KEYS.contains(&key.as_str()) {
+        return Err("Setelan tidak dikenal".into());
+    }
+    if value.chars().count() > SETTING_MAX {
+        return Err(format!("Setelan paling banyak {SETTING_MAX} karakter"));
+    }
+    let a = active(&state)?;
+    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    if value.trim().is_empty() {
+        db.remove_meta(&key)?;
+    } else {
+        db.set_meta(&key, &value)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

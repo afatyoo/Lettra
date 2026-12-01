@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   IconAlertOctagon, IconArchive, IconArrowBackUp, IconArrowBackUpDouble, IconArrowForwardUp, IconBookmark, IconFileText,
   IconFolder, IconInbox, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
-  IconPaperclip, IconRefresh, IconSearch, IconSend, IconStar, IconTrash, IconX,
+  IconPaperclip, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
 } from "@tabler/icons-react";
 import type { Backend, Email, Opened, Snapshot, Status, View } from "../data/backend";
 import { Composer, draftKey, emptyDraft, escapeHtml, type Draft } from "./Composer";
@@ -31,6 +31,8 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
   const [draft, setDraft] = useState<Draft | null>(null);
   const [status, setStatus] = useState<Status>({ offline: false, needLogin: false, message: null });
   const [notice, setNotice] = useState("");
+  const [signature, setSignature] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [confirm, setConfirm] = useState<"destroy" | "logout" | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -44,6 +46,9 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
 
   useEffect(() => { reload(); }, [view, reload]);
   useEffect(() => backend.subscribe(reload, setStatus), [backend, reload]);
+  useEffect(() => {
+    backend.settings().then((s) => setSignature(s.signature ?? "")).catch(() => {});
+  }, [backend]);
 
   useEffect(() => {
     if (!query.trim()) { setResults(null); return; }
@@ -102,9 +107,15 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
     setConfirm(null);
   }
 
+  function signatureHtml() {
+    const text = signature.trim();
+    if (!text) return "";
+    return `<p><br></p><div style="color:#6b7280">--<br>${escapeHtml(text).replace(/\n/g, "<br>")}</div>`;
+  }
+
   function compose() {
     const saved = localStorage.getItem(draftKey(backend.account));
-    setDraft(saved ? JSON.parse(saved) : emptyDraft);
+    setDraft(saved ? JSON.parse(saved) : { ...emptyDraft, html: signatureHtml() });
   }
   function quoted(m: Email) {
     const text = content?.text || m.preview;
@@ -120,16 +131,22 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
       to,
       cc: all ? [...(mine ? [] : notMe(selected.to)), ...notMe(selected.cc)].join(", ") : "",
       subject: /^re:/i.test(selected.subject) ? selected.subject : `Re: ${selected.subject}`,
-      html: quoted(selected),
+      html: signatureHtml() + quoted(selected),
       inReplyTo: content?.messageId || null,
     });
   }
+  function saveSignature() {
+    backend.setSetting("signature", signature)
+      .then(() => { setSettingsOpen(false); setNotice("Tanda tangan disimpan"); })
+      .catch(fail);
+  }
+
   function forward() {
     if (!selected) return;
     // Lampiran asli ikut diteruskan. Blob-nya sudah ada di akun yang sama,
     // jadi cukup kirim blobId-nya dan server memakai ulang tanpa upload lagi.
     const files = (content?.attachments ?? []).map((a) => ({ name: a.name, mime: a.mime, data: "", blobId: a.blobId }));
-    setDraft({ ...emptyDraft, subject: `Fwd: ${selected.subject}`, html: quoted(selected), files });
+    setDraft({ ...emptyDraft, subject: `Fwd: ${selected.subject}`, html: signatureHtml() + quoted(selected), files });
   }
 
   useEffect(() => {
@@ -213,6 +230,9 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
             </div>
           )}
           {status.message && <p className="status" role="status">{status.offline ? "Offline. " : ""}{status.message}</p>}
+          <button className="nav-item" title="Pengaturan" onClick={() => setSettingsOpen(true)}>
+            <IconSettings size={17} /> <span>Pengaturan</span>
+          </button>
           <button className="nav-item" title="Keluar" onClick={logout}>
             <IconLogout size={17} /> <span>{confirm === "logout" ? "Yakin? Cache dihapus" : status.needLogin ? "Masuk lagi" : "Keluar"}</span>
           </button>
@@ -302,6 +322,25 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
           <div className="placeholder"><div><IconMail size={44} stroke={1.2} /><p>Pilih email untuk dibaca</p></div></div>
         )}
       </section>
+
+      {settingsOpen && (
+        <div className="composer settings" role="dialog" aria-label="Pengaturan tanda tangan">
+          <div className="composer-head">
+            <b>Tanda tangan<small>ditempel otomatis</small></b>
+            <button className="icon-btn" aria-label="Tutup" onClick={() => setSettingsOpen(false)}><IconX size={16} /></button>
+          </div>
+          <div className="settings-body">
+            <textarea value={signature} onChange={(e) => setSignature(e.target.value)} rows={6}
+              aria-label="Isi tanda tangan" placeholder={"Nama lengkap\nJabatan · Kantor"} />
+            <p className="note">Paling banyak 500 karakter. Ditempel di email baru, balasan, dan teruskan.</p>
+          </div>
+          <div className="composer-foot">
+            <button className="send" onClick={saveSignature}>Simpan</button>
+            <span className="grow" />
+            <button className="icon-btn" aria-label="Kosongkan tanda tangan" title="Kosongkan" onClick={() => setSignature("")}><IconTrash size={16} /></button>
+          </div>
+        </div>
+      )}
 
       {draft && <Composer key={draft.subject + draft.to + draft.inReplyTo} draft={draft} backend={backend} addresses={data.addresses} onClose={() => setDraft(null)} />}
     </div>

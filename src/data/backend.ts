@@ -34,6 +34,8 @@ export interface Backend {
   search(query: string): Promise<Email[]>;
   saveAttachment(emailId: string, blobId: string): Promise<string>;
   openLink(url: string): Promise<void>;
+  settings(): Promise<Record<string, string>>;
+  setSetting(key: string, value: string): Promise<void>;
   sync(): Promise<void>;
   logout(): Promise<void>;
 }
@@ -56,6 +58,8 @@ export function liveBackend(account: string): Backend {
     search: (query) => invoke("search", { query }),
     saveAttachment: (emailId, blobId) => invoke("save_attachment", { emailId, blobId }),
     openLink: (url) => invoke("open_link", { url }),
+    settings: () => invoke("settings"),
+    setSetting: (key, value) => invoke("set_setting", { key, value }),
     sync: () => invoke("sync_now"),
     logout: () => invoke("logout"),
   };
@@ -69,6 +73,7 @@ export function demoBackend(): Backend {
     hasAttachment: m.attachments.length > 0, mailboxIds: [m.folderId], labels: m.labels,
   }));
   let changed = () => {};
+  const settings: Record<string, string> = {};
   const find = (id: string) => sampleMessages.find((m) => m.id === id);
   return {
     account: "uji@lettra.test",
@@ -111,6 +116,8 @@ export function demoBackend(): Backend {
     },
     async saveAttachment() { throw "Mode contoh: tidak ada berkas."; },
     async openLink() {},
+    async settings() { return { ...settings }; },
+    async setSetting(key, value) { if (value.trim()) settings[key] = value; else delete settings[key]; },
     async sync() {},
     async logout() {},
   };
