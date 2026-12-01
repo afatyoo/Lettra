@@ -1,5 +1,5 @@
 export function MailFrame({ html, allowRemote }: { html: string; allowRemote: boolean }) {
   const img = allowRemote ? "data: https:" : "data:";
-  const doc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src ${img}">${html}`;
-  return <iframe title="Isi email" sandbox="" srcDoc={doc} style={{ width: "100%", minHeight: 280, border: 0, background: "#fff", borderRadius: 4 }} />;
+  const doc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src ${img}"><style>body{font:14px/1.6 system-ui,sans-serif;color:#16181d;margin:8px 2px;overflow-wrap:anywhere}img{max-width:100%;height:auto}</style>${html}`;
+  return <iframe title="Isi email" className="mail-body" sandbox="" srcDoc={doc} />;
 }

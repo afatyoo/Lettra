@@ -1,59 +1,132 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  IconAlertOctagon, IconArchive, IconArrowBackUp, IconArrowForwardUp, IconBookmark, IconDots, IconDownload,
-  IconFile, IconFileText, IconFolder, IconInbox, IconLayoutSidebarLeftCollapse, IconMail, IconMaximize,
-  IconMinus, IconMoodSmile, IconPaperclip, IconPhoto, IconPlus, IconSearch, IconSend, IconSettings,
-  IconStar, IconTag, IconTrash, IconX, IconArrowBackUpDouble, IconLogout,
+  IconAlertOctagon, IconArchive, IconArrowBackUp, IconArrowBackUpDouble, IconArrowForwardUp, IconBookmark, IconFileText,
+  IconFolder, IconInbox, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
+  IconPaperclip, IconRefresh, IconSearch, IconSend, IconStar, IconTrash, IconX,
 } from "@tabler/icons-react";
-import type { Folder, FolderRole, Label, Message } from "../data/sample";
-import { MailFrame } from "../MailFrame";
-import { avatarColor, initials, longTime, shortTime } from "./format";
+import type { Backend, Email, Opened, Snapshot, Status, View } from "../data/backend";
+import { Composer, draftKey, emptyDraft, escapeHtml, type Draft } from "./Composer";
+import { Avatar, Reader } from "./Reader";
+import { longTime, shortTime } from "./format";
 
-const ICONS: Record<NonNullable<FolderRole>, typeof IconInbox> = {
-  inbox: IconInbox, drafts: IconFileText, sent: IconSend, archive: IconArchive, junk: IconAlertOctagon, trash: IconTrash,
+const ROLES: Record<string, { name: string; icon: typeof IconInbox; order: number }> = {
+  inbox: { name: "Kotak Masuk", icon: IconInbox, order: 0 },
+  drafts: { name: "Draft", icon: IconFileText, order: 1 },
+  sent: { name: "Terkirim", icon: IconSend, order: 2 },
+  archive: { name: "Arsip", icon: IconArchive, order: 3 },
+  junk: { name: "Junk", icon: IconAlertOctagon, order: 4 },
+  trash: { name: "Sampah", icon: IconTrash, order: 5 },
 };
 
-type Draft = { to: string; subject: string; quote?: Message };
+const empty: Snapshot = { folders: [], emails: [], outbox: [], addresses: [] };
 
-function Avatar({ name, size = 32 }: { name: string; size?: number }) {
-  return <span className="avatar" style={{ ...avatarColor(name), width: size, height: size }}>{initials(name)}</span>;
-}
-
-export function Mailbox({ account, folders, labels, messages: initial, onLogout }: {
-  account: string; folders: Folder[]; labels: Label[]; messages: Message[]; onLogout: () => void;
-}) {
-  const [messages, setMessages] = useState(initial);
-  const [view, setView] = useState<{ folder?: string; label?: string; starred?: boolean }>({ folder: "inbox" });
+export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () => void }) {
+  const [view, setView] = useState<View>({ mailbox: null });
+  const [data, setData] = useState<Snapshot>(empty);
   const [filter, setFilter] = useState<"all" | "unread">("all");
   const [query, setQuery] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(initial[0]?.id ?? null);
+  const [results, setResults] = useState<Email[] | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [content, setContent] = useState<Opened | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [status, setStatus] = useState<Status>({ offline: false, needLogin: false, message: null });
+  const [notice, setNotice] = useState("");
+  const [collapsed, setCollapsed] = useState(false);
+  const [confirm, setConfirm] = useState<"destroy" | "logout" | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const viewRef = useRef(view);
+  viewRef.current = view;
 
-  const system = folders.filter((f) => f.role);
-  const custom = folders.filter((f) => !f.role);
-  const labelOf = (id: string) => labels.find((l) => l.id === id);
-  const title = query ? "Hasil pencarian" : view.starred ? "Berbintang" : view.label ? labelOf(view.label)?.name : folders.find((f) => f.id === view.folder)?.name;
+  const reload = useCallback(() => {
+    const v = viewRef.current;
+    backend.snapshot(v).then((s) => { if (viewRef.current === v) setData(s); }).catch((e) => setNotice(String(e)));
+  }, [backend]);
 
-  const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return messages
-      .filter((m) => q ? `${m.from.name} ${m.subject} ${m.preview}`.toLowerCase().includes(q)
-        : view.starred ? m.flagged : view.label ? m.labels?.includes(view.label) : m.folderId === view.folder)
-      .filter((m) => filter === "all" || m.unread)
-      .sort((a, b) => b.date.localeCompare(a.date));
-  }, [messages, view, filter, query]);
-  const selected = messages.find((m) => m.id === selectedId) ?? null;
-  const count = (id: string) => messages.filter((m) => m.folderId === id && m.unread).length;
-  const inFolder = messages.filter((m) => m.folderId === view.folder);
+  useEffect(() => { reload(); }, [view, reload]);
+  useEffect(() => backend.subscribe(reload, setStatus), [backend, reload]);
 
-  const update = (id: string, patch: Partial<Message>) => setMessages((all) => all.map((m) => (m.id === id ? { ...m, ...patch } : m)));
-  function open(m: Message) { setSelectedId(m.id); if (m.unread) update(m.id, { unread: false }); }
-  function go(v: typeof view) { setView(v); setQuery(""); setSelectedId(null); }
-  function moveTo(folder: string) { if (selected) { update(selected.id, { folderId: folder }); setSelectedId(null); } }
-  function reply(all = false) {
-    if (selected) setDraft({ to: all ? `${selected.from.email}, ${selected.to}` : selected.from.email, subject: `Re: ${selected.subject}`, quote: selected });
+  useEffect(() => {
+    if (!query.trim()) { setResults(null); return; }
+    let live = true;
+    const t = setTimeout(() => {
+      backend.search(query.trim())
+        .then((r) => live && setResults(r))
+        .catch((e) => { if (live) { setResults([]); setNotice(`Pencarian butuh koneksi. ${e}`); } });
+    }, 300);
+    return () => { live = false; clearTimeout(t); };
+  }, [backend, query]);
+
+  const folders = useMemo(() => [...data.folders].sort((a, b) => (ROLES[a.role ?? ""]?.order ?? 9) - (ROLES[b.role ?? ""]?.order ?? 9)), [data.folders]);
+  const roleId = (role: string) => folders.find((f) => f.role === role)?.id;
+  const folderName = (f: { name: string; role: string | null }) => ROLES[f.role ?? ""]?.name ?? f.name;
+  const activeId = view.starred || view.label ? null : view.mailbox ?? roleId("inbox") ?? null;
+  const current = folders.find((f) => f.id === activeId);
+
+  const emails = results ?? data.emails;
+  // Satu baris per percakapan, diwakili email terbaru.
+  const rows = useMemo(() => {
+    const groups = new Map<string, Email[]>();
+    for (const m of emails) groups.set(m.threadId || m.id, [...(groups.get(m.threadId || m.id) ?? []), m]);
+    return [...groups.values()].filter((g) => filter === "all" || g.some((m) => m.unread));
+  }, [emails, filter]);
+  const selected = emails.find((m) => m.id === selectedId) ?? null;
+  const thread = selected ? emails.filter((m) => m.threadId === selected.threadId) : [];
+
+  const fail = (e: unknown) => setNotice(String(e));
+  function act(kind: Parameters<Backend["action"]>[0], m: Email, value?: boolean, mailbox?: string) {
+    // Hasil pencarian tidak ikut dimuat ulang, jadi diperbarui di sini.
+    setResults((r) => r && r.map((x) => x.id !== m.id ? x : kind === "flag" ? { ...x, flagged: !!value } : kind === "seen" ? { ...x, unread: !value } : x));
+    backend.action(kind, m.id, value, mailbox).catch(fail);
   }
-  function forward() { if (selected) setDraft({ to: "", subject: `Fwd: ${selected.subject}`, quote: selected }); }
+  function open(m: Email) {
+    setSelectedId(m.id);
+    setContent(null);
+    setConfirm(null);
+    if (m.unread) act("seen", m, true);
+  }
+  function go(v: View) { setView(v); setQuery(""); setSelectedId(null); setNotice(""); }
+  function moveTo(mailbox: string | undefined) {
+    if (!selected || !mailbox) return;
+    act("move", selected, undefined, mailbox);
+    setResults((r) => r && r.filter((x) => x.id !== selected.id));
+    setSelectedId(null);
+  }
+  function remove() {
+    if (!selected) return;
+    const trash = roleId("trash");
+    if (trash && !selected.mailboxIds.includes(trash)) { moveTo(trash); return; }
+    if (confirm !== "destroy") { setConfirm("destroy"); return; }
+    act("destroy", selected);
+    setResults((r) => r && r.filter((x) => x.id !== selected.id));
+    setSelectedId(null);
+    setConfirm(null);
+  }
+
+  function compose() {
+    const saved = localStorage.getItem(draftKey(backend.account));
+    setDraft(saved ? JSON.parse(saved) : emptyDraft);
+  }
+  function quoted(m: Email) {
+    const text = content?.text || m.preview;
+    return `<p><br></p><p>Pada ${escapeHtml(longTime(m.receivedAt))}, ${escapeHtml(m.fromName)} menulis:</p><blockquote>${escapeHtml(text).replace(/\n/g, "<br>")}</blockquote>`;
+  }
+  function reply(all: boolean) {
+    if (!selected) return;
+    const me = backend.account.toLowerCase();
+    const notMe = (s: string) => s.split(",").map((x) => x.trim()).filter((x) => x && !x.toLowerCase().includes(me));
+    const mine = selected.fromEmail.toLowerCase() === me;
+    const to = mine ? selected.to : selected.replyTo || selected.fromEmail;
+    setDraft({
+      to,
+      cc: all ? [...(mine ? [] : notMe(selected.to)), ...notMe(selected.cc)].join(", ") : "",
+      subject: /^re:/i.test(selected.subject) ? selected.subject : `Re: ${selected.subject}`,
+      html: quoted(selected),
+      inReplyTo: content?.messageId || null,
+    });
+  }
+  function forward() {
+    if (selected) setDraft({ ...emptyDraft, subject: `Fwd: ${selected.subject}`, html: quoted(selected) });
+  }
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -61,58 +134,84 @@ export function Mailbox({ account, folders, labels, messages: initial, onLogout 
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key.toLowerCase();
       if (mod && k === "k") { e.preventDefault(); document.getElementById("search")?.focus(); return; }
-      if (mod && k === "n") { e.preventDefault(); setDraft({ to: "", subject: "" }); return; }
-      if (e.key === "Escape") setDraft(null);
-      if (typing || mod) return;
-      if (k === "r") reply();
-      if (k === "e") moveTo("archive");
+      if (mod && k === "n") { e.preventDefault(); compose(); return; }
+      if (typing || mod || draft) return;
+      if (k === "r") { e.preventDefault(); reply(false); }
+      if (k === "e") moveTo(roleId("archive"));
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const name = account.split("@")[0].replace(/^\w/, (c) => c.toUpperCase());
+  async function logout() {
+    if (backend.live && confirm !== "logout") { setConfirm("logout"); return; }
+    try {
+      await backend.logout();
+      onLogout();
+    } catch (e) { fail(e); }
+  }
+
+  const name = backend.account.split("@")[0].replace(/^\w/, (c) => c.toUpperCase());
+  const title = query ? "Hasil pencarian" : view.starred ? "Berbintang" : view.label ? backend.labels.find((l) => l.id === view.label)?.name : current ? folderName(current) : "Kotak Masuk";
+  const outboxCount = data.outbox.length;
 
   return (
-    <div className="app">
+    <div className={`app ${collapsed ? "collapsed" : ""}`}>
       <aside className="side" aria-label="Navigasi">
         <div className="brand">
           <span className="brand-mark"><IconMail size={16} /></span>
           <span className="brand-name">Lettra</span>
-          <button className="icon-btn" aria-label="Ciutkan sidebar"><IconLayoutSidebarLeftCollapse size={18} /></button>
+          <button className="icon-btn" aria-label={collapsed ? "Lebarkan sidebar" : "Ciutkan sidebar"} onClick={() => setCollapsed(!collapsed)}>
+            {collapsed ? <IconLayoutSidebarLeftExpand size={18} /> : <IconLayoutSidebarLeftCollapse size={18} />}
+          </button>
         </div>
-        <button className="compose-btn" onClick={() => setDraft({ to: "", subject: "" })}>Tulis</button>
+        <button className="compose-btn" onClick={compose} title="Tulis email">{collapsed ? <IconMail size={16} /> : "Tulis"}</button>
 
-        {system.map((f) => {
-          const Icon = ICONS[f.role!];
-          const n = f.role === "inbox" ? count(f.id) : f.role === "drafts" ? messages.filter((m) => m.folderId === f.id).length : 0;
+        {folders.filter((f) => f.role && ROLES[f.role]).map((f) => {
+          const Icon = ROLES[f.role!].icon;
+          const n = f.role === "drafts" ? f.total : f.role === "inbox" || f.role === "junk" ? f.unread : 0;
           return (
-            <button key={f.id} className={`nav-item ${view.folder === f.id && !query ? "active" : ""}`} onClick={() => go({ folder: f.id })}>
-              <Icon size={17} /> {f.name} {n > 0 && <span className="count">{n}</span>}
+            <button key={f.id} className={`nav-item ${activeId === f.id && !query ? "active" : ""}`} title={folderName(f)} onClick={() => go({ mailbox: f.id })}>
+              <Icon size={17} /> <span>{folderName(f)}</span> {n > 0 && <span className="count">{n}</span>}
             </button>
           );
         })}
-        <button className={`nav-item ${view.starred && !query ? "active" : ""}`} onClick={() => go({ starred: true })}><IconStar size={17} /> Berbintang</button>
+        <button className={`nav-item ${view.starred && !query ? "active" : ""}`} title="Berbintang" onClick={() => go({ mailbox: null, starred: true })}><IconStar size={17} /> <span>Berbintang</span></button>
 
-        <div className="section">Folder <button aria-label="Folder baru"><IconPlus size={15} /></button></div>
-        {custom.map((f) => (
-          <button key={f.id} className={`nav-item ${view.folder === f.id && !query ? "active" : ""}`} onClick={() => go({ folder: f.id })}>
-            <IconFolder size={17} /> {f.name}
+        {folders.some((f) => !f.role || !ROLES[f.role]) && <div className="section">Folder</div>}
+        {folders.filter((f) => !f.role || !ROLES[f.role]).map((f) => (
+          <button key={f.id} className={`nav-item ${activeId === f.id && !query ? "active" : ""}`} title={f.name} onClick={() => go({ mailbox: f.id })}>
+            <IconFolder size={17} /> <span>{f.name}</span> {f.unread > 0 && <span className="count">{f.unread}</span>}
           </button>
         ))}
 
-        {labels.length > 0 && <>
-          <div className="section">Label <button aria-label="Label baru"><IconPlus size={15} /></button></div>
-          {labels.map((l) => (
-            <button key={l.id} className={`nav-item ${view.label === l.id && !query ? "active" : ""}`} onClick={() => go({ label: l.id })}>
-              <IconBookmark size={17} style={{ color: l.color }} /> {l.name}
+        {backend.labels.length > 0 && <>
+          <div className="section">Label</div>
+          {backend.labels.map((l) => (
+            <button key={l.id} className={`nav-item ${view.label === l.id && !query ? "active" : ""}`} title={l.name} onClick={() => go({ mailbox: null, label: l.id })}>
+              <IconBookmark size={17} style={{ color: l.color }} /> <span>{l.name}</span>
             </button>
           ))}
         </>}
 
         <div className="side-foot">
-          <button className="nav-item"><IconSettings size={17} /> Pengaturan</button>
-          <button className="nav-item" onClick={onLogout}><IconLogout size={17} /> Keluar</button>
+          {outboxCount > 0 && (
+            <div className="outbox">
+              <b>Kotak Keluar ({outboxCount})</b>
+              {data.outbox.map((o) => (
+                <div key={o.id}>
+                  <span title={o.to}>{o.subject || "(tanpa subjek)"}</span>
+                  <small>{o.error ?? "Menunggu dikirim"}</small>
+                  {o.error && <button className="link" onClick={() => backend.outbox(o.id, true).catch(fail)}>Coba lagi</button>}
+                  <button className="link" onClick={() => backend.outbox(o.id, false).catch(fail)}>Buang</button>
+                </div>
+              ))}
+            </div>
+          )}
+          {status.message && <p className="status" role="status">{status.offline ? "Offline. " : ""}{status.message}</p>}
+          <button className="nav-item" title="Keluar" onClick={logout}>
+            <IconLogout size={17} /> <span>{confirm === "logout" ? "Yakin? Cache dihapus" : status.needLogin ? "Masuk lagi" : "Keluar"}</span>
+          </button>
         </div>
       </aside>
 
@@ -120,121 +219,87 @@ export function Mailbox({ account, folders, labels, messages: initial, onLogout 
         <div className="bar">
           <label className="search">
             <IconSearch size={16} />
-            <input id="search" placeholder="Cari…" value={query} onChange={(e) => setQuery(e.target.value)} />
+            <input id="search" placeholder="Cari…" value={query} onChange={(e) => { setQuery(e.target.value); setNotice(""); }} />
             {query ? <button aria-label="Hapus pencarian" onClick={() => setQuery("")}><IconX size={14} /></button> : <kbd>⌘K</kbd>}
           </label>
+          <button className="icon-btn" aria-label="Sinkronkan" title="Sinkronkan" disabled={syncing}
+            onClick={() => { setSyncing(true); backend.sync().catch(fail).finally(() => setSyncing(false)); }}>
+            <IconRefresh size={16} className={syncing ? "spin" : ""} />
+          </button>
         </div>
         <div className="list-head">
           <div>
             <h2>{title}</h2>
-            {!query && view.folder && <small>{inFolder.length} pesan · {count(view.folder)} belum dibaca</small>}
+            {!query && current && <small>{current.total} pesan · {current.unread} belum dibaca</small>}
           </div>
           <select className="select" value={filter} onChange={(e) => setFilter(e.target.value as "all" | "unread")} aria-label="Filter">
             <option value="all">Semua pesan</option>
             <option value="unread">Belum dibaca</option>
           </select>
         </div>
+        {notice && <p className="notice" role="alert">{notice} <button aria-label="Tutup" onClick={() => setNotice("")}><IconX size={12} /></button></p>}
         <div className="list-scroll">
-          {visible.length === 0 && <div className="empty">{query ? "Tidak ada email yang cocok." : "Tidak ada email di sini."}</div>}
-          {visible.map((m) => (
-            <div key={m.id} role="button" tabIndex={0} className={`card ${m.unread ? "unread" : ""} ${m.id === selectedId ? "selected" : ""}`}
-              onClick={() => open(m)} onKeyDown={(e) => e.key === "Enter" && open(m)}>
-              <div className="card-top">
-                {m.unread && <span className="dot" aria-label="Belum dibaca" />}
-                <span className="card-from">{m.from.name}</span>
-                {m.attachments.length > 0 && <IconPaperclip size={13} />}
-                <span className="card-time">{shortTime(m.date)}</span>
-                <button className={`star ${m.flagged ? "on" : ""}`} aria-label={m.flagged ? "Hapus bintang" : "Beri bintang"}
-                  onClick={(e) => { e.stopPropagation(); update(m.id, { flagged: !m.flagged }); }}>
-                  <IconStar size={14} fill={m.flagged ? "currentColor" : "none"} />
-                </button>
+          {rows.length === 0 && <div className="empty">{query ? (results ? "Tidak ada email yang cocok." : "Mencari…") : "Tidak ada email di sini."}</div>}
+          {rows.map((group) => {
+            const m = group[0];
+            const unread = group.some((x) => x.unread);
+            return (
+              <div key={m.id} role="button" tabIndex={0} className={`card ${unread ? "unread" : ""} ${group.some((x) => x.id === selectedId) ? "selected" : ""}`}
+                onClick={() => open(m)} onKeyDown={(e) => e.key === "Enter" && open(m)}>
+                <div className="card-top">
+                  {unread && <span className="dot" aria-label="Belum dibaca" />}
+                  <span className="card-from">{m.fromName}{group.length > 1 && ` (${group.length})`}</span>
+                  {m.hasAttachment && <IconPaperclip size={13} />}
+                  <span className="card-time">{shortTime(m.receivedAt)}</span>
+                  <button className={`star ${m.flagged ? "on" : ""}`} aria-label={m.flagged ? "Hapus bintang" : "Beri bintang"}
+                    onClick={(e) => { e.stopPropagation(); act("flag", m, !m.flagged); }}>
+                    <IconStar size={14} fill={m.flagged ? "currentColor" : "none"} />
+                  </button>
+                </div>
+                <div className="card-subject">{m.subject || "(tanpa subjek)"}</div>
+                <div className="card-preview">{m.preview}</div>
+                {m.labels && m.labels.length > 0 && (
+                  <div className="pills">{m.labels.map((id) => { const l = backend.labels.find((x) => x.id === id); return l && <span key={id} className="pill" style={{ background: l.color, color: l.color === "#1d1f23" ? "#fff" : "#111" }}>{l.name}</span>; })}</div>
+                )}
               </div>
-              <div className="card-subject">{m.subject}</div>
-              <div className="card-preview">{m.preview}</div>
-              {m.labels && m.labels.length > 0 && (
-                <div className="pills">{m.labels.map((id) => { const l = labelOf(id); return l && <span key={id} className="pill" style={{ background: l.color, color: l.color === "#1d1f23" ? "#fff" : "#111" }}>{l.name}</span>; })}</div>
-              )}
-            </div>
-          ))}
+            );
+          })}
+          {backend.live && !query && activeId && (
+            <button className="more" onClick={() => backend.loadOlder(activeId).then((n) => n === 0 && setNotice("Tidak ada email yang lebih lama.")).catch(fail)}>Muat email lama</button>
+          )}
         </div>
       </section>
 
       <section className="reader" aria-label="Panel baca">
         <div className="bar">
           <div className="tools">
-            <button className="tool primary" disabled={!selected} onClick={() => reply()}><IconArrowBackUp size={16} /> Balas</button>
-            <button className="tool" disabled={!selected} onClick={() => reply(true)}><IconArrowBackUpDouble size={16} /> Balas semua</button>
-            <button className="tool" disabled={!selected} onClick={forward}><IconArrowForwardUp size={16} /> Teruskan</button>
+            <button className="tool primary" disabled={!selected} onClick={() => reply(false)} title="Balas (R)"><IconArrowBackUp size={16} /> <span>Balas</span></button>
+            <button className="tool" disabled={!selected} onClick={() => reply(true)} title="Balas semua"><IconArrowBackUpDouble size={16} /> <span>Balas semua</span></button>
+            <button className="tool" disabled={!selected} onClick={forward} title="Teruskan"><IconArrowForwardUp size={16} /> <span>Teruskan</span></button>
             <span className="sep" />
-            <button className="tool" disabled={!selected} onClick={() => moveTo("junk")}><IconAlertOctagon size={16} /> Spam</button>
-            <button className="tool" disabled={!selected}><IconTag size={16} /> Label</button>
-            <button className="tool" disabled={!selected} onClick={() => moveTo("trash")}><IconTrash size={16} /> Hapus</button>
-            <button className="tool" disabled={!selected} onClick={() => moveTo("archive")}><IconArchive size={16} /> Arsip</button>
+            <button className="tool" disabled={!selected} onClick={() => selected && (act("seen", selected, false), setSelectedId(null))} title="Tandai belum dibaca"><IconMailOpened size={16} /></button>
+            <button className="tool" disabled={!selected || !roleId("junk")} onClick={() => moveTo(roleId("junk"))} title="Spam"><IconAlertOctagon size={16} /></button>
+            <button className="tool" disabled={!selected || !roleId("archive")} onClick={() => moveTo(roleId("archive"))} title="Arsip (E)"><IconArchive size={16} /></button>
+            <button className="tool" disabled={!selected} onClick={remove} title="Hapus"><IconTrash size={16} />{confirm === "destroy" && <span>Hapus permanen?</span>}</button>
+            <select className="select" aria-label="Pindah ke folder" disabled={!selected} value="" onChange={(e) => moveTo(e.target.value)}>
+              <option value="">Pindah…</option>
+              {folders.filter((f) => f.id !== activeId).map((f) => <option key={f.id} value={f.id}>{folderName(f)}</option>)}
+            </select>
           </div>
           <div className="me">
             <Avatar name={name} size={32} />
-            <div><b>{name}</b><small>{account}</small></div>
+            <div><b>{name}</b><small>{backend.account}</small></div>
           </div>
         </div>
         {selected ? (
-          <div className="reader-scroll">
-            <div className="sender">
-              <Avatar name={selected.from.name} size={38} />
-              <div className="sender-main">
-                <b>{selected.from.name}</b>
-                <div>Kepada: {selected.to} · {selected.from.email}</div>
-              </div>
-              <div className="sender-side">
-                {longTime(selected.date)}
-                <button className={`star ${selected.flagged ? "on" : ""}`} aria-label="Bintang" onClick={() => update(selected.id, { flagged: !selected.flagged })}>
-                  <IconStar size={17} fill={selected.flagged ? "currentColor" : "none"} />
-                </button>
-              </div>
-            </div>
-            <h1 className="subject">{selected.subject}</h1>
-            {selected.attachments.length > 0 && (
-              <div className="attachments">
-                {selected.attachments.map((a) => (
-                  <button key={a.name} className="attachment"><IconFile size={20} /><span>{a.name}<small>{a.size}</small></span><IconDownload size={15} /></button>
-                ))}
-              </div>
-            )}
-            <MailFrame html={selected.html} allowRemote={false} />
-          </div>
+          <Reader key={selected.id} backend={backend} email={selected} thread={thread} onSelect={open}
+            onStar={() => act("flag", selected, !selected.flagged)} onLoaded={setContent} />
         ) : (
           <div className="placeholder"><div><IconMail size={44} stroke={1.2} /><p>Pilih email untuk dibaca</p></div></div>
         )}
       </section>
 
-      {draft && <Composer key={draft.subject + draft.to} draft={draft} from={account} onClose={() => setDraft(null)} />}
-    </div>
-  );
-}
-
-function Composer({ draft, from, onClose }: { draft: Draft; from: string; onClose: () => void }) {
-  const [to, setTo] = useState(draft.to);
-  const [subject, setSubject] = useState(draft.subject);
-  const [body, setBody] = useState(draft.quote ? `\n\n\nPada ${longTime(draft.quote.date)}, ${draft.quote.from.name} menulis:\n> ${draft.quote.preview}` : "");
-  return (
-    <div className="composer" role="dialog" aria-label="Email baru">
-      <div className="composer-head">
-        <b>Email baru<small>dari {from}</small></b>
-        <button className="icon-btn" aria-label="Kecilkan"><IconMinus size={16} /></button>
-        <button className="icon-btn" aria-label="Perbesar"><IconMaximize size={15} /></button>
-        <button className="icon-btn" aria-label="Tutup" onClick={onClose}><IconX size={16} /></button>
-      </div>
-      <div className="field"><label htmlFor="to">Kepada</label><input id="to" value={to} onChange={(e) => setTo(e.target.value)} autoFocus={!to} /><span>Cc Bcc</span></div>
-      <div className="field"><label htmlFor="subj">Subjek</label><input id="subj" value={subject} onChange={(e) => setSubject(e.target.value)} /></div>
-      <textarea aria-label="Isi email" value={body} onChange={(e) => setBody(e.target.value)} autoFocus={!!to} placeholder="Tulis pesan" />
-      <div className="composer-foot">
-        <button className="send" onClick={onClose}>Kirim <IconSend size={15} /></button>
-        <button className="icon-btn" aria-label="Lampirkan berkas"><IconPaperclip size={17} /></button>
-        <button className="icon-btn" aria-label="Sisipkan gambar"><IconPhoto size={17} /></button>
-        <button className="icon-btn" aria-label="Emoji"><IconMoodSmile size={17} /></button>
-        <button className="icon-btn" aria-label="Lainnya"><IconDots size={17} /></button>
-        <span className="grow" />
-        <button className="icon-btn" aria-label="Buang draft" onClick={onClose}><IconTrash size={17} /></button>
-      </div>
+      {draft && <Composer key={draft.subject + draft.to + draft.inReplyTo} draft={draft} backend={backend} addresses={data.addresses} onClose={() => setDraft(null)} />}
     </div>
   );
 }

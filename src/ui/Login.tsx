@@ -1,15 +1,16 @@
 import { useState } from "react";
 import { IconMail } from "@tabler/icons-react";
 
-export function Login({ onLogin, onDemo }: {
+export function Login({ onLogin, onDemo, initialError }: {
+  initialError?: string;
   onLogin: (email: string, server: string | null) => Promise<void>;
   onDemo: () => void;
 }) {
-  const [email, setEmail] = useState("uji@lettra.test");
-  const [server, setServer] = useState("http://127.0.0.1:8080");
-  const [manual, setManual] = useState(true);
+  const [email, setEmail] = useState(import.meta.env.DEV ? "uji@lettra.test" : "");
+  const [server, setServer] = useState(import.meta.env.DEV ? "http://127.0.0.1:8080" : "");
+  const [manual, setManual] = useState(import.meta.env.DEV);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(initialError ?? "");
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();

@@ -34,3 +34,25 @@ Setelah setup, Stalwart mengumumkan semua URL sebagai `https://mail.lettra.test`
 * CSP aplikasi (`tauri.conf.json`) masih `null`. Perlu diperketat tanpa memblokir gambar yang diizinkan di iframe, karena iframe `srcdoc` mewarisi CSP induk.
 * Spec menyebut crate `jmap-client`. Perlu diputuskan: tetap lapisan sendiri, atau kembali ke `jmap-client` kalau server dev memakai HTTPS asli.
 * Parameter `iss` di callback belum dicek terhadap issuer metadata.
+
+## Setelah sync, aksi, dan antarmuka (1 Desember 2026)
+
+Terbukti ke Stalwart 1.2.2 lokal lewat `examples/sync_uji.rs` (Basic auth, tanpa jendela aplikasi): sync awal, isi email, bintang dan tanda dibaca sampai di server, kirim dengan lampiran sampai di inbox, pesan yang sama tidak terkirim dua kali, sync perubahan, pencarian, unduh lampiran, koneksi EventSource.
+
+Temuan:
+
+* Filter `header: ["Message-ID", ...]` tidak mengembalikan hasil. Pengaman kirim ganda memeriksa isi folder Draft dan Terkirim.
+* Stalwart tidak membuat folder Arsip. Aplikasi membuatnya saat sync pertama.
+
+Belum diuji: alur di jendela aplikasi dengan akun asli (login, push, notifikasi), build Windows, dan skenario mematikan server saat kirim.
+
+Belum dikerjakan dari spec:
+
+* Penemuan server lewat SRV `_jmap._tcp`
+* Gambar tertanam `cid:`
+* Kelompok daftar per tanggal (desain baru memakai daftar tanpa judul tanggal)
+* Percakapan hanya menggabungkan email di folder yang sama
+* Draft disimpan lokal, belum ke folder Draft di server
+* Daftar email dibatasi 500 per folder
+* Test komponen antarmuka
+* Installer bertanda tangan dan auto update (butuh sertifikat)
