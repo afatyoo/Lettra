@@ -1,51 +1,48 @@
 import { useState } from "react";
-import reactLogo from "./assets/react.svg";
 import { invoke } from "@tauri-apps/api/core";
-import "./App.css";
+import { MailFrame } from "./MailFrame";
 
-function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
+type Folder = { id: string; name: string; role: string | null; unread: number };
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
+const SAMPLE = `<p style="color:#0a5">Halo dari <b>email uji</b></p><script>document.body.innerHTML="BOCOR"</script><img src="https://picsum.photos/80" alt="gambar luar"><p><a href="https://example.com">tautan</a></p>`;
+
+export default function App() {
+  const [email, setEmail] = useState("uji@lettra.test");
+  const [server, setServer] = useState("http://127.0.0.1:8080");
+  const [folders, setFolders] = useState<Folder[]>([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [html, setHtml] = useState("");
+  const [remote, setRemote] = useState(false);
+
+  async function login() {
+    setBusy(true);
+    setError("");
+    try {
+      setFolders(await invoke<Folder[]>("login", { email, server }));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function preview(allowRemote: boolean) {
+    setRemote(allowRemote);
+    setHtml(await invoke<string>("preview_html", { html: SAMPLE, allowRemote }));
   }
 
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
-
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
-      </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
-
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
-        />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
+    <main style={{ padding: 24, fontFamily: "system-ui" }}>
+      <h1>Lettra</h1>
+      <input value={email} onChange={(e) => setEmail(e.target.value)} aria-label="Email" />
+      <input value={server} onChange={(e) => setServer(e.target.value)} aria-label="Server" />
+      <button onClick={login} disabled={busy}>{busy ? "Menunggu login di browser" : "Masuk"}</button>
+      {error && <p role="alert">{error}</p>}
+      <ul>{folders.map((f) => <li key={f.id}>{f.name} ({f.unread})</li>)}</ul>
+      <button onClick={() => preview(false)}>Tampilkan email uji</button>
+      <button onClick={() => preview(true)}>Izinkan gambar luar</button>
+      {html && <MailFrame html={html} allowRemote={remote} />}
     </main>
   );
 }
-
-export default App;

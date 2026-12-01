@@ -12,9 +12,9 @@
   "app": {
     "windows": [
       {
-        "title": "lettra",
-        "width": 800,
-        "height": 600
+        "title": "Lettra",
+        "width": 1100,
+        "height": 720
       }
     ],
     "security": {
