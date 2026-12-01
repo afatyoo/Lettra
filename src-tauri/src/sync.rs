@@ -76,6 +76,25 @@ async fn get_emails(s: &Session, list: &[String]) -> Result<Vec<Email>, Error> {
     Ok(out)
 }
 
+/// Seluruh percakapan, termasuk email yang ada di folder lain (mis. balasan kita di Terkirim).
+pub async fn thread(s: Option<&Session>, store: &Db, thread_id: &str) -> Result<Vec<Email>, Error> {
+    let cached = db(store).emails_in_thread(thread_id)?;
+    let Some(s) = s else { return Ok(cached) };
+    // Sync sudah menarik semua email baru dari semua folder, jadi percakapan yang
+    // sudah punya lebih dari satu email tidak perlu ditanyakan lagi ke server.
+    if cached.len() > 1 {
+        return Ok(cached);
+    }
+    let r = s.call("Email/query", json!({ "filter": { "threadId": thread_id }, "limit": 100 })).await?;
+    let ids: Vec<String> = r["ids"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    if ids.is_empty() {
+        return Ok(cached);
+    }
+    let emails = get_emails(s, &ids).await?;
+    db(store).upsert_emails(&emails)?;
+    Ok(db(store).emails_in_thread(thread_id)?)
+}
+
 pub async fn mailboxes(s: &Session, store: &Db) -> Result<(), Error> {
     let mut r = s.call("Mailbox/get", json!({})).await?;
     if !r["list"].as_array().into_iter().flatten().any(|m| m["role"] == json!("archive")) {

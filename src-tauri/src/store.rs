@@ -161,6 +161,14 @@ impl Store {
         )
     }
 
+    /// Semua email dalam satu percakapan, lintas folder, urut lama ke baru.
+    pub fn emails_in_thread(&self, thread_id: &str) -> Result<Vec<Email>> {
+        self.rows(
+            "SELECT data FROM emails WHERE json_extract(data, '$.threadId')=?1 ORDER BY received_at ASC LIMIT 200",
+            [thread_id],
+        )
+    }
+
     pub fn flagged(&self, limit: usize) -> Result<Vec<Email>> {
         self.rows(
             "SELECT data FROM emails WHERE json_extract(data, '$.flagged') = 1 ORDER BY received_at DESC LIMIT ?1",

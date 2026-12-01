@@ -31,6 +31,7 @@ export interface Backend {
   send(message: Outgoing): Promise<void>;
   outbox(id: number, retry: boolean): Promise<void>;
   loadOlder(mailbox: string): Promise<number>;
+  thread(threadId: string): Promise<Email[]>;
   search(query: string): Promise<Email[]>;
   saveAttachment(emailId: string, blobId: string): Promise<string>;
   openLink(url: string): Promise<void>;
@@ -55,6 +56,7 @@ export function liveBackend(account: string): Backend {
     send: (message) => invoke("send_email", { message }),
     outbox: (id, retry) => invoke("outbox_action", { id, retry }),
     loadOlder: (mailbox) => invoke("load_older", { mailbox }),
+    thread: (threadId) => invoke("thread_emails", { threadId }),
     search: (query) => invoke("search", { query }),
     saveAttachment: (emailId, blobId) => invoke("save_attachment", { emailId, blobId }),
     openLink: (url) => invoke("open_link", { url }),
@@ -111,6 +113,7 @@ export function demoBackend(): Backend {
     async send() { throw "Mode contoh: email tidak dikirim."; },
     async outbox() {},
     async loadOlder() { return 0; },
+    async thread(threadId) { return emails.filter((m) => m.threadId === threadId); },
     async search(q) {
       const s = q.toLowerCase();
       return emails.filter((m) => `${m.fromName} ${m.subject} ${m.preview}`.toLowerCase().includes(s));

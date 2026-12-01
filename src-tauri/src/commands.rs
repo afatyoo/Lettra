@@ -287,6 +287,14 @@ pub fn outbox_action(app: AppHandle, state: State<'_, AppState>, id: i64, retry:
     Ok(())
 }
 
+/// Isi satu percakapan, lintas folder. Tanpa koneksi memakai cache.
+#[tauri::command]
+pub async fn thread_emails(state: State<'_, AppState>, thread_id: String) -> Result<Vec<Email>, String> {
+    let a = active(&state)?;
+    let session = a.session().await.ok();
+    sync::thread(session.as_ref(), &a.db, &thread_id).await.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn load_older(app: AppHandle, state: State<'_, AppState>, mailbox: String) -> Result<usize, String> {
     let a = active(&state)?;

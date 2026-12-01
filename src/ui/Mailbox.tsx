@@ -76,7 +76,16 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
     return [...groups.values()].filter((g) => filter === "all" || g.some((m) => m.unread));
   }, [emails, filter]);
   const selected = emails.find((m) => m.id === selectedId) ?? null;
-  const thread = selected ? emails.filter((m) => m.threadId === selected.threadId) : [];
+  const [threadMails, setThreadMails] = useState<Email[]>([]);
+  const threadId = selected?.threadId;
+  useEffect(() => {
+    if (!threadId || !selectedId) { setThreadMails([]); return; }
+    let live = true;
+    // Percakapan diambil dari server supaya balasan di folder lain ikut tampil.
+    backend.thread(threadId).then((list) => { if (live) setThreadMails(list); }).catch(() => {});
+    return () => { live = false; };
+  }, [backend, threadId, selectedId]);
+  const thread = selected ? (threadMails.length > 1 ? threadMails : emails.filter((m) => m.threadId === selected.threadId)) : [];
 
   const fail = (e: unknown) => setNotice(String(e));
   function act(kind: Parameters<Backend["action"]>[0], m: Email, value?: boolean, mailbox?: string) {
