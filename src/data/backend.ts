@@ -16,6 +16,7 @@ export type Pending = { id: number; to: string; subject: string; error: string |
 export type View = { mailbox: string | null; starred?: boolean; label?: string };
 export type Snapshot = { folders: Folder[]; emails: Email[]; outbox: Pending[]; addresses: string[] };
 export type Upload = { name: string; mime: string; data: string; blobId?: string };
+export type DraftPayload = { id: string | null; to: string; cc: string; bcc: string; subject: string; html: string; text: string; attachments: Upload[] };
 export type Outgoing = { to: string; cc: string; bcc: string; subject: string; html: string; text: string; inReplyTo: string | null; attachments: Upload[] };
 export type Status = { offline: boolean; needLogin: boolean; message: string | null };
 export type Action = "flag" | "seen" | "move" | "destroy";
@@ -32,6 +33,8 @@ export interface Backend {
   outbox(id: number, retry: boolean): Promise<void>;
   loadOlder(mailbox: string): Promise<number>;
   thread(threadId: string): Promise<Email[]>;
+  saveDraft(draft: DraftPayload): Promise<string>;
+  discardDraft(id: string): Promise<void>;
   search(query: string): Promise<Email[]>;
   saveAttachment(emailId: string, blobId: string): Promise<string>;
   openLink(url: string): Promise<void>;
@@ -57,6 +60,8 @@ export function liveBackend(account: string): Backend {
     outbox: (id, retry) => invoke("outbox_action", { id, retry }),
     loadOlder: (mailbox) => invoke("load_older", { mailbox }),
     thread: (threadId) => invoke("thread_emails", { threadId }),
+    saveDraft: (draft) => invoke("save_draft", { draft }),
+    discardDraft: (id) => invoke("discard_draft", { id }),
     search: (query) => invoke("search", { query }),
     saveAttachment: (emailId, blobId) => invoke("save_attachment", { emailId, blobId }),
     openLink: (url) => invoke("open_link", { url }),
@@ -114,6 +119,8 @@ export function demoBackend(): Backend {
     async outbox() {},
     async loadOlder() { return 0; },
     async thread(threadId) { return emails.filter((m) => m.threadId === threadId); },
+    async saveDraft() { throw "Mode contoh: draft tidak disimpan ke server."; },
+    async discardDraft() {},
     async search(q) {
       const s = q.toLowerCase();
       return emails.filter((m) => `${m.fromName} ${m.subject} ${m.preview}`.toLowerCase().includes(s));

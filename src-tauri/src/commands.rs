@@ -287,6 +287,56 @@ pub fn outbox_action(app: AppHandle, state: State<'_, AppState>, id: i64, retry:
     Ok(())
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub to: String,
+    #[serde(default)]
+    pub cc: String,
+    #[serde(default)]
+    pub bcc: String,
+    #[serde(default)]
+    pub subject: String,
+    pub html: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<ops::Upload>,
+}
+
+/// Simpan draft ke folder Draft di server. Mengembalikan id email di server.
+#[tauri::command]
+pub async fn save_draft(state: State<'_, AppState>, draft: DraftInput) -> Result<String, String> {
+    let a = active(&state)?;
+    let drafts = {
+        let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+        db.mailbox_by_role("drafts")?.map(|m| m.id)
+    };
+    let drafts = drafts.ok_or("Folder Draft tidak ada")?;
+    let s = a.session().await?;
+    let save = ops::DraftSave {
+        id: draft.id.as_deref(),
+        to: &draft.to,
+        cc: &draft.cc,
+        bcc: &draft.bcc,
+        subject: &draft.subject,
+        html: &draft.html,
+        text: &draft.text,
+        attachments: &draft.attachments,
+    };
+    ops::draft_save(&s, &drafts, &save).await.map_err(|e| e.to_string())
+}
+
+/// Hapus draft di server, mis. setelah email terkirim atau draft dibuang.
+#[tauri::command]
+pub async fn discard_draft(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    ops::draft_destroy(&s, &id).await.map_err(|e| e.to_string())
+}
+
 /// Isi satu percakapan, lintas folder. Tanpa koneksi memakai cache.
 #[tauri::command]
 pub async fn thread_emails(state: State<'_, AppState>, thread_id: String) -> Result<Vec<Email>, String> {

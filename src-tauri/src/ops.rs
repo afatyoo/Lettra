@@ -122,6 +122,81 @@ async fn find_existing(s: &Session, folders: &[Option<&str>], message_id: &str) 
     Ok(None)
 }
 
+/// Unggah lampiran (atau pakai ulang blob yang sudah ada), lalu bentuk daftar lampiran JMAP.
+async fn upload_attachments(s: &Session, list: &[Upload]) -> Result<Vec<Value>, Error> {
+    let mut out = Vec::new();
+    for a in list {
+        // Lampiran hasil teruskan: blobnya sudah ada di akun yang sama, jadi dipakai ulang.
+        if let Some(blob) = a.blob_id.as_deref().filter(|b| !b.is_empty()) {
+            out.push(json!({ "blobId": blob, "type": a.mime, "name": a.name, "disposition": "attachment" }));
+            continue;
+        }
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let data = STANDARD.decode(&a.data).map_err(|e| Error::Rejected(e.to_string()))?;
+        let size = data.len();
+        let blob = s.upload(data, &a.mime).await?;
+        out.push(json!({ "blobId": blob, "type": a.mime, "name": a.name, "size": size, "disposition": "attachment" }));
+    }
+    Ok(out)
+}
+
+/// Isi draft yang disimpan di folder Draft server.
+pub struct DraftSave<'a> {
+    pub id: Option<&'a str>,
+    pub to: &'a str,
+    pub cc: &'a str,
+    pub bcc: &'a str,
+    pub subject: &'a str,
+    pub html: &'a str,
+    pub text: &'a str,
+    pub attachments: &'a [Upload],
+}
+
+/// Simpan draft ke folder Draft server, lalu kembalikan id email di server.
+pub async fn draft_save(s: &Session, drafts: &str, d: &DraftSave<'_>) -> Result<String, Error> {
+    let identities = s.call("Identity/get", json!({})).await?;
+    let identity = identities["list"].get(0).ok_or_else(|| Error::Rejected("Akun tidak punya identitas pengirim".into()))?;
+    let attachments = upload_attachments(s, d.attachments).await?;
+    let mut email = json!({
+        "mailboxIds": { drafts: true },
+        "keywords": { "$draft": true, "$seen": true },
+        "from": [{ "name": identity["name"], "email": identity["email"] }],
+        "to": parse_addresses(d.to)?,
+        "cc": parse_addresses(d.cc)?,
+        "bcc": parse_addresses(d.bcc)?,
+        "subject": d.subject,
+        "textBody": [{ "partId": "t", "type": "text/plain" }],
+        "htmlBody": [{ "partId": "h", "type": "text/html" }],
+        "bodyValues": { "t": { "value": d.text }, "h": { "value": d.html } },
+        "attachments": attachments,
+    });
+    if !attachments.is_empty() {
+        // Biar klien lain tahu ada lampiran tanpa membuka isinya.
+        email["hasAttachment"] = json!(true);
+    } else {
+        email.as_object_mut().map(|o| o.remove("hasAttachment"));
+    }
+    match d.id {
+        Some(id) if !id.is_empty() => {
+            let r = s.call("Email/set", json!({ "update": { id: email } })).await?;
+            if r["notUpdated"].get(id).is_some() {
+                return Err(Error::Rejected("Draft gagal diperbarui".into()));
+            }
+            Ok(id.to_string())
+        }
+        _ => {
+            let r = s.call("Email/set", json!({ "create": { "d": email } })).await?;
+            r["created"]["d"]["id"].as_str().map(str::to_string).ok_or_else(|| Error::Rejected("Draft gagal dibuat".into()))
+        }
+    }
+}
+
+/// Hapus draft di server, mis. setelah terkirim atau dibuang.
+pub async fn draft_destroy(s: &Session, id: &str) -> Result<(), Error> {
+    s.call("Email/set", json!({ "destroy": [id] })).await?;
+    Ok(())
+}
+
 async fn send(s: &Session, store: &Db, o: &Outgoing) -> Result<(), Error> {
     let (drafts, sent) = {
         let st = db(store);
@@ -147,19 +222,7 @@ async fn send(s: &Session, store: &Db, o: &Outgoing) -> Result<(), Error> {
     let email_id = match existing {
         Some(id) => id,
         None => {
-            let mut attachments = Vec::new();
-            for a in &o.attachments {
-                // Lampiran hasil teruskan: blobnya sudah ada di akun yang sama, jadi dipakai ulang.
-                if let Some(blob) = a.blob_id.as_deref().filter(|b| !b.is_empty()) {
-                    attachments.push(json!({ "blobId": blob, "type": a.mime, "name": a.name, "disposition": "attachment" }));
-                    continue;
-                }
-                use base64::{Engine, engine::general_purpose::STANDARD};
-                let data = STANDARD.decode(&a.data).map_err(|e| Error::Rejected(e.to_string()))?;
-                let size = data.len();
-                let blob = s.upload(data, &a.mime).await?;
-                attachments.push(json!({ "blobId": blob, "type": a.mime, "name": a.name, "size": size, "disposition": "attachment" }));
-            }
+            let attachments = upload_attachments(s, &o.attachments).await?;
             let mut email = json!({
                 "mailboxIds": { (drafts.as_str()): true },
                 "keywords": { "$draft": true, "$seen": true },

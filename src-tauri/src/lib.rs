@@ -26,6 +26,8 @@ pub fn run() {
             commands::outbox_action,
             commands::load_older,
             commands::thread_emails,
+            commands::save_draft,
+            commands::discard_draft,
             commands::search,
             commands::save_attachment,
             commands::open_link,

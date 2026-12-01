@@ -6,6 +6,8 @@ export type Draft = { to: string; cc: string; bcc?: string; subject: string; htm
 
 export const emptyDraft: Draft = { to: "", cc: "", subject: "", html: "", inReplyTo: null };
 export const draftKey = (account: string) => `lettra.draft.${account}`;
+/** Id email draft di server, disimpan terpisah dari isi draft. */
+export const draftServerKey = (account: string) => `lettra.draft.server.${account}`;
 
 const MAX_ATTACH = 20 * 1024 * 1024;
 
@@ -64,6 +66,30 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
   const save = () => localStorage.setItem(draftKey(backend.account), JSON.stringify({ to, cc, bcc, subject, html: body.current, inReplyTo: draft.inReplyTo }));
   const discard = () => { localStorage.removeItem(draftKey(backend.account)); onClose(); };
 
+  /** Simpan draft ke folder Draft di server supaya muncul di klien lain. */
+  async function saveToServer() {
+    try {
+      const id = await backend.saveDraft({
+        id: localStorage.getItem(draftServerKey(backend.account)),
+        to, cc, bcc, subject,
+        html: editor.current?.innerHTML ?? body.current,
+        text: editor.current?.innerText ?? "",
+        attachments: files,
+      });
+      localStorage.setItem(draftServerKey(backend.account), id);
+    } catch (e) {
+      // Tanpa koneksi draft tetap ada di localStorage; dicoba lagi saat ditutup berikutnya.
+      console.warn("draft server gagal:", e);
+    }
+  }
+
+  async function discardEverywhere() {
+    const id = localStorage.getItem(draftServerKey(backend.account));
+    localStorage.removeItem(draftServerKey(backend.account));
+    if (id) await backend.discardDraft(id).catch(() => {});
+    discard();
+  }
+
   useEffect(() => {
     if (editor.current) {
       editor.current.innerHTML = draft.html;
@@ -103,6 +129,9 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
     setError("");
     try {
       await backend.send({ to, cc, bcc, subject, html: editor.current!.innerHTML, text: editor.current!.innerText, inReplyTo: draft.inReplyTo, attachments: files });
+      const draftId = localStorage.getItem(draftServerKey(backend.account));
+      localStorage.removeItem(draftServerKey(backend.account));
+      if (draftId) await backend.discardDraft(draftId).catch(() => {});
       discard();
     } catch (e) {
       setError(String(e));
@@ -117,7 +146,7 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
         <b>Email baru<small>dari {backend.account}</small></b>
         <button className="icon-btn" aria-label="Kecilkan" onClick={() => setMin(!min)}><IconMinus size={16} /></button>
         <button className="icon-btn" aria-label="Perbesar" onClick={() => { setBig(!big); setMin(false); }}><IconMaximize size={15} /></button>
-        <button className="icon-btn" aria-label="Tutup, draft disimpan" title="Tutup, draft disimpan" onClick={() => { save(); onClose(); }}><IconX size={16} /></button>
+        <button className="icon-btn" aria-label="Tutup, draft disimpan" title="Tutup, draft disimpan" onClick={() => { save(); void saveToServer(); onClose(); }}><IconX size={16} /></button>
       </div>
       <Recipients id="to" label="Kepada" value={to} onChange={setTo} addresses={addresses} autoFocus={!draft.to}
         extra={!showCc && <button className="cc" onClick={() => setShowCc(true)}>Cc Bcc</button>} />
@@ -158,7 +187,7 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
           <IconPaperclip size={17} /><input type="file" multiple hidden onChange={(e) => { attach(e.target.files); e.target.value = ""; }} />
         </label>
         <span className="grow" />
-        <button className="icon-btn" aria-label="Buang draft" title="Buang draft" onClick={discard}><IconTrash size={17} /></button>
+        <button className="icon-btn" aria-label="Buang draft" title="Buang draft" onClick={() => void discardEverywhere()}><IconTrash size={17} /></button>
       </div>
     </div>
   );
