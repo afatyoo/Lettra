@@ -1,20 +1,347 @@
-use crate::{auth, discovery, jmap, sanitize};
+use crate::account::{self, Account, Active};
+use crate::jmap::Error;
+use crate::ops::{self, Outgoing};
+use crate::store::{Attachment, Email, Mailbox};
+use crate::{auth, discovery, sanitize, sync};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
-#[tauri::command]
-pub async fn login(app: tauri::AppHandle, email: String, server: Option<String>) -> Result<Vec<jmap::Folder>, String> {
-    let url = discovery::server_url(&email, server.as_deref())?;
-    let tokens = auth::flow::login(&url, &email, |link| {
-        app.opener().open_url(link, None::<&str>).map_err(|e| e.to_string())
-    })
-    .await?;
-    if let Some(refresh) = &tokens.refresh_token {
-        auth::token_store::save(&email, refresh)?;
+#[derive(Default)]
+pub struct AppState {
+    active: Mutex<Option<Arc<Active>>>,
+    tasks: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct AccountInfo {
+    email: String,
+}
+
+#[derive(Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+struct Status {
+    offline: bool,
+    need_login: bool,
+    message: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Pending {
+    id: i64,
+    to: String,
+    subject: String,
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Snapshot {
+    folders: Vec<Mailbox>,
+    emails: Vec<Email>,
+    outbox: Vec<Pending>,
+    addresses: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Opened {
+    html: String,
+    text: String,
+    links: Vec<String>,
+    has_remote: bool,
+    attachments: Vec<Attachment>,
+    message_id: String,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().app_data_dir().map_err(|e| e.to_string())
+}
+
+fn active(state: &AppState) -> Result<Arc<Active>, String> {
+    lock(&state.active).clone().ok_or_else(|| "Belum masuk".into())
+}
+
+fn status(app: &AppHandle, error: Option<&Error>) {
+    let s = match error {
+        None => Status::default(),
+        Some(e) => Status { offline: matches!(e, Error::Offline(_)), need_login: *e == Error::Unauthorized, message: Some(e.to_string()) },
+    };
+    let _ = app.emit("status", s);
+}
+
+/// Kirim antrean, lalu tarik perubahan dari server.
+async fn refresh(app: &AppHandle, a: &Active) {
+    let _busy = a.busy.lock().await;
+    let result = async {
+        let s = a.session().await?;
+        let problems = ops::flush(&s, &a.db).await?;
+        let fresh = sync::run(&s, &a.db).await?;
+        Ok::<_, Error>((problems, fresh))
     }
-    jmap::list_folders(&url, &tokens.access_token).await
+    .await;
+    match result {
+        Ok((problems, fresh)) => {
+            notify(app, a, &fresh);
+            status(app, problems.first().map(|m| Error::Rejected(m.clone())).as_ref());
+        }
+        Err(e) => status(app, Some(&e)),
+    }
+    let _ = app.emit("changed", ());
+}
+
+fn notify(app: &AppHandle, a: &Active, fresh: &[Email]) {
+    let inbox = a.db.lock().unwrap_or_else(|p| p.into_inner()).mailbox_by_role("inbox").ok().flatten();
+    let Some(inbox) = inbox else { return };
+    let new: Vec<&Email> = fresh.iter().filter(|m| m.unread && m.mailbox_ids.contains(&inbox.id)).collect();
+    let (title, body) = match new.as_slice() {
+        [] => return,
+        [one] => (one.from_name.clone(), one.subject.clone()),
+        many => ("Lettra".to_string(), format!("{} email baru", many.len())),
+    };
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
+fn kick(app: &AppHandle, a: Arc<Active>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { refresh(&app, &a).await });
+}
+
+/// Push dari server, dan cek berkala 5 menit sebagai cadangan.
+async fn push_loop(app: AppHandle, a: Arc<Active>) {
+    let mut wait = 5;
+    loop {
+        let stream = async { a.session().await?.events().await }.await;
+        if let Ok(mut stream) = stream {
+            wait = 5;
+            while let Ok(Some(chunk)) = stream.chunk().await {
+                if String::from_utf8_lossy(&chunk).contains("event: state") {
+                    refresh(&app, &a).await;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        wait = (wait * 2).min(300);
+        refresh(&app, &a).await;
+    }
+}
+
+async fn timer_loop(app: AppHandle, a: Arc<Active>) {
+    loop {
+        refresh(&app, &a).await;
+        tokio::time::sleep(Duration::from_secs(300)).await;
+    }
+}
+
+fn stop(state: &AppState) {
+    for t in lock(&state.tasks).drain(..) {
+        t.abort();
+    }
+    *lock(&state.active) = None;
+}
+
+fn start(app: &AppHandle, state: &AppState, a: Arc<Active>) -> AccountInfo {
+    stop(state);
+    let info = AccountInfo { email: a.account.email.clone() };
+    *lock(&state.active) = Some(a.clone());
+    let mut tasks = lock(&state.tasks);
+    tasks.push(tauri::async_runtime::spawn(timer_loop(app.clone(), a.clone())));
+    tasks.push(tauri::async_runtime::spawn(push_loop(app.clone(), a)));
+    info
 }
 
 #[tauri::command]
-pub fn preview_html(html: String, allow_remote: bool) -> String {
-    sanitize::clean(&html, allow_remote)
+pub async fn login(app: AppHandle, state: State<'_, AppState>, email: String, server: Option<String>) -> Result<AccountInfo, String> {
+    let email = email.trim().to_ascii_lowercase();
+    let url = discovery::server_url(&email, server.as_deref())?;
+    let tokens = auth::flow::login(&url, &email, |link| app.opener().open_url(link, None::<&str>).map_err(|e| e.to_string())).await?;
+    let a = account::sign_in(&data_dir(&app)?, Account { email, server: url }, tokens)?;
+    Ok(start(&app, &state, a))
+}
+
+#[tauri::command]
+pub async fn restore(app: AppHandle, state: State<'_, AppState>) -> Result<Option<AccountInfo>, String> {
+    if let Ok(a) = active(&state) {
+        return Ok(Some(AccountInfo { email: a.account.email.clone() }));
+    }
+    Ok(account::restore(&data_dir(&app)?)?.map(|a| start(&app, &state, a)))
+}
+
+#[tauri::command]
+pub async fn logout(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let a = active(&state)?;
+    stop(&state);
+    account::sign_out(&data_dir(&app)?, &a.account.email)
+}
+
+#[tauri::command]
+pub fn snapshot(state: State<'_, AppState>, mailbox: Option<String>, starred: bool) -> Result<Snapshot, String> {
+    let a = active(&state)?;
+    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    let folders = db.mailboxes()?;
+    let mailbox = mailbox.or_else(|| folders.iter().find(|f| f.role.as_deref() == Some("inbox")).map(|f| f.id.clone()));
+    let emails = match (starred, mailbox) {
+        (true, _) => db.flagged(500)?,
+        (false, Some(id)) => db.emails_in(&id, 500)?,
+        (false, None) => Vec::new(),
+    };
+    let outbox = db
+        .ops()?
+        .into_iter()
+        .filter(|o| o.kind == "send")
+        .map(|o| Pending {
+            id: o.id,
+            to: o.payload["to"].as_str().unwrap_or_default().to_string(),
+            subject: o.payload["subject"].as_str().unwrap_or_default().to_string(),
+            error: o.error,
+        })
+        .collect();
+    Ok(Snapshot { folders, emails, outbox, addresses: db.addresses()? })
+}
+
+#[tauri::command]
+pub async fn sync_now(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    refresh(&app, &*active(&state)?).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bool) -> Result<Opened, String> {
+    let a = active(&state)?;
+    let cached = a.db.lock().unwrap_or_else(|p| p.into_inner()).body(&id)?;
+    let body = match cached {
+        Some(b) => b,
+        None => {
+            let s = a.session().await?;
+            sync::body(Some(&s), &a.db, &id).await?
+        }
+    };
+    let html = sanitize::clean(&body.html, allow_remote);
+    let has_remote = sanitize::clean(&body.html, true) != sanitize::clean(&body.html, false);
+    Ok(Opened { links: sanitize::links(&html), has_remote, html, text: body.text, attachments: body.attachments, message_id: body.message_id })
+}
+
+#[tauri::command]
+pub fn action(app: AppHandle, state: State<'_, AppState>, kind: String, id: String, value: Option<bool>, mailbox: Option<String>) -> Result<(), String> {
+    if !["flag", "seen", "move", "destroy"].contains(&kind.as_str()) || (kind == "move" && mailbox.is_none()) {
+        return Err("Aksi tidak valid".into());
+    }
+    let a = active(&state)?;
+    let payload: Value = json!({ "id": id, "value": value, "mailbox": mailbox });
+    {
+        let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+        ops::apply_local(&mut db, &kind, &payload)?;
+        db.push_op(&kind, &payload)?;
+    }
+    let _ = app.emit("changed", ());
+    kick(&app, a);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn send_email(app: AppHandle, state: State<'_, AppState>, mut message: Outgoing) -> Result<(), String> {
+    let a = active(&state)?;
+    let to = [&message.to, &message.cc, &message.bcc];
+    let mut count = 0;
+    for list in to {
+        count += ops::parse_addresses(list)?.len();
+    }
+    if count == 0 {
+        return Err("Isi dulu penerimanya".into());
+    }
+    let domain = a.account.email.split('@').nth(1).unwrap_or("lettra.local");
+    message.message_id = format!("{}@{domain}", auth::pkce::random_token());
+    message.html = sanitize::clean(&message.html, true);
+    let payload = serde_json::to_value(&message).map_err(|e| e.to_string())?;
+    a.db.lock().unwrap_or_else(|p| p.into_inner()).push_op("send", &payload)?;
+    let _ = app.emit("changed", ());
+    kick(&app, a);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn outbox_action(app: AppHandle, state: State<'_, AppState>, id: i64, retry: bool) -> Result<(), String> {
+    let a = active(&state)?;
+    {
+        let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+        if retry {
+            db.clear_op_error(id)?;
+        } else {
+            db.delete_op(id)?;
+        }
+    }
+    let _ = app.emit("changed", ());
+    kick(&app, a);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn load_older(app: AppHandle, state: State<'_, AppState>, mailbox: String) -> Result<usize, String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    let n = sync::older(&s, &a.db, &mailbox).await?;
+    let _ = app.emit("changed", ());
+    Ok(n)
+}
+
+#[tauri::command]
+pub async fn search(state: State<'_, AppState>, query: String) -> Result<Vec<Email>, String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    Ok(sync::search(&s, &a.db, &query).await?)
+}
+
+fn safe_name(name: &str) -> String {
+    let cleaned: String = name.chars().filter(|c| !c.is_control() && !"/\\:*?\"<>|".contains(*c)).collect();
+    let cleaned = cleaned.trim().trim_start_matches('.').chars().take(180).collect::<String>();
+    if cleaned.is_empty() { "lampiran".into() } else { cleaned }
+}
+
+/// Simpan ke folder Unduhan lalu tunjukkan di Finder atau Explorer. Berkas tidak dijalankan.
+#[tauri::command]
+pub async fn save_attachment(app: AppHandle, state: State<'_, AppState>, email_id: String, blob_id: String) -> Result<String, String> {
+    let a = active(&state)?;
+    let body = a.db.lock().unwrap_or_else(|p| p.into_inner()).body(&email_id)?.ok_or("Email belum dibuka")?;
+    let att = body.attachments.into_iter().find(|x| x.blob_id == blob_id).ok_or("Lampiran tidak ditemukan")?;
+    let data = a.session().await?.download(&att.blob_id, &safe_name(&att.name), &att.mime).await?;
+    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    let name = safe_name(&att.name);
+    let mut path = dir.join(&name);
+    let mut n = 1;
+    while path.exists() {
+        path = dir.join(format!("{n}-{name}"));
+        n += 1;
+    }
+    std::fs::write(&path, data).map_err(|e| e.to_string())?;
+    let _ = app.opener().reveal_item_in_dir(&path);
+    Ok(path.display().to_string())
+}
+
+#[tauri::command]
+pub fn open_link(app: AppHandle, url: String) -> Result<(), String> {
+    let parsed = url::Url::parse(&url).map_err(|_| "Tautan tidak valid")?;
+    if !["http", "https", "mailto"].contains(&parsed.scheme()) {
+        return Err("Jenis tautan ini tidak dibuka".into());
+    }
+    app.opener().open_url(parsed.as_str(), None::<&str>).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_name;
+
+    #[test]
+    fn nama_lampiran_tidak_bisa_keluar_folder() {
+        assert_eq!(safe_name("../../.zshrc"), "zshrc");
+        assert_eq!(safe_name("a/b\\c.pdf"), "abc.pdf");
+        assert_eq!(safe_name(".."), "lampiran");
+    }
 }

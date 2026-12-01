@@ -1,4 +1,5 @@
 use super::pkce;
+use crate::jmap::Error;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -14,6 +15,7 @@ struct Metadata {
 pub struct Tokens {
     pub access_token: String,
     pub refresh_token: Option<String>,
+    pub expires_in: Option<u64>,
 }
 
 pub async fn login(
@@ -21,20 +23,8 @@ pub async fn login(
     email: &str,
     open: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<Tokens, String> {
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let meta_url = server.join("/.well-known/oauth-authorization-server").map_err(|e| e.to_string())?;
-    let meta: Metadata = http
-        .get(meta_url)
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(|e| format!("Server tidak bisa dihubungi: {e}"))?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
+    let http = http()?;
+    let meta = metadata(&http, server).await?;
 
     // Token hanya boleh dikirim lewat HTTPS, atau ke server development di loopback.
     let authorize = crate::discovery::resolve_advertised(server, &meta.authorization_endpoint)?;
@@ -66,6 +56,40 @@ pub async fn login(
         .map_err(|e| format!("Gagal menukar kode login: {e}"))?
         .json()
         .await
+        .map_err(|e| e.to_string())
+}
+
+async fn metadata(http: &reqwest::Client, server: &Url) -> Result<Metadata, Error> {
+    let url = server.join("/.well-known/oauth-authorization-server").map_err(|e| Error::Rejected(e.to_string()))?;
+    let r = http.get(url).send().await.map_err(|e| Error::Offline(e.without_url().to_string()))?;
+    if !r.status().is_success() {
+        return Err(Error::Offline(format!("HTTP {}", r.status())));
+    }
+    r.json().await.map_err(|e| Error::Offline(e.without_url().to_string()))
+}
+
+pub async fn refresh(server: &Url, refresh_token: &str) -> Result<Tokens, Error> {
+    let http = http()?;
+    let meta = metadata(&http, server).await?;
+    let token = crate::discovery::resolve_advertised(server, &meta.token_endpoint)?;
+    let r = http
+        .post(token)
+        .form(&[("grant_type", "refresh_token"), ("client_id", pkce::CLIENT_ID), ("refresh_token", refresh_token)])
+        .send()
+        .await
+        .map_err(|e| Error::Offline(e.without_url().to_string()))?;
+    match r.status().as_u16() {
+        200 => r.json().await.map_err(|e| Error::Offline(e.without_url().to_string())),
+        400 | 401 | 403 => Err(Error::Unauthorized),
+        s => Err(Error::Offline(format!("HTTP {s}"))),
+    }
+}
+
+fn http() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
         .map_err(|e| e.to_string())
 }
 

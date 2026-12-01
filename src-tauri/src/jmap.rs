@@ -1,103 +1,181 @@
-//! Lapisan JMAP minimal. jmap-client memakai URL dari sesi apa adanya, sehingga tidak
-//! bisa dipakai ke server development yang mengumumkan hostname lain. Lihat docs/temuan-rencana-1.md.
-use crate::discovery::resolve_advertised;
+//! Lapisan JMAP kecil di atas reqwest. Lihat docs/temuan-rencana-1.md soal alasannya.
+use crate::discovery::{is_loopback, resolve_advertised};
 use serde_json::{json, Value};
 use std::time::Duration;
 use url::Url;
 
-#[derive(serde::Serialize, Debug)]
-pub struct Folder {
-    pub id: String,
-    pub name: String,
-    pub role: Option<String>,
-    pub unread: usize,
+pub const CORE: &str = "urn:ietf:params:jmap:core";
+pub const MAIL: &str = "urn:ietf:params:jmap:mail";
+pub const SUBMISSION: &str = "urn:ietf:params:jmap:submission";
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Error {
+    /// Server tidak terjangkau atau sedang bermasalah. Boleh diulang.
+    Offline(String),
+    /// Token ditolak.
+    Unauthorized,
+    /// JMAP `cannotCalculateChanges`: cache harus disinkron ulang.
+    Resync,
+    /// Server menolak permintaan. Mengulang tidak akan membantu.
+    Rejected(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Offline(m) => write!(f, "Server tidak terjangkau: {m}"),
+            Error::Unauthorized => write!(f, "Sesi login berakhir, masuk lagi."),
+            Error::Resync => write!(f, "Data perlu disinkron ulang"),
+            Error::Rejected(m) => write!(f, "Ditolak server: {m}"),
+        }
+    }
+}
+
+impl From<Error> for String {
+    fn from(e: Error) -> String {
+        e.to_string()
+    }
+}
+
+impl From<String> for Error {
+    fn from(s: String) -> Error {
+        Error::Rejected(s)
+    }
+}
+
+fn net(e: reqwest::Error) -> Error {
+    Error::Offline(e.without_url().to_string())
+}
+
+fn check(r: reqwest::Response) -> Result<reqwest::Response, Error> {
+    let s = r.status();
+    match s.as_u16() {
+        200..=299 => Ok(r),
+        401 => Err(Error::Unauthorized),
+        429 | 500..=599 => Err(Error::Offline(format!("HTTP {s}"))),
+        _ => Err(Error::Rejected(format!("HTTP {s}"))),
+    }
 }
 
 pub struct Session {
     http: reqwest::Client,
-    token: String,
-    pub api_url: Url,
+    auth: String,
+    api_url: Url,
+    upload_url: String,
+    download_url: String,
+    event_url: String,
+    server: Url,
     pub account_id: String,
 }
 
+fn client(timeout: Option<Duration>) -> Result<reqwest::Client, Error> {
+    let mut b = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(t) = timeout {
+        b = b.timeout(t);
+    }
+    b.build().map_err(net)
+}
+
 impl Session {
-    pub async fn connect(server: &Url, access_token: &str) -> Result<Session, String> {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| e.to_string())?;
-        let mut url = server.join("/.well-known/jmap").map_err(|e| e.to_string())?;
-        let mut session: Option<Value> = None;
+    /// `auth` adalah isi header Authorization.
+    pub async fn connect(server: &Url, auth: String) -> Result<Session, Error> {
+        let http = client(Some(Duration::from_secs(30)))?;
+        let mut url = server.join("/.well-known/jmap").map_err(|e| Error::Rejected(e.to_string()))?;
+        let mut found: Option<Value> = None;
         for _ in 0..3 {
-            let r = http.get(url.clone()).bearer_auth(access_token).send().await.map_err(|e| format!("Gagal tersambung: {e}"))?;
+            let r = http.get(url.clone()).header("authorization", &auth).send().await.map_err(net)?;
             if r.status().is_redirection() {
-                let loc = r.headers().get("location").and_then(|v| v.to_str().ok()).ok_or("Redirect tanpa tujuan")?;
-                let next = url.join(loc).map_err(|e| e.to_string())?;
+                let loc = r.headers().get("location").and_then(|v| v.to_str().ok()).ok_or_else(|| Error::Rejected("Redirect tanpa tujuan".into()))?;
+                let next = url.join(loc).map_err(|e| Error::Rejected(e.to_string()))?;
                 if next.origin() != server.origin() {
-                    return Err("Server mengalihkan ke alamat lain".into());
+                    return Err(Error::Rejected("Server mengalihkan ke alamat lain".into()));
                 }
                 url = next;
                 continue;
             }
-            session = Some(r.error_for_status().map_err(|e| format!("Sesi JMAP ditolak: {e}"))?.json().await.map_err(|e| e.to_string())?);
+            found = Some(check(r)?.json().await.map_err(net)?);
             break;
         }
-        let s = session.ok_or("Terlalu banyak redirect")?;
-        let api = s["apiUrl"].as_str().ok_or("Sesi tanpa apiUrl")?;
-        let account_id = s["primaryAccounts"]["urn:ietf:params:jmap:mail"].as_str().ok_or("Akun tidak punya email")?.to_string();
-        Ok(Session { api_url: resolve_advertised(server, api)?, http, token: access_token.to_string(), account_id })
+        let s = found.ok_or_else(|| Error::Rejected("Terlalu banyak redirect".into()))?;
+        let text = |k: &str| s[k].as_str().unwrap_or_default().to_string();
+        let account_id = s["primaryAccounts"][MAIL].as_str().ok_or_else(|| Error::Rejected("Akun tidak punya email".into()))?.to_string();
+        Ok(Session {
+            api_url: resolve_advertised(server, &text("apiUrl"))?,
+            upload_url: text("uploadUrl"),
+            download_url: text("downloadUrl"),
+            event_url: text("eventSourceUrl"),
+            server: server.clone(),
+            account_id,
+            auth,
+            http,
+        })
     }
 
-    pub async fn call(&self, method: &str, args: Value) -> Result<Value, String> {
-        let body = json!({
-            "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
-            "methodCalls": [[method, args, "0"]],
-        });
-        let mut res: Value = self.http.post(self.api_url.clone()).bearer_auth(&self.token).json(&body).send().await
-            .and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?
-            .json().await.map_err(|e| e.to_string())?;
-        let call = res["methodResponses"][0].take();
-        if call[0] == "error" {
-            return Err(format!("JMAP error: {}", call[1]));
+    /// Menjalankan beberapa method sekaligus, mengembalikan argumen tiap jawaban berurutan.
+    pub async fn request(&self, calls: Value) -> Result<Vec<(String, Value)>, Error> {
+        let using = [CORE, MAIL, SUBMISSION];
+        let body = json!({ "using": using, "methodCalls": calls });
+        let r = self.http.post(self.api_url.clone()).header("authorization", &self.auth).json(&body).send().await.map_err(net)?;
+        let mut res: Value = check(r)?.json().await.map_err(net)?;
+        let list = res["methodResponses"].take();
+        let mut out = Vec::new();
+        for item in list.as_array().cloned().unwrap_or_default() {
+            let name = item[0].as_str().unwrap_or_default().to_string();
+            if name == "error" {
+                return Err(match item[1]["type"].as_str() {
+                    Some("cannotCalculateChanges") => Error::Resync,
+                    Some("serverUnavailable") | Some("serverFail") => Error::Offline("server sibuk".into()),
+                    t => Error::Rejected(format!("{} {}", t.unwrap_or("error"), item[1]["description"].as_str().unwrap_or(""))),
+                });
+            }
+            out.push((name, item[1].clone()));
         }
-        Ok(call[1].clone())
-    }
-}
-
-pub fn parse_folders(list: &Value) -> Vec<Folder> {
-    list.as_array().into_iter().flatten().map(|m| Folder {
-        id: m["id"].as_str().unwrap_or_default().to_string(),
-        name: m["name"].as_str().unwrap_or_default().to_string(),
-        role: m["role"].as_str().map(str::to_string),
-        unread: m["unreadEmails"].as_u64().unwrap_or(0) as usize,
-    }).collect()
-}
-
-pub async fn list_folders(server: &Url, access_token: &str) -> Result<Vec<Folder>, String> {
-    let s = Session::connect(server, access_token).await?;
-    let r = s.call("Mailbox/get", json!({ "accountId": s.account_id })).await?;
-    Ok(parse_folders(&r["list"]))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mengurai_folder() {
-        let f = parse_folders(&json!([{"id":"a","name":"Inbox","role":"inbox","unreadEmails":2},{"id":"b","name":"Proyek","role":null}]));
-        assert_eq!(f.len(), 2);
-        assert_eq!(f[0].role.as_deref(), Some("inbox"));
-        assert_eq!(f[0].unread, 2);
-        assert_eq!(f[1].role, None);
+        Ok(out)
     }
 
-    #[tokio::test]
-    #[ignore = "butuh Stalwart lokal dan LETTRA_TEST_TOKEN"]
-    async fn akun_uji_punya_inbox() {
-        let token = std::env::var("LETTRA_TEST_TOKEN").expect("set LETTRA_TEST_TOKEN");
-        let folders = list_folders(&Url::parse("http://127.0.0.1:8080").unwrap(), &token).await.unwrap();
-        assert!(folders.iter().any(|f| f.role.as_deref() == Some("inbox")), "{folders:?}");
+    pub async fn call(&self, method: &str, mut args: Value) -> Result<Value, Error> {
+        if args.get("accountId").is_none() {
+            args["accountId"] = json!(self.account_id);
+        }
+        let mut out = self.request(json!([[method, args, "0"]])).await?;
+        if out.is_empty() {
+            return Err(Error::Rejected("Jawaban server kosong".into()));
+        }
+        Ok(out.remove(0).1)
+    }
+
+    fn expand(&self, template: &str, vars: &[(&str, &str)]) -> Result<Url, Error> {
+        let mut s = template.to_string();
+        for (k, v) in vars {
+            let enc: String = url::form_urlencoded::byte_serialize(v.as_bytes()).collect::<String>().replace('+', "%20");
+            s = s.replace(&format!("{{{k}}}"), &enc);
+        }
+        Ok(resolve_advertised(&self.server, &s)?)
+    }
+
+    pub async fn download(&self, blob_id: &str, name: &str, mime: &str) -> Result<Vec<u8>, Error> {
+        let url = self.expand(&self.download_url, &[("accountId", &self.account_id), ("blobId", blob_id), ("name", name), ("type", mime)])?;
+        let r = self.http.get(url).header("authorization", &self.auth).timeout(Duration::from_secs(300)).send().await.map_err(net)?;
+        Ok(check(r)?.bytes().await.map_err(net)?.to_vec())
+    }
+
+    pub async fn upload(&self, data: Vec<u8>, mime: &str) -> Result<String, Error> {
+        let url = self.expand(&self.upload_url, &[("accountId", &self.account_id)])?;
+        let r = self.http.post(url).header("authorization", &self.auth).header("content-type", mime)
+            .timeout(Duration::from_secs(300)).body(data).send().await.map_err(net)?;
+        let v: Value = check(r)?.json().await.map_err(net)?;
+        v["blobId"].as_str().map(str::to_string).ok_or_else(|| Error::Rejected("Upload gagal".into()))
+    }
+
+    /// Koneksi EventSource. Dibaca per potongan oleh pemanggil.
+    pub async fn events(&self) -> Result<reqwest::Response, Error> {
+        let url = self.expand(&self.event_url, &[("types", "Email,Mailbox"), ("closeafter", "no"), ("ping", "60")])?;
+        if !is_loopback(&self.server) && url.scheme() != "https" {
+            return Err(Error::Rejected("Push tanpa HTTPS".into()));
+        }
+        let r = client(None)?.get(url).header("authorization", &self.auth).header("accept", "text/event-stream").send().await.map_err(net)?;
+        check(r)
     }
 }

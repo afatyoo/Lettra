@@ -1,0 +1,264 @@
+//! Antrean aksi: diterapkan ke store dulu, lalu dikirim ke server.
+use crate::jmap::{Error, Session};
+use crate::store::{Op, Store};
+use crate::sync::Db;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Upload {
+    pub name: String,
+    pub mime: String,
+    /// Isi berkas dalam base64, disimpan di antrean supaya tetap ada saat offline.
+    pub data: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Outgoing {
+    pub to: String,
+    #[serde(default)]
+    pub cc: String,
+    #[serde(default)]
+    pub bcc: String,
+    pub subject: String,
+    pub html: String,
+    pub text: String,
+    #[serde(default)]
+    pub in_reply_to: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<Upload>,
+    /// Diisi aplikasi. Dipakai untuk memastikan tidak terkirim dua kali.
+    #[serde(default)]
+    pub message_id: String,
+}
+
+fn db(d: &Db) -> std::sync::MutexGuard<'_, Store> {
+    d.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// "Nama <a@x>, b@y" menjadi daftar alamat JMAP.
+pub fn parse_addresses(s: &str) -> Result<Vec<Value>, String> {
+    let mut out = Vec::new();
+    for part in s.split([',', ';']).map(str::trim).filter(|p| !p.is_empty()) {
+        let (name, email) = match part.rsplit_once('<') {
+            Some((n, e)) => (n.trim().trim_matches('"').to_string(), e.trim_end_matches('>').trim()),
+            None => (String::new(), part),
+        };
+        let valid = email.split_once('@').is_some_and(|(u, d)| !u.is_empty() && !d.is_empty()) && !email.contains(char::is_whitespace);
+        if !valid {
+            return Err(format!("Alamat tidak valid: {part}"));
+        }
+        out.push(if name.is_empty() { json!({ "email": email }) } else { json!({ "name": name, "email": email }) });
+    }
+    Ok(out)
+}
+
+/// Menerapkan aksi ke store supaya UI langsung berubah.
+pub fn apply_local(store: &mut Store, kind: &str, p: &Value) -> Result<(), String> {
+    let id = p["id"].as_str().unwrap_or_default().to_string();
+    match kind {
+        "flag" | "seen" | "move" => {
+            let Some(mut m) = store.email(&id)? else { return Ok(()) };
+            let on = p["value"] == json!(true);
+            if kind == "flag" {
+                m.flagged = on;
+            } else if kind == "seen" {
+                m.unread = !on;
+            } else {
+                m.mailbox_ids = vec![p["mailbox"].as_str().unwrap_or_default().to_string()];
+            }
+            store.upsert_emails(&[m])
+        }
+        "destroy" => store.delete_emails(&[id]),
+        _ => Ok(()),
+    }
+}
+
+fn patch(kind: &str, p: &Value) -> Value {
+    let on = p["value"] == json!(true);
+    let keyword = |name: &str| {
+        let mut o = serde_json::Map::new();
+        o.insert(format!("keywords/{name}"), if on { json!(true) } else { Value::Null });
+        Value::Object(o)
+    };
+    match kind {
+        "flag" => keyword("$flagged"),
+        "seen" => keyword("$seen"),
+        _ => json!({ "mailboxIds": { (p["mailbox"].as_str().unwrap_or_default()): true } }),
+    }
+}
+
+fn rejected(r: &Value, key: &str, id: &str) -> Result<(), Error> {
+    match r[key].get(id) {
+        Some(err) => Err(Error::Rejected(format!("{} {}", err["type"].as_str().unwrap_or("error"), err["description"].as_str().unwrap_or("")))),
+        None => Ok(()),
+    }
+}
+
+/// Mencari lewat isi folder. Filter header Message-ID tidak mengembalikan hasil di Stalwart 1.2.2.
+async fn find_existing(s: &Session, folders: &[Option<&str>], message_id: &str) -> Result<Option<String>, Error> {
+    for folder in folders.iter().flatten() {
+        let q = s.call("Email/query", json!({
+            "filter": { "inMailbox": folder },
+            "sort": [{ "property": "receivedAt", "isAscending": false }],
+            "limit": 50,
+        })).await?;
+        if q["ids"].get(0).is_none() {
+            continue;
+        }
+        let r = s.call("Email/get", json!({ "ids": q["ids"], "properties": ["id", "messageId"] })).await?;
+        let found = r["list"].as_array().into_iter().flatten().find(|m| m["messageId"][0] == json!(message_id));
+        if let Some(id) = found.and_then(|m| m["id"].as_str()) {
+            return Ok(Some(id.to_string()));
+        }
+    }
+    Ok(None)
+}
+
+async fn send(s: &Session, store: &Db, o: &Outgoing) -> Result<(), Error> {
+    let (drafts, sent) = {
+        let st = db(store);
+        let drafts = st.mailbox_by_role("drafts")?.map(|m| m.id);
+        let sent = st.mailbox_by_role("sent")?.map(|m| m.id);
+        (drafts, sent)
+    };
+    let drafts = drafts.or_else(|| sent.clone()).ok_or_else(|| Error::Rejected("Folder Draft tidak ada".into()))?;
+
+    let identities = s.call("Identity/get", json!({})).await?;
+    let identity = identities["list"].get(0).ok_or_else(|| Error::Rejected("Akun tidak punya identitas pengirim".into()))?;
+    let identity_id = identity["id"].as_str().unwrap_or_default().to_string();
+
+    // Percobaan sebelumnya mungkin sudah sampai server walau koneksi putus.
+    let existing = find_existing(s, &[Some(drafts.as_str()), sent.as_deref()], &o.message_id).await?;
+    if let Some(id) = &existing {
+        let subs = s.call("EmailSubmission/query", json!({ "filter": { "emailIds": [id] } })).await?;
+        if subs["ids"].get(0).is_some() {
+            return Ok(());
+        }
+    }
+
+    let email_id = match existing {
+        Some(id) => id,
+        None => {
+            let mut attachments = Vec::new();
+            for a in &o.attachments {
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                let data = STANDARD.decode(&a.data).map_err(|e| Error::Rejected(e.to_string()))?;
+                let size = data.len();
+                let blob = s.upload(data, &a.mime).await?;
+                attachments.push(json!({ "blobId": blob, "type": a.mime, "name": a.name, "size": size, "disposition": "attachment" }));
+            }
+            let mut email = json!({
+                "mailboxIds": { (drafts.as_str()): true },
+                "keywords": { "$draft": true, "$seen": true },
+                "from": [{ "name": identity["name"], "email": identity["email"] }],
+                "to": parse_addresses(&o.to)?,
+                "cc": parse_addresses(&o.cc)?,
+                "bcc": parse_addresses(&o.bcc)?,
+                "subject": o.subject,
+                "messageId": [o.message_id],
+                "textBody": [{ "partId": "t", "type": "text/plain" }],
+                "htmlBody": [{ "partId": "h", "type": "text/html" }],
+                "bodyValues": { "t": { "value": o.text }, "h": { "value": o.html } },
+                "attachments": attachments,
+            });
+            if let Some(r) = o.in_reply_to.as_ref().filter(|r| !r.is_empty()) {
+                email["inReplyTo"] = json!([r]);
+                email["references"] = json!([r]);
+            }
+            let r = s.call("Email/set", json!({ "create": { "m": email } })).await?;
+            rejected(&r, "notCreated", "m")?;
+            r["created"]["m"]["id"].as_str().ok_or_else(|| Error::Rejected("Email gagal dibuat".into()))?.to_string()
+        }
+    };
+
+    let mut done = json!({ "keywords/$draft": null });
+    if let Some(sent) = &sent {
+        done["mailboxIds"] = json!({ (sent.as_str()): true });
+    }
+    let r = s.call("EmailSubmission/set", json!({
+        "create": { "s": { "emailId": email_id, "identityId": identity_id } },
+        "onSuccessUpdateEmail": { "#s": done },
+    })).await?;
+    rejected(&r, "notCreated", "s")
+}
+
+async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
+    let id = op.payload["id"].as_str().unwrap_or_default();
+    match op.kind.as_str() {
+        "flag" | "seen" | "move" => {
+            let r = s.call("Email/set", json!({ "update": { id: patch(&op.kind, &op.payload) } })).await?;
+            rejected(&r, "notUpdated", id)
+        }
+        "destroy" => {
+            let r = s.call("Email/set", json!({ "destroy": [id] })).await?;
+            match r["notDestroyed"][id]["type"].as_str() {
+                Some("notFound") | None => Ok(()),
+                Some(t) => Err(Error::Rejected(t.to_string())),
+            }
+        }
+        "send" => {
+            let o: Outgoing = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
+            send(s, store, &o).await
+        }
+        other => Err(Error::Rejected(format!("Aksi tidak dikenal: {other}"))),
+    }
+}
+
+/// Menjalankan antrean berurutan. Aksi yang ditolak dibatalkan; email gagal kirim
+/// tetap di Kotak Keluar. Mengembalikan pesan penolakan.
+pub async fn flush(s: &Session, store: &Db) -> Result<Vec<String>, Error> {
+    let queued = db(store).ops()?;
+    let mut problems = Vec::new();
+    for op in queued {
+        // Email yang sudah ditolak menunggu pengguna: kirim ulang atau buang.
+        if op.kind == "send" && op.error.is_some() {
+            continue;
+        }
+        match execute(s, store, &op).await {
+            Ok(()) => db(store).delete_op(op.id)?,
+            Err(Error::Rejected(m)) => {
+                problems.push(m.clone());
+                let st = db(store);
+                if op.kind == "send" {
+                    st.set_op_error(op.id, &m)?;
+                } else {
+                    st.delete_op(op.id)?;
+                    // Perubahan lokal dibatalkan dengan sync ulang penuh.
+                    st.remove_meta("emailState")?;
+                }
+            }
+            Err(other) => return Err(other),
+        }
+    }
+    Ok(problems)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Email;
+
+    #[test]
+    fn alamat() {
+        let a = parse_addresses("Budi <budi@x.test>; c@y.test,").unwrap();
+        assert_eq!(a[0], json!({ "name": "Budi", "email": "budi@x.test" }));
+        assert_eq!(a[1], json!({ "email": "c@y.test" }));
+        assert!(parse_addresses("bukan-email").is_err());
+        assert!(parse_addresses("a b@x.test").is_err());
+    }
+
+    #[test]
+    fn aksi_lokal_dan_patch() {
+        let mut s = Store::memory().unwrap();
+        s.upsert_emails(&[Email { id: "a".into(), unread: true, mailbox_ids: vec!["in".into()], ..Default::default() }]).unwrap();
+        apply_local(&mut s, "seen", &json!({ "id": "a", "value": true })).unwrap();
+        apply_local(&mut s, "move", &json!({ "id": "a", "mailbox": "arsip" })).unwrap();
+        let m = s.email("a").unwrap().unwrap();
+        assert!(!m.unread);
+        assert_eq!(m.mailbox_ids, ["arsip"]);
+        assert_eq!(patch("flag", &json!({ "value": false })), json!({ "keywords/$flagged": null }));
+        assert_eq!(patch("move", &json!({ "mailbox": "x" })), json!({ "mailboxIds": { "x": true } }));
+    }
+}

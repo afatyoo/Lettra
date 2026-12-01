@@ -6,7 +6,9 @@ async fn main() {
     let server = lettra_lib::discovery::server_url(&a[1], Some(&a[2])).unwrap();
     let tokens = lettra_lib::auth::flow::login(&server, &a[1], |u| { println!("BUKA: {u}"); Ok(()) }).await.unwrap();
     println!("refresh_token: {}", if tokens.refresh_token.is_some() { "ada" } else { "tidak ada" });
-    for f in lettra_lib::jmap::list_folders(&server, &tokens.access_token).await.unwrap() {
-        println!("FOLDER {} | {:?} | {}", f.name, f.role, f.unread);
+    let session = lettra_lib::jmap::Session::connect(&server, format!("Bearer {}", tokens.access_token)).await.unwrap();
+    let r = session.call("Mailbox/get", serde_json::json!({})).await.unwrap();
+    for f in r["list"].as_array().unwrap() {
+        println!("FOLDER {} | {}", f["name"], f["role"]);
     }
 }

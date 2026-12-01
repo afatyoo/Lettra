@@ -26,9 +26,30 @@ pub fn clean(html: &str, allow_remote: bool) -> String {
         .to_string()
 }
 
+/// Alamat tautan di HTML yang sudah disanitasi, supaya bisa ditampilkan apa adanya.
+pub fn links(clean_html: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tag in clean_html.split("<a ").skip(1) {
+        let attrs = tag.split('>').next().unwrap_or("");
+        let Some(rest) = attrs.split("href=\"").nth(1) else { continue };
+        let url = rest.split('"').next().unwrap_or("").replace("&quot;", "\"").replace("&amp;", "&");
+        if !url.is_empty() && !out.contains(&url) {
+            out.push(url);
+        }
+    }
+    out.truncate(30);
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::clean;
+    use super::{clean, links};
+
+    #[test]
+    fn mengambil_alamat_tautan_unik() {
+        let out = clean(r#"<a href="https://a.test/?x=1&y=2">satu</a><a href="https://a.test/?x=1&y=2">dua</a><a>kosong</a>"#, false);
+        assert_eq!(links(&out), ["https://a.test/?x=1&y=2"]);
+    }
 
     #[test]
     fn membuang_script_dan_event_handler() {
