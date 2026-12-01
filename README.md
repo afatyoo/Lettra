@@ -1,59 +1,61 @@
 # Lettra
 
-Email client desktop untuk macOS dan Windows yang berbicara ke server lewat [JMAP](https://jmap.io). Dikembangkan dan diuji dengan [Stalwart](https://stalw.art).
+A desktop email client for macOS and Windows that talks to the server over [JMAP](https://jmap.io). Developed and tested against [Stalwart](https://stalw.art).
 
-> **Status: tahap awal.** Belum ada rilis. Jangan dipakai untuk akun email penting.
+> **Status: early development.** There are no releases yet. Do not use it with an important email account.
 
-## Fitur
+The user interface is currently in Indonesian only.
 
-* Login OAuth 2.0 (PKCE) di browser, refresh token disimpan di Keychain atau Credential Manager
-* Cache lokal SQLite, sync perubahan, push lewat EventSource, notifikasi
-* Baca, cari, lampiran, percakapan per folder
-* Tulis, balas, teruskan dengan format dasar dan lampiran
-* Bintang, tandai dibaca, arsip, spam, pindah, hapus
-* Antrean untuk aksi dan kirim saat offline
-* HTML email disanitasi di Rust dan dirender di iframe tanpa script, gambar luar diblokir secara bawaan
-* Mode terang dan gelap
+## Features
 
-## Belum ada
+* OAuth 2.0 sign-in (PKCE) in the system browser, refresh token stored in Keychain or Credential Manager
+* Local SQLite cache, incremental sync, push over EventSource, desktop notifications
+* Read, search, attachments, conversations within a folder
+* Compose, reply and forward with basic formatting and attachments
+* Star, mark as read or unread, archive, spam, move, delete
+* Offline queue for actions and outgoing mail
+* Email HTML is sanitized in Rust and rendered in a script-free iframe, remote images are blocked by default
+* Light and dark mode
 
-Kontak, kalender, filter, multi akun, penemuan server lewat SRV, gambar `cid:`, draft di server, installer bertanda tangan, dan auto update. Alur di jendela aplikasi belum diuji menyeluruh, terutama di Windows. Rinciannya di [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md).
+## Not done yet
 
-## Menjalankan
+Contacts, calendars, filters, multiple accounts, server discovery via SRV records, inline `cid:` images, server-side drafts, signed installers and auto update. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
 
-Butuh Rust 1.91 atau lebih baru, Node 22 atau lebih baru, pnpm, dan [prasyarat Tauri 2](https://tauri.app/start/prerequisites/).
+## Running
+
+You need Rust 1.91 or newer, Node 22 or newer, pnpm, and the [Tauri 2 prerequisites](https://tauri.app/start/prerequisites/).
 
 ```bash
 pnpm install
 pnpm tauri dev
 ```
 
-Untuk melihat tampilannya saja, jalankan `pnpm dev`, buka `http://localhost:1420`, lalu pilih **Lihat dengan data contoh**.
+To only look at the interface, run `pnpm dev`, open `http://localhost:1420`, and choose **Lihat dengan data contoh** (view with sample data).
 
-### Kebutuhan server
+### Server requirements
 
-* JMAP Mail dan Submission, lewat HTTPS dengan sertifikat valid
-* OAuth client publik dengan id `lettra`, redirect `http://127.0.0.1/callback`, scope `mail`
+* JMAP Mail and Submission over HTTPS with a valid certificate
+* A public OAuth client with id `lettra`, redirect URI `http://127.0.0.1/callback`, scope `mail`
 
-### Server uji lokal
+### Local test server
 
-Lihat [dev/README.md](dev/README.md). Alamat `127.0.0.1` boleh memakai HTTP, khusus untuk development.
+See [dev/README.md](dev/README.md) (in Indonesian). A server on `127.0.0.1` may use plain HTTP, for development only.
 
-## Test
+## Tests
 
 ```bash
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-## Susunan
+## Layout
 
-| Bagian | Isi |
+| Path | Contents |
 |---|---|
-| `src/` | Antarmuka React dan TypeScript |
-| `src-tauri/src/` | Inti Rust: auth, jmap, store, sync, ops |
-| `dev/` | Stalwart lokal dan email contoh |
-| `docs/` | Desain, rencana, dan temuan |
+| `src/` | React and TypeScript interface |
+| `src-tauri/src/` | Rust core: auth, jmap, store, sync, ops |
+| `dev/` | Local Stalwart and sample emails |
+| `docs/` | Design, plans and findings (in Indonesian) |
 
-## Lisensi
+## License
 
 [MIT](LICENSE)
