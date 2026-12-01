@@ -19,6 +19,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - run: pnpm test
       - run: cargo test --manifest-path src-tauri/Cargo.toml
       - run: pnpm tauri build --debug
       - uses: actions/upload-artifact@v4

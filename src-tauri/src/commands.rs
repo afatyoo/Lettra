@@ -5,6 +5,7 @@ use crate::store::{Attachment, Email, Mailbox};
 use crate::{auth, discovery, sanitize, sync};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -161,7 +162,7 @@ fn start(app: &AppHandle, state: &AppState, a: Arc<Active>) -> AccountInfo {
 #[tauri::command]
 pub async fn login(app: AppHandle, state: State<'_, AppState>, email: String, server: Option<String>) -> Result<AccountInfo, String> {
     let email = email.trim().to_ascii_lowercase();
-    let url = discovery::server_url(&email, server.as_deref())?;
+    let url = discovery::discover(&email, server.as_deref()).await?;
     let tokens = auth::flow::login(&url, &email, |link| app.opener().open_url(link, None::<&str>).map_err(|e| e.to_string())).await?;
     let a = account::sign_in(&data_dir(&app)?, Account { email, server: url }, tokens)?;
     Ok(start(&app, &state, a))
@@ -183,14 +184,16 @@ pub async fn logout(app: AppHandle, state: State<'_, AppState>) -> Result<(), St
 }
 
 #[tauri::command]
-pub fn snapshot(state: State<'_, AppState>, mailbox: Option<String>, starred: bool) -> Result<Snapshot, String> {
+pub fn snapshot(state: State<'_, AppState>, mailbox: Option<String>, starred: bool, limit: Option<u32>) -> Result<Snapshot, String> {
     let a = active(&state)?;
     let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
     let folders = db.mailboxes()?;
     let mailbox = mailbox.or_else(|| folders.iter().find(|f| f.role.as_deref() == Some("inbox")).map(|f| f.id.clone()));
+    // Batas tampilan bisa dinaikkan lewat "Muat email lama"; dijaga supaya tidak kebesaran.
+    let limit = limit.unwrap_or(500).clamp(50, 20_000) as usize;
     let emails = match (starred, mailbox) {
-        (true, _) => db.flagged(500)?,
-        (false, Some(id)) => db.emails_in(&id, 500)?,
+        (true, _) => db.flagged(limit)?,
+        (false, Some(id)) => db.emails_in(&id, limit)?,
         (false, None) => Vec::new(),
     };
     let outbox = db
@@ -225,6 +228,7 @@ pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bo
         }
     };
     let html = sanitize::clean(&body.html, allow_remote);
+    let html = sanitize::resolve_cid(&html, &body.inline);
     let has_remote = sanitize::clean(&body.html, true) != sanitize::clean(&body.html, false);
     Ok(Opened { links: sanitize::links(&html), has_remote, html, text: body.text, attachments: body.attachments, message_id: body.message_id })
 }
@@ -283,6 +287,64 @@ pub fn outbox_action(app: AppHandle, state: State<'_, AppState>, id: i64, retry:
     Ok(())
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub to: String,
+    #[serde(default)]
+    pub cc: String,
+    #[serde(default)]
+    pub bcc: String,
+    #[serde(default)]
+    pub subject: String,
+    pub html: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<ops::Upload>,
+}
+
+/// Simpan draft ke folder Draft di server. Mengembalikan id email di server.
+#[tauri::command]
+pub async fn save_draft(state: State<'_, AppState>, draft: DraftInput) -> Result<String, String> {
+    let a = active(&state)?;
+    let drafts = {
+        let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+        db.mailbox_by_role("drafts")?.map(|m| m.id)
+    };
+    let drafts = drafts.ok_or("Folder Draft tidak ada")?;
+    let s = a.session().await?;
+    let save = ops::DraftSave {
+        id: draft.id.as_deref(),
+        to: &draft.to,
+        cc: &draft.cc,
+        bcc: &draft.bcc,
+        subject: &draft.subject,
+        html: &draft.html,
+        text: &draft.text,
+        attachments: &draft.attachments,
+    };
+    ops::draft_save(&s, &drafts, &save).await.map_err(|e| e.to_string())
+}
+
+/// Hapus draft di server, mis. setelah email terkirim atau draft dibuang.
+#[tauri::command]
+pub async fn discard_draft(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    ops::draft_destroy(&s, &id).await.map_err(|e| e.to_string())
+}
+
+/// Isi satu percakapan, lintas folder. Tanpa koneksi memakai cache.
+#[tauri::command]
+pub async fn thread_emails(state: State<'_, AppState>, thread_id: String) -> Result<Vec<Email>, String> {
+    let a = active(&state)?;
+    let session = a.session().await.ok();
+    sync::thread(session.as_ref(), &a.db, &thread_id).await.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn load_older(app: AppHandle, state: State<'_, AppState>, mailbox: String) -> Result<usize, String> {
     let a = active(&state)?;
@@ -332,6 +394,41 @@ pub fn open_link(app: AppHandle, url: String) -> Result<(), String> {
         return Err("Jenis tautan ini tidak dibuka".into());
     }
     app.opener().open_url(parsed.as_str(), None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Setelan yang disimpan per akun di tabel `meta`.
+const SETTING_KEYS: [&str; 1] = ["signature"];
+const SETTING_MAX: usize = 500;
+
+#[tauri::command]
+pub fn settings(state: State<'_, AppState>) -> Result<BTreeMap<String, String>, String> {
+    let a = active(&state)?;
+    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    let mut out = BTreeMap::new();
+    for key in SETTING_KEYS {
+        if let Some(value) = db.meta(key)? {
+            out.insert(key.to_string(), value);
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Result<(), String> {
+    if !SETTING_KEYS.contains(&key.as_str()) {
+        return Err("Setelan tidak dikenal".into());
+    }
+    if value.chars().count() > SETTING_MAX {
+        return Err(format!("Setelan paling banyak {SETTING_MAX} karakter"));
+    }
+    let a = active(&state)?;
+    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    if value.trim().is_empty() {
+        db.remove_meta(&key)?;
+    } else {
+        db.set_meta(&key, &value)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

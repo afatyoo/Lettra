@@ -2,6 +2,7 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -46,6 +47,9 @@ pub struct Attachment {
     pub name: String,
     pub mime: String,
     pub size: u64,
+    /// Content-ID untuk gambar yang ditempel di badan email.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cid: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -56,6 +60,9 @@ pub struct Body {
     pub text: String,
     pub attachments: Vec<Attachment>,
     pub message_id: String,
+    /// Gambar tertanam: cid menjadi data URL, diunduh saat isi email diambil.
+    #[serde(default)]
+    pub inline: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -151,6 +158,14 @@ impl Store {
         self.rows(
             "SELECT e.data FROM emails e JOIN email_mailbox m ON m.email_id=e.id WHERE m.mailbox_id=?1 ORDER BY e.received_at DESC LIMIT ?2",
             params![mailbox_id, limit as i64],
+        )
+    }
+
+    /// Semua email dalam satu percakapan, lintas folder, urut lama ke baru.
+    pub fn emails_in_thread(&self, thread_id: &str) -> Result<Vec<Email>> {
+        self.rows(
+            "SELECT data FROM emails WHERE json_extract(data, '$.threadId')=?1 ORDER BY received_at ASC LIMIT 200",
+            [thread_id],
         )
     }
 

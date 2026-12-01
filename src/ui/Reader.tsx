@@ -44,9 +44,9 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded }: {
       </div>
       <h1 className="subject">{email.subject || "(tanpa subjek)"}</h1>
       {error && <p className="error" role="alert">{error}</p>}
-      {content && content.attachments.length > 0 && (
+      {content && content.attachments.filter((a) => !a.cid).length > 0 && (
         <div className="attachments">
-          {content.attachments.map((a) => (
+          {content.attachments.filter((a) => !a.cid).map((a) => (
             <button key={a.blobId} className="attachment" onClick={() => {
               setNote("Mengunduh…");
               backend.saveAttachment(email.id, a.blobId).then((p) => setNote(`Disimpan di ${p}`)).catch((e) => setNote(String(e)));
@@ -60,7 +60,7 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded }: {
       {content?.hasRemote && !remote && (
         <p className="note">Gambar dari luar diblokir. <button className="link" onClick={() => setRemote(true)}>Tampilkan gambar</button></p>
       )}
-      {content ? <MailFrame html={content.html} allowRemote={remote} /> : !error && <p className="note">Memuat…</p>}
+      {content ? <MailFrame html={content.html} allowRemote={remote} onOpenLink={(url) => backend.openLink(url).catch((e) => setNote(String(e)))} /> : !error && <p className="note">Memuat…</p>}
       {content && content.links.length > 0 && (
         <details className="links">
           <summary>Tautan di email ini ({content.links.length})</summary>

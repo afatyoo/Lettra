@@ -2,12 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   IconAlertOctagon, IconArchive, IconArrowBackUp, IconArrowBackUpDouble, IconArrowForwardUp, IconBookmark, IconFileText,
   IconFolder, IconInbox, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
-  IconPaperclip, IconRefresh, IconSearch, IconSend, IconStar, IconTrash, IconX,
+  IconPaperclip, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
 } from "@tabler/icons-react";
 import type { Backend, Email, Opened, Snapshot, Status, View } from "../data/backend";
 import { Composer, draftKey, emptyDraft, escapeHtml, type Draft } from "./Composer";
 import { Avatar, Reader } from "./Reader";
-import { longTime, shortTime } from "./format";
+import { groupLabel, longTime, shortTime } from "./format";
 
 const ROLES: Record<string, { name: string; icon: typeof IconInbox; order: number }> = {
   inbox: { name: "Kotak Masuk", icon: IconInbox, order: 0 },
@@ -31,19 +31,25 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
   const [draft, setDraft] = useState<Draft | null>(null);
   const [status, setStatus] = useState<Status>({ offline: false, needLogin: false, message: null });
   const [notice, setNotice] = useState("");
+  const [signature, setSignature] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [confirm, setConfirm] = useState<"destroy" | "logout" | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [limit, setLimit] = useState(500);
   const viewRef = useRef(view);
   viewRef.current = view;
 
   const reload = useCallback(() => {
     const v = viewRef.current;
-    backend.snapshot(v).then((s) => { if (viewRef.current === v) setData(s); }).catch((e) => setNotice(String(e)));
-  }, [backend]);
+    backend.snapshot(v, limit).then((s) => { if (viewRef.current === v) setData(s); }).catch((e) => setNotice(String(e)));
+  }, [backend, limit]);
 
   useEffect(() => { reload(); }, [view, reload]);
   useEffect(() => backend.subscribe(reload, setStatus), [backend, reload]);
+  useEffect(() => {
+    backend.settings().then((s) => setSignature(s.signature ?? "")).catch(() => {});
+  }, [backend]);
 
   useEffect(() => {
     if (!query.trim()) { setResults(null); return; }
@@ -70,7 +76,16 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
     return [...groups.values()].filter((g) => filter === "all" || g.some((m) => m.unread));
   }, [emails, filter]);
   const selected = emails.find((m) => m.id === selectedId) ?? null;
-  const thread = selected ? emails.filter((m) => m.threadId === selected.threadId) : [];
+  const [threadMails, setThreadMails] = useState<Email[]>([]);
+  const threadId = selected?.threadId;
+  useEffect(() => {
+    if (!threadId || !selectedId) { setThreadMails([]); return; }
+    let live = true;
+    // Percakapan diambil dari server supaya balasan di folder lain ikut tampil.
+    backend.thread(threadId).then((list) => { if (live) setThreadMails(list); }).catch(() => {});
+    return () => { live = false; };
+  }, [backend, threadId, selectedId]);
+  const thread = selected ? (threadMails.length > 1 ? threadMails : emails.filter((m) => m.threadId === selected.threadId)) : [];
 
   const fail = (e: unknown) => setNotice(String(e));
   function act(kind: Parameters<Backend["action"]>[0], m: Email, value?: boolean, mailbox?: string) {
@@ -102,9 +117,15 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
     setConfirm(null);
   }
 
+  function signatureHtml() {
+    const text = signature.trim();
+    if (!text) return "";
+    return `<p><br></p><div style="color:#6b7280">--<br>${escapeHtml(text).replace(/\n/g, "<br>")}</div>`;
+  }
+
   function compose() {
     const saved = localStorage.getItem(draftKey(backend.account));
-    setDraft(saved ? JSON.parse(saved) : emptyDraft);
+    setDraft(saved ? JSON.parse(saved) : { ...emptyDraft, html: signatureHtml() });
   }
   function quoted(m: Email) {
     const text = content?.text || m.preview;
@@ -120,12 +141,22 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
       to,
       cc: all ? [...(mine ? [] : notMe(selected.to)), ...notMe(selected.cc)].join(", ") : "",
       subject: /^re:/i.test(selected.subject) ? selected.subject : `Re: ${selected.subject}`,
-      html: quoted(selected),
+      html: signatureHtml() + quoted(selected),
       inReplyTo: content?.messageId || null,
     });
   }
+  function saveSignature() {
+    backend.setSetting("signature", signature)
+      .then(() => { setSettingsOpen(false); setNotice("Tanda tangan disimpan"); })
+      .catch(fail);
+  }
+
   function forward() {
-    if (selected) setDraft({ ...emptyDraft, subject: `Fwd: ${selected.subject}`, html: quoted(selected) });
+    if (!selected) return;
+    // Lampiran asli ikut diteruskan. Blob-nya sudah ada di akun yang sama,
+    // jadi cukup kirim blobId-nya dan server memakai ulang tanpa upload lagi.
+    const files = (content?.attachments ?? []).map((a) => ({ name: a.name, mime: a.mime, data: "", blobId: a.blobId }));
+    setDraft({ ...emptyDraft, subject: `Fwd: ${selected.subject}`, html: signatureHtml() + quoted(selected), files });
   }
 
   useEffect(() => {
@@ -209,6 +240,9 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
             </div>
           )}
           {status.message && <p className="status" role="status">{status.offline ? "Offline. " : ""}{status.message}</p>}
+          <button className="nav-item" title="Pengaturan" onClick={() => setSettingsOpen(true)}>
+            <IconSettings size={17} /> <span>Pengaturan</span>
+          </button>
           <button className="nav-item" title="Keluar" onClick={logout}>
             <IconLogout size={17} /> <span>{confirm === "logout" ? "Yakin? Cache dihapus" : status.needLogin ? "Masuk lagi" : "Keluar"}</span>
           </button>
@@ -240,12 +274,17 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
         {notice && <p className="notice" role="alert">{notice} <button aria-label="Tutup" onClick={() => setNotice("")}><IconX size={12} /></button></p>}
         <div className="list-scroll">
           {rows.length === 0 && <div className="empty">{query ? (results ? "Tidak ada email yang cocok." : "Mencari…") : "Tidak ada email di sini."}</div>}
-          {rows.map((group) => {
+          {rows.map((group, index) => {
             const m = group[0];
             const unread = group.some((x) => x.unread);
+            // Judul kelompok hanya muncul sekali, saat labelnya berubah.
+            const label = groupLabel(m.receivedAt);
+            const showHead = index === 0 || groupLabel(rows[index - 1][0].receivedAt) !== label;
             return (
-              <div key={m.id} role="button" tabIndex={0} className={`card ${unread ? "unread" : ""} ${group.some((x) => x.id === selectedId) ? "selected" : ""}`}
-                onClick={() => open(m)} onKeyDown={(e) => e.key === "Enter" && open(m)}>
+              <div key={m.id} className="card-wrap">
+                {showHead && <div className="date-head">{label}</div>}
+                <div role="button" tabIndex={0} className={`card ${unread ? "unread" : ""} ${group.some((x) => x.id === selectedId) ? "selected" : ""}`}
+                  onClick={() => open(m)} onKeyDown={(e) => e.key === "Enter" && open(m)}>
                 <div className="card-top">
                   {unread && <span className="dot" aria-label="Belum dibaca" />}
                   <span className="card-from">{m.fromName}{group.length > 1 && ` (${group.length})`}</span>
@@ -261,11 +300,19 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
                 {m.labels && m.labels.length > 0 && (
                   <div className="pills">{m.labels.map((id) => { const l = backend.labels.find((x) => x.id === id); return l && <span key={id} className="pill" style={{ background: l.color, color: l.color === "#1d1f23" ? "#fff" : "#111" }}>{l.name}</span>; })}</div>
                 )}
+                </div>
               </div>
             );
           })}
           {backend.live && !query && activeId && (
-            <button className="more" onClick={() => backend.loadOlder(activeId).then((n) => n === 0 && setNotice("Tidak ada email yang lebih lama.")).catch(fail)}>Muat email lama</button>
+            <button className="more" onClick={() => {
+              backend.loadOlder(activeId)
+                .then((n) => {
+                  if (data.emails.length >= limit) setLimit((old) => old + 500);
+                  if (n === 0) setNotice("Tidak ada email yang lebih lama.");
+                })
+                .catch(fail);
+            }}>Muat email lama</button>
           )}
         </div>
       </section>
@@ -298,6 +345,25 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
           <div className="placeholder"><div><IconMail size={44} stroke={1.2} /><p>Pilih email untuk dibaca</p></div></div>
         )}
       </section>
+
+      {settingsOpen && (
+        <div className="composer settings" role="dialog" aria-label="Pengaturan tanda tangan">
+          <div className="composer-head">
+            <b>Tanda tangan<small>ditempel otomatis</small></b>
+            <button className="icon-btn" aria-label="Tutup" onClick={() => setSettingsOpen(false)}><IconX size={16} /></button>
+          </div>
+          <div className="settings-body">
+            <textarea value={signature} onChange={(e) => setSignature(e.target.value)} rows={6}
+              aria-label="Isi tanda tangan" placeholder={"Nama lengkap\nJabatan · Kantor"} />
+            <p className="note">Paling banyak 500 karakter. Ditempel di email baru, balasan, dan teruskan.</p>
+          </div>
+          <div className="composer-foot">
+            <button className="send" onClick={saveSignature}>Simpan</button>
+            <span className="grow" />
+            <button className="icon-btn" aria-label="Kosongkan tanda tangan" title="Kosongkan" onClick={() => setSignature("")}><IconTrash size={16} /></button>
+          </div>
+        </div>
+      )}
 
       {draft && <Composer key={draft.subject + draft.to + draft.inReplyTo} draft={draft} backend={backend} addresses={data.addresses} onClose={() => setDraft(null)} />}
     </div>

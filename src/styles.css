@@ -194,3 +194,21 @@ input, textarea { font: inherit; color: inherit; }
 .more { width: 100%; padding: 12px; color: var(--accent); font-size: 12px; }
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* Pengaturan tanda tangan */
+.composer.settings { width: min(460px, calc(100% - 48px)); height: auto; max-height: calc(100% - 40px); }
+.settings-body { display: flex; flex-direction: column; gap: 8px; padding: 14px 18px; }
+.settings-body textarea {
+  width: 100%; min-height: 120px; resize: vertical; font: inherit; color: var(--text);
+  background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+}
+.settings-body textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.settings-body .note { margin: 0; }
+
+/* Judul kelompok tanggal di daftar email */
+.card-wrap { display: flex; flex-direction: column; }
+.date-head {
+  padding: 14px 10px 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em;
+  text-transform: uppercase; color: var(--text-3);
+}
+.list-scroll > .card-wrap:first-child .date-head { padding-top: 4px; }

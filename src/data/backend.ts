@@ -10,12 +10,13 @@ export type Email = {
   hasAttachment: boolean; mailboxIds: string[]; labels?: string[];
 };
 
-export type Attachment = { blobId: string; name: string; mime: string; size: number };
+export type Attachment = { blobId: string; name: string; mime: string; size: number; cid?: string };
 export type Opened = { html: string; text: string; links: string[]; hasRemote: boolean; attachments: Attachment[]; messageId: string };
 export type Pending = { id: number; to: string; subject: string; error: string | null };
 export type View = { mailbox: string | null; starred?: boolean; label?: string };
 export type Snapshot = { folders: Folder[]; emails: Email[]; outbox: Pending[]; addresses: string[] };
-export type Upload = { name: string; mime: string; data: string };
+export type Upload = { name: string; mime: string; data: string; blobId?: string };
+export type DraftPayload = { id: string | null; to: string; cc: string; bcc: string; subject: string; html: string; text: string; attachments: Upload[] };
 export type Outgoing = { to: string; cc: string; bcc: string; subject: string; html: string; text: string; inReplyTo: string | null; attachments: Upload[] };
 export type Status = { offline: boolean; needLogin: boolean; message: string | null };
 export type Action = "flag" | "seen" | "move" | "destroy";
@@ -24,16 +25,21 @@ export interface Backend {
   account: string;
   live: boolean;
   labels: Label[];
-  snapshot(view: View): Promise<Snapshot>;
+  snapshot(view: View, limit?: number): Promise<Snapshot>;
   subscribe(onChange: () => void, onStatus: (s: Status) => void): () => void;
   open(id: string, allowRemote: boolean): Promise<Opened>;
   action(kind: Action, id: string, value?: boolean, mailbox?: string): Promise<void>;
   send(message: Outgoing): Promise<void>;
   outbox(id: number, retry: boolean): Promise<void>;
   loadOlder(mailbox: string): Promise<number>;
+  thread(threadId: string): Promise<Email[]>;
+  saveDraft(draft: DraftPayload): Promise<string>;
+  discardDraft(id: string): Promise<void>;
   search(query: string): Promise<Email[]>;
   saveAttachment(emailId: string, blobId: string): Promise<string>;
   openLink(url: string): Promise<void>;
+  settings(): Promise<Record<string, string>>;
+  setSetting(key: string, value: string): Promise<void>;
   sync(): Promise<void>;
   logout(): Promise<void>;
 }
@@ -43,7 +49,7 @@ export function liveBackend(account: string): Backend {
     account,
     live: true,
     labels: [],
-    snapshot: (v) => invoke("snapshot", { mailbox: v.mailbox, starred: !!v.starred }),
+    snapshot: (v, limit) => invoke("snapshot", { mailbox: v.mailbox, starred: !!v.starred, limit: limit ?? null }),
     subscribe(onChange, onStatus) {
       const offs = [listen("changed", onChange), listen<Status>("status", (e) => onStatus(e.payload))];
       return () => offs.forEach((p) => p.then((off) => off()));
@@ -53,9 +59,14 @@ export function liveBackend(account: string): Backend {
     send: (message) => invoke("send_email", { message }),
     outbox: (id, retry) => invoke("outbox_action", { id, retry }),
     loadOlder: (mailbox) => invoke("load_older", { mailbox }),
+    thread: (threadId) => invoke("thread_emails", { threadId }),
+    saveDraft: (draft) => invoke("save_draft", { draft }),
+    discardDraft: (id) => invoke("discard_draft", { id }),
     search: (query) => invoke("search", { query }),
     saveAttachment: (emailId, blobId) => invoke("save_attachment", { emailId, blobId }),
     openLink: (url) => invoke("open_link", { url }),
+    settings: () => invoke("settings"),
+    setSetting: (key, value) => invoke("set_setting", { key, value }),
     sync: () => invoke("sync_now"),
     logout: () => invoke("logout"),
   };
@@ -69,12 +80,13 @@ export function demoBackend(): Backend {
     hasAttachment: m.attachments.length > 0, mailboxIds: [m.folderId], labels: m.labels,
   }));
   let changed = () => {};
+  const settings: Record<string, string> = {};
   const find = (id: string) => sampleMessages.find((m) => m.id === id);
   return {
     account: "uji@lettra.test",
     live: false,
     labels: sampleLabels,
-    async snapshot(v) {
+    async snapshot(v, limit) {
       const mailbox = v.mailbox ?? "inbox";
       return {
         folders: sampleFolders.map((f) => ({
@@ -84,7 +96,8 @@ export function demoBackend(): Backend {
         })),
         emails: emails
           .filter((m) => (v.starred ? m.flagged : v.label ? m.labels?.includes(v.label) : m.mailboxIds.includes(mailbox)))
-          .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt)),
+          .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt))
+          .slice(0, limit ?? 500),
         outbox: [],
         addresses: [...new Set(emails.map((m) => m.fromEmail))],
       };
@@ -105,12 +118,17 @@ export function demoBackend(): Backend {
     async send() { throw "Mode contoh: email tidak dikirim."; },
     async outbox() {},
     async loadOlder() { return 0; },
+    async thread(threadId) { return emails.filter((m) => m.threadId === threadId); },
+    async saveDraft() { throw "Mode contoh: draft tidak disimpan ke server."; },
+    async discardDraft() {},
     async search(q) {
       const s = q.toLowerCase();
       return emails.filter((m) => `${m.fromName} ${m.subject} ${m.preview}`.toLowerCase().includes(s));
     },
     async saveAttachment() { throw "Mode contoh: tidak ada berkas."; },
     async openLink() {},
+    async settings() { return { ...settings }; },
+    async setSetting(key, value) { if (value.trim()) settings[key] = value; else delete settings[key]; },
     async sync() {},
     async logout() {},
   };

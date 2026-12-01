@@ -76,6 +76,25 @@ async fn get_emails(s: &Session, list: &[String]) -> Result<Vec<Email>, Error> {
     Ok(out)
 }
 
+/// Seluruh percakapan, termasuk email yang ada di folder lain (mis. balasan kita di Terkirim).
+pub async fn thread(s: Option<&Session>, store: &Db, thread_id: &str) -> Result<Vec<Email>, Error> {
+    let cached = db(store).emails_in_thread(thread_id)?;
+    let Some(s) = s else { return Ok(cached) };
+    // Sync sudah menarik semua email baru dari semua folder, jadi percakapan yang
+    // sudah punya lebih dari satu email tidak perlu ditanyakan lagi ke server.
+    if cached.len() > 1 {
+        return Ok(cached);
+    }
+    let r = s.call("Email/query", json!({ "filter": { "threadId": thread_id }, "limit": 100 })).await?;
+    let ids: Vec<String> = r["ids"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    if ids.is_empty() {
+        return Ok(cached);
+    }
+    let emails = get_emails(s, &ids).await?;
+    db(store).upsert_emails(&emails)?;
+    Ok(db(store).emails_in_thread(thread_id)?)
+}
+
 pub async fn mailboxes(s: &Session, store: &Db) -> Result<(), Error> {
     let mut r = s.call("Mailbox/get", json!({})).await?;
     if !r["list"].as_array().into_iter().flatten().any(|m| m["role"] == json!("archive")) {
@@ -190,8 +209,9 @@ pub fn parse_body(v: &Value) -> Body {
         name: a["name"].as_str().unwrap_or("lampiran").to_string(),
         mime: a["type"].as_str().unwrap_or("application/octet-stream").to_string(),
         size: a["size"].as_u64().unwrap_or(0),
+        cid: a["cid"].as_str().map(crate::sanitize::cid_key).filter(|c| !c.is_empty()),
     }).collect();
-    Body { html, text: plain, attachments, message_id: text(&v["messageId"][0]) }
+    Body { html, text: plain, attachments, message_id: text(&v["messageId"][0]), inline: Default::default() }
 }
 
 /// Isi email, dari cache kalau sudah pernah dibuka.
@@ -207,7 +227,21 @@ pub async fn body(s: Option<&Session>, store: &Db, id: &str) -> Result<Body, Err
         "maxBodyValueBytes": 2_000_000,
     })).await?;
     let first = r["list"].get(0).ok_or_else(|| Error::Rejected("Email tidak ditemukan".into()))?;
-    let b = parse_body(first);
+    let mut b = parse_body(first);
+    // Gambar tertanam diunduh sekarang supaya membuka email tidak butuh koneksi lagi.
+    const INLINE_MAX: u64 = 1_000_000;
+    let parts: Vec<(String, String, String, String)> = b.attachments.iter()
+        .filter_map(|a| match (&a.cid, a.mime.starts_with("image/"), a.size <= INLINE_MAX) {
+            (Some(cid), true, true) => Some((cid.clone(), a.blob_id.clone(), a.mime.clone(), a.name.clone())),
+            _ => None,
+        })
+        .collect();
+    for (cid, blob_id, mime, name) in parts {
+        // Satu gambar gagal diunduh tidak boleh menggagalkan seluruh email.
+        let Ok(bytes) = s.download(&blob_id, &name, &mime).await else { continue };
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        b.inline.insert(cid, format!("data:{mime};base64,{}", STANDARD.encode(bytes)));
+    }
     db(store).set_body(id, &b)?;
     Ok(b)
 }
