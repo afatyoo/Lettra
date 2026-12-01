@@ -162,7 +162,7 @@ fn start(app: &AppHandle, state: &AppState, a: Arc<Active>) -> AccountInfo {
 #[tauri::command]
 pub async fn login(app: AppHandle, state: State<'_, AppState>, email: String, server: Option<String>) -> Result<AccountInfo, String> {
     let email = email.trim().to_ascii_lowercase();
-    let url = discovery::server_url(&email, server.as_deref())?;
+    let url = discovery::discover(&email, server.as_deref()).await?;
     let tokens = auth::flow::login(&url, &email, |link| app.opener().open_url(link, None::<&str>).map_err(|e| e.to_string())).await?;
     let a = account::sign_in(&data_dir(&app)?, Account { email, server: url }, tokens)?;
     Ok(start(&app, &state, a))
