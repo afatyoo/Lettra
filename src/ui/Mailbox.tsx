@@ -125,7 +125,11 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
     });
   }
   function forward() {
-    if (selected) setDraft({ ...emptyDraft, subject: `Fwd: ${selected.subject}`, html: quoted(selected) });
+    if (!selected) return;
+    // Lampiran asli ikut diteruskan. Blob-nya sudah ada di akun yang sama,
+    // jadi cukup kirim blobId-nya dan server memakai ulang tanpa upload lagi.
+    const files = (content?.attachments ?? []).map((a) => ({ name: a.name, mime: a.mime, data: "", blobId: a.blobId }));
+    setDraft({ ...emptyDraft, subject: `Fwd: ${selected.subject}`, html: quoted(selected), files });
   }
 
   useEffect(() => {

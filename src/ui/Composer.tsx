@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { IconBold, IconItalic, IconLink, IconList, IconMaximize, IconMinus, IconPaperclip, IconSend, IconTrash, IconX } from "@tabler/icons-react";
 import type { Backend, Upload } from "../data/backend";
 
-export type Draft = { to: string; cc: string; bcc?: string; subject: string; html: string; inReplyTo: string | null };
+export type Draft = { to: string; cc: string; bcc?: string; subject: string; html: string; inReplyTo: string | null; files?: Upload[] };
 
 export const emptyDraft: Draft = { to: "", cc: "", subject: "", html: "", inReplyTo: null };
 export const draftKey = (account: string) => `lettra.draft.${account}`;
@@ -50,7 +50,7 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
   const [bcc, setBcc] = useState(draft.bcc ?? "");
   const [showCc, setShowCc] = useState(!!draft.cc || !!draft.bcc);
   const [subject, setSubject] = useState(draft.subject);
-  const [files, setFiles] = useState<Upload[]>([]);
+  const [files, setFiles] = useState<Upload[]>(draft.files ?? []);
   const [size, setSize] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);

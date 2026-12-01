@@ -6,11 +6,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct Upload {
     pub name: String,
     pub mime: String,
     /// Isi berkas dalam base64, disimpan di antrean supaya tetap ada saat offline.
+    /// Kosong kalau lampiran hanya menunjuk blob yang sudah ada di server.
+    #[serde(default)]
     pub data: String,
+    /// Blob yang sudah ada di server, dipakai saat meneruskan email.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -143,6 +149,11 @@ async fn send(s: &Session, store: &Db, o: &Outgoing) -> Result<(), Error> {
         None => {
             let mut attachments = Vec::new();
             for a in &o.attachments {
+                // Lampiran hasil teruskan: blobnya sudah ada di akun yang sama, jadi dipakai ulang.
+                if let Some(blob) = a.blob_id.as_deref().filter(|b| !b.is_empty()) {
+                    attachments.push(json!({ "blobId": blob, "type": a.mime, "name": a.name, "disposition": "attachment" }));
+                    continue;
+                }
                 use base64::{Engine, engine::general_purpose::STANDARD};
                 let data = STANDARD.decode(&a.data).map_err(|e| Error::Rejected(e.to_string()))?;
                 let size = data.len();

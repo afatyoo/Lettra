@@ -60,7 +60,7 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded }: {
       {content?.hasRemote && !remote && (
         <p className="note">Gambar dari luar diblokir. <button className="link" onClick={() => setRemote(true)}>Tampilkan gambar</button></p>
       )}
-      {content ? <MailFrame html={content.html} allowRemote={remote} /> : !error && <p className="note">Memuat…</p>}
+      {content ? <MailFrame html={content.html} allowRemote={remote} onOpenLink={(url) => backend.openLink(url).catch((e) => setNote(String(e)))} /> : !error && <p className="note">Memuat…</p>}
       {content && content.links.length > 0 && (
         <details className="links">
           <summary>Tautan di email ini ({content.links.length})</summary>

@@ -34,7 +34,7 @@ async fn main() -> Result<(), String> {
         subject: subject.clone(),
         html: "<p>Halo <b>dari Lettra</b></p>".into(),
         text: "Halo dari Lettra".into(),
-        attachments: vec![ops::Upload { name: "catatan.txt".into(), mime: "text/plain".into(), data: STANDARD.encode("isi lampiran") }],
+        attachments: vec![ops::Upload { name: "catatan.txt".into(), mime: "text/plain".into(), data: STANDARD.encode("isi lampiran"), blob_id: None }],
         message_id: format!("{}@lettra.test", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()),
         ..Default::default()
     };
