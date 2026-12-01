@@ -204,3 +204,11 @@ input, textarea { font: inherit; color: inherit; }
 }
 .settings-body textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .settings-body .note { margin: 0; }
+
+/* Judul kelompok tanggal di daftar email */
+.card-wrap { display: flex; flex-direction: column; }
+.date-head {
+  padding: 14px 10px 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em;
+  text-transform: uppercase; color: var(--text-3);
+}
+.list-scroll > .card-wrap:first-child .date-head { padding-top: 4px; }

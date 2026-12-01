@@ -7,7 +7,7 @@ import {
 import type { Backend, Email, Opened, Snapshot, Status, View } from "../data/backend";
 import { Composer, draftKey, emptyDraft, escapeHtml, type Draft } from "./Composer";
 import { Avatar, Reader } from "./Reader";
-import { longTime, shortTime } from "./format";
+import { groupLabel, longTime, shortTime } from "./format";
 
 const ROLES: Record<string, { name: string; icon: typeof IconInbox; order: number }> = {
   inbox: { name: "Kotak Masuk", icon: IconInbox, order: 0 },
@@ -274,12 +274,17 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
         {notice && <p className="notice" role="alert">{notice} <button aria-label="Tutup" onClick={() => setNotice("")}><IconX size={12} /></button></p>}
         <div className="list-scroll">
           {rows.length === 0 && <div className="empty">{query ? (results ? "Tidak ada email yang cocok." : "Mencari…") : "Tidak ada email di sini."}</div>}
-          {rows.map((group) => {
+          {rows.map((group, index) => {
             const m = group[0];
             const unread = group.some((x) => x.unread);
+            // Judul kelompok hanya muncul sekali, saat labelnya berubah.
+            const label = groupLabel(m.receivedAt);
+            const showHead = index === 0 || groupLabel(rows[index - 1][0].receivedAt) !== label;
             return (
-              <div key={m.id} role="button" tabIndex={0} className={`card ${unread ? "unread" : ""} ${group.some((x) => x.id === selectedId) ? "selected" : ""}`}
-                onClick={() => open(m)} onKeyDown={(e) => e.key === "Enter" && open(m)}>
+              <div key={m.id} className="card-wrap">
+                {showHead && <div className="date-head">{label}</div>}
+                <div role="button" tabIndex={0} className={`card ${unread ? "unread" : ""} ${group.some((x) => x.id === selectedId) ? "selected" : ""}`}
+                  onClick={() => open(m)} onKeyDown={(e) => e.key === "Enter" && open(m)}>
                 <div className="card-top">
                   {unread && <span className="dot" aria-label="Belum dibaca" />}
                   <span className="card-from">{m.fromName}{group.length > 1 && ` (${group.length})`}</span>
@@ -295,6 +300,7 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
                 {m.labels && m.labels.length > 0 && (
                   <div className="pills">{m.labels.map((id) => { const l = backend.labels.find((x) => x.id === id); return l && <span key={id} className="pill" style={{ background: l.color, color: l.color === "#1d1f23" ? "#fff" : "#111" }}>{l.name}</span>; })}</div>
                 )}
+                </div>
               </div>
             );
           })}
