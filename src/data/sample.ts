@@ -16,7 +16,17 @@ export type Message = {
   unread: boolean;
   flagged: boolean;
   attachments: Attachment[];
+  labels?: string[];
 };
+
+export type Label = { id: string; name: string; color: string };
+
+export const labels: Label[] = [
+  { id: "proyek", name: "Proyek", color: "#1d1f23" },
+  { id: "klien", name: "Klien", color: "#4f8fe6" },
+  { id: "internal", name: "Internal", color: "#9b7be6" },
+  { id: "keuangan", name: "Keuangan", color: "#e6a04f" },
+];
 
 export const folders: Folder[] = [
   { id: "inbox", name: "Kotak Masuk", role: "inbox", unread: 3 },
@@ -25,7 +35,8 @@ export const folders: Folder[] = [
   { id: "archive", name: "Arsip", role: "archive", unread: 0 },
   { id: "junk", name: "Junk", role: "junk", unread: 1 },
   { id: "trash", name: "Sampah", role: "trash", unread: 0 },
-  { id: "proyek", name: "Proyek", role: null, unread: 0 },
+  { id: "f-proyek", name: "Proyek", role: null, unread: 0 },
+  { id: "f-klien", name: "Klien", role: null, unread: 0 },
 ];
 
 const today = new Date();
@@ -39,6 +50,7 @@ const at = (daysAgo: number, h: number, m: number) => {
 export const messages: Message[] = [
   {
     id: "m1",
+    labels: ["proyek", "klien"],
     folderId: "inbox",
     from: { name: "Budi Santoso", email: "budi@contoh.test" },
     to: "Anda",
@@ -52,6 +64,7 @@ export const messages: Message[] = [
   },
   {
     id: "m2",
+    labels: ["internal"],
     folderId: "inbox",
     from: { name: "Sari Wijaya", email: "sari@contoh.test" },
     to: "Anda",
@@ -78,6 +91,7 @@ export const messages: Message[] = [
   },
   {
     id: "m4",
+    labels: ["keuangan"],
     folderId: "inbox",
     from: { name: "Rina Kartika", email: "rina@contoh.test" },
     to: "Anda",
@@ -94,6 +108,7 @@ export const messages: Message[] = [
   },
   {
     id: "m5",
+    labels: ["internal"],
     folderId: "inbox",
     from: { name: "Andi Pratama", email: "andi@contoh.test" },
     to: "Anda",

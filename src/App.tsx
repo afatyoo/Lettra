@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import "./styles.css";
-import { folders as sampleFolders, messages as sampleMessages, type Folder, type FolderRole } from "./data/sample";
+import { folders as sampleFolders, labels as sampleLabels, messages as sampleMessages, type Folder, type FolderRole } from "./data/sample";
 import { Login } from "./ui/Login";
 import { Mailbox } from "./ui/Mailbox";
 
@@ -38,6 +38,7 @@ export default function App() {
     <Mailbox
       account={session.account}
       folders={session.folders.some((f) => f.id === "inbox") ? session.folders : sampleFolders}
+      labels={demo ? sampleLabels : []}
       messages={demo ? sampleMessages : []}
       onLogout={() => setSession(null)}
     />

@@ -31,20 +31,20 @@ export function Login({ onLogin, onDemo }: {
         <div className="logo"><IconMail size={24} /></div>
         <h1>Masuk ke Lettra</h1>
         <p>Login dilanjutkan di browser.</p>
-        <label className="field"><span>Alamat email</span>
+        <label className="login-field"><span>Alamat email</span>
           <input type="email" value={email} onChange={(e) => { setEmail(e.target.value); setError(""); }} placeholder="nama@perusahaan.co.id" autoFocus />
         </label>
         {manual ? (
-          <label className="field"><span>Alamat server</span>
+          <label className="login-field"><span>Alamat server</span>
             <input value={server} onChange={(e) => setServer(e.target.value)} placeholder="https://mail.perusahaan.co.id" />
           </label>
         ) : (
           <button type="button" className="link" onClick={() => setManual(true)}>Isi alamat server sendiri</button>
         )}
         {error && <p className="error" role="alert">{error}</p>}
-        <button className="btn-primary" disabled={busy}>{busy ? "Menunggu login di browser…" : "Masuk"}</button>
+        <button className="btn-dark" disabled={busy}>{busy ? "Menunggu login di browser…" : "Masuk"}</button>
         <div className="divider">atau</div>
-        <button type="button" className="btn btn-block" onClick={onDemo}>Lihat dengan data contoh</button>
+        <button type="button" className="btn-line" onClick={onDemo}>Lihat dengan data contoh</button>
       </form>
     </div>
   );
