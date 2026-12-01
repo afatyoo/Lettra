@@ -226,6 +226,7 @@ pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bo
         }
     };
     let html = sanitize::clean(&body.html, allow_remote);
+    let html = sanitize::resolve_cid(&html, &body.inline);
     let has_remote = sanitize::clean(&body.html, true) != sanitize::clean(&body.html, false);
     Ok(Opened { links: sanitize::links(&html), has_remote, html, text: body.text, attachments: body.attachments, message_id: body.message_id })
 }

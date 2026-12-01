@@ -26,6 +26,38 @@ pub fn clean(html: &str, allow_remote: bool) -> String {
         .to_string()
 }
 
+/// Kunci CID tanpa awalan `cid:` dan tanpa kurung sudut.
+pub fn cid_key(raw: &str) -> String {
+    raw.trim().trim_start_matches("cid:").trim_matches(|c| c == '<' || c == '>').trim().to_string()
+}
+
+/// Ganti `src="cid:…"` dengan data URL hasil unduhan gambar tertanam.
+/// CID yang tidak ada di peta dibiarkan apa adanya.
+pub fn resolve_cid(html: &str, inline: &std::collections::BTreeMap<String, String>) -> String {
+    const NEEDLE: &str = "src=\"cid:";
+    if inline.is_empty() || !html.contains(NEEDLE) {
+        return html.to_string();
+    }
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(pos) = rest.find(NEEDLE) {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + NEEDLE.len()..];
+        let end = after.find('"').unwrap_or(after.len());
+        let raw = &after[..end];
+        match inline.get(&cid_key(raw)) {
+            Some(data) => out.push_str(&format!("src=\"{data}\"")),
+            None => {
+                out.push_str(&rest[pos..pos + NEEDLE.len()]);
+                out.push_str(raw);
+            }
+        }
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Alamat tautan di HTML yang sudah disanitasi, supaya bisa ditampilkan apa adanya.
 pub fn links(clean_html: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -43,7 +75,7 @@ pub fn links(clean_html: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean, links};
+    use super::{cid_key, clean, links, resolve_cid};
 
     #[test]
     fn mengambil_alamat_tautan_unik() {
@@ -79,5 +111,29 @@ mod tests {
         let out = clean(r#"<p style="color:red">x</p><img src="data:image/png;base64,AAAA">"#, false);
         assert!(out.contains("color:red"));
         assert!(out.contains("data:image/png"));
+    }
+
+    #[test]
+    fn membuang_awalan_cid() {
+        assert_eq!(cid_key("cid:abc@x"), "abc@x");
+        assert_eq!(cid_key(" <abc@x> "), "abc@x");
+        assert_eq!(cid_key("abc@x"), "abc@x");
+    }
+
+    #[test]
+    fn mengganti_gambar_tertanam() {
+        let mut inline = std::collections::BTreeMap::new();
+        inline.insert("logo@x".to_string(), "data:image/png;base64,AAAA".to_string());
+        let html = clean(r#"<p>hai</p><img src="cid:logo@x"><img src="cid:hilang@x">"#, false);
+        let out = resolve_cid(&html, &inline);
+        assert!(out.contains(r#"src="data:image/png;base64,AAAA""#), "{out}");
+        assert!(out.contains("cid:hilang@x"), "{out}");
+        assert!(out.contains("<p>hai</p>"), "{out}");
+    }
+
+    #[test]
+    fn tanpa_peta_tidak_mengubah_apa_pun() {
+        let html = r#"<img src="cid:a@x">"#.to_string();
+        assert_eq!(resolve_cid(&html, &std::collections::BTreeMap::new()), html);
     }
 }

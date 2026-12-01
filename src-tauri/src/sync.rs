@@ -190,8 +190,9 @@ pub fn parse_body(v: &Value) -> Body {
         name: a["name"].as_str().unwrap_or("lampiran").to_string(),
         mime: a["type"].as_str().unwrap_or("application/octet-stream").to_string(),
         size: a["size"].as_u64().unwrap_or(0),
+        cid: a["cid"].as_str().map(crate::sanitize::cid_key).filter(|c| !c.is_empty()),
     }).collect();
-    Body { html, text: plain, attachments, message_id: text(&v["messageId"][0]) }
+    Body { html, text: plain, attachments, message_id: text(&v["messageId"][0]), inline: Default::default() }
 }
 
 /// Isi email, dari cache kalau sudah pernah dibuka.
@@ -207,7 +208,21 @@ pub async fn body(s: Option<&Session>, store: &Db, id: &str) -> Result<Body, Err
         "maxBodyValueBytes": 2_000_000,
     })).await?;
     let first = r["list"].get(0).ok_or_else(|| Error::Rejected("Email tidak ditemukan".into()))?;
-    let b = parse_body(first);
+    let mut b = parse_body(first);
+    // Gambar tertanam diunduh sekarang supaya membuka email tidak butuh koneksi lagi.
+    const INLINE_MAX: u64 = 1_000_000;
+    let parts: Vec<(String, String, String, String)> = b.attachments.iter()
+        .filter_map(|a| match (&a.cid, a.mime.starts_with("image/"), a.size <= INLINE_MAX) {
+            (Some(cid), true, true) => Some((cid.clone(), a.blob_id.clone(), a.mime.clone(), a.name.clone())),
+            _ => None,
+        })
+        .collect();
+    for (cid, blob_id, mime, name) in parts {
+        // Satu gambar gagal diunduh tidak boleh menggagalkan seluruh email.
+        let Ok(bytes) = s.download(&blob_id, &name, &mime).await else { continue };
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        b.inline.insert(cid, format!("data:{mime};base64,{}", STANDARD.encode(bytes)));
+    }
     db(store).set_body(id, &b)?;
     Ok(b)
 }

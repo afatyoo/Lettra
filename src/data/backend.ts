@@ -10,7 +10,7 @@ export type Email = {
   hasAttachment: boolean; mailboxIds: string[]; labels?: string[];
 };
 
-export type Attachment = { blobId: string; name: string; mime: string; size: number };
+export type Attachment = { blobId: string; name: string; mime: string; size: number; cid?: string };
 export type Opened = { html: string; text: string; links: string[]; hasRemote: boolean; attachments: Attachment[]; messageId: string };
 export type Pending = { id: number; to: string; subject: string; error: string | null };
 export type View = { mailbox: string | null; starred?: boolean; label?: string };

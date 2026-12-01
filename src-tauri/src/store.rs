@@ -2,6 +2,7 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -46,6 +47,9 @@ pub struct Attachment {
     pub name: String,
     pub mime: String,
     pub size: u64,
+    /// Content-ID untuk gambar yang ditempel di badan email.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cid: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -56,6 +60,9 @@ pub struct Body {
     pub text: String,
     pub attachments: Vec<Attachment>,
     pub message_id: String,
+    /// Gambar tertanam: cid menjadi data URL, diunduh saat isi email diambil.
+    #[serde(default)]
+    pub inline: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Clone, Debug)]

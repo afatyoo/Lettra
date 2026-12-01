@@ -44,9 +44,9 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded }: {
       </div>
       <h1 className="subject">{email.subject || "(tanpa subjek)"}</h1>
       {error && <p className="error" role="alert">{error}</p>}
-      {content && content.attachments.length > 0 && (
+      {content && content.attachments.filter((a) => !a.cid).length > 0 && (
         <div className="attachments">
-          {content.attachments.map((a) => (
+          {content.attachments.filter((a) => !a.cid).map((a) => (
             <button key={a.blobId} className="attachment" onClick={() => {
               setNote("Mengunduh…");
               backend.saveAttachment(email.id, a.blobId).then((p) => setNote(`Disimpan di ${p}`)).catch((e) => setNote(String(e)));
