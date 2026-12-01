@@ -34,8 +34,8 @@ impl Session {
             if r.status().is_redirection() {
                 let loc = r.headers().get("location").and_then(|v| v.to_str().ok()).ok_or("Redirect tanpa tujuan")?;
                 let next = url.join(loc).map_err(|e| e.to_string())?;
-                if next.host_str() != server.host_str() {
-                    return Err("Server mengalihkan ke host lain".into());
+                if next.origin() != server.origin() {
+                    return Err("Server mengalihkan ke alamat lain".into());
                 }
                 url = next;
                 continue;
