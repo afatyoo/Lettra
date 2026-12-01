@@ -14,17 +14,51 @@ pub fn server_url(email: &str, manual: Option<&str>) -> Result<Url, String> {
         }
     };
     let url = Url::parse(&raw).map_err(|_| "Alamat server tidak valid".to_string())?;
-    let loopback = matches!(url.host_str(), Some("127.0.0.1") | Some("[::1]"));
     match url.scheme() {
         "https" => Ok(url),
-        "http" if loopback => Ok(url),
+        "http" if is_loopback(&url) => Ok(url),
         _ => Err("Server harus memakai HTTPS".into()),
     }
 }
 
+pub fn is_loopback(url: &Url) -> bool {
+    matches!(url.host_str(), Some("127.0.0.1") | Some("[::1]"))
+}
+
+/// Alamat yang diumumkan server (OAuth, JMAP). Untuk server development di loopback,
+/// host yang diumumkan diganti dengan alamat server itu sendiri. Server lain wajib HTTPS.
+pub fn resolve_advertised(server: &Url, advertised: &str) -> Result<Url, String> {
+    let adv = Url::parse(advertised).map_err(|_| format!("Alamat dari server tidak valid: {advertised}"))?;
+    if is_loopback(server) {
+        let mut out = server.clone();
+        out.set_path(adv.path());
+        out.set_query(adv.query());
+        return Ok(out);
+    }
+    if adv.scheme() != "https" {
+        return Err("Server mengumumkan alamat tanpa HTTPS".into());
+    }
+    Ok(adv)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::server_url;
+    use super::{resolve_advertised, server_url};
+    use url::Url;
+
+    #[test]
+    fn loopback_memakai_alamat_server_sendiri() {
+        let s = Url::parse("http://127.0.0.1:8080").unwrap();
+        let u = resolve_advertised(&s, "https://mail.lettra.test/jmap/?a=1").unwrap();
+        assert_eq!(u.as_str(), "http://127.0.0.1:8080/jmap/?a=1");
+    }
+
+    #[test]
+    fn server_asli_wajib_https() {
+        let s = Url::parse("https://mail.contoh.test").unwrap();
+        assert_eq!(resolve_advertised(&s, "https://api.contoh.test/jmap/").unwrap().as_str(), "https://api.contoh.test/jmap/");
+        assert!(resolve_advertised(&s, "http://api.contoh.test/jmap/").is_err());
+    }
 
     #[test]
     fn dari_domain_email() {

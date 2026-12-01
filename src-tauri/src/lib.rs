@@ -1,7 +1,7 @@
-mod auth;
+pub mod auth;
 mod commands;
-mod discovery;
-mod jmap;
+pub mod discovery;
+pub mod jmap;
 mod sanitize;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

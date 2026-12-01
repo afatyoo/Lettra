@@ -36,24 +36,23 @@ pub async fn login(
         .await
         .map_err(|e| e.to_string())?;
 
-    // Token hanya boleh dikirim lewat HTTPS atau loopback.
-    for u in [&meta.authorization_endpoint, &meta.token_endpoint] {
-        crate::discovery::server_url("", Some(u))?;
-    }
+    // Token hanya boleh dikirim lewat HTTPS, atau ke server development di loopback.
+    let authorize = crate::discovery::resolve_advertised(server, &meta.authorization_endpoint)?;
+    let token = crate::discovery::resolve_advertised(server, &meta.token_endpoint)?;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let redirect = format!("http://127.0.0.1:{port}/callback");
     let verifier = pkce::random_token();
     let state = pkce::random_token();
-    let url = pkce::authorize_url(&meta.authorization_endpoint, &redirect, &state, &pkce::challenge(&verifier), email)?;
+    let url = pkce::authorize_url(authorize.as_str(), &redirect, &state, &pkce::challenge(&verifier), email)?;
     open(url.as_str())?;
 
     let code = tokio::time::timeout(Duration::from_secs(300), wait_code(&listener, &state))
         .await
         .map_err(|_| "Login kelamaan, coba lagi".to_string())??;
 
-    http.post(&meta.token_endpoint)
+    http.post(token)
         .form(&[
             ("grant_type", "authorization_code"),
             ("client_id", pkce::CLIENT_ID),
