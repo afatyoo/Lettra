@@ -1,0 +1,121 @@
+export type FolderRole = "inbox" | "sent" | "drafts" | "archive" | "junk" | "trash" | null;
+
+export type Folder = { id: string; name: string; role: FolderRole; unread: number };
+
+export type Attachment = { name: string; size: string };
+
+export type Message = {
+  id: string;
+  folderId: string;
+  from: { name: string; email: string };
+  to: string;
+  subject: string;
+  preview: string;
+  html: string;
+  date: string; // ISO
+  unread: boolean;
+  flagged: boolean;
+  attachments: Attachment[];
+};
+
+export const folders: Folder[] = [
+  { id: "inbox", name: "Kotak Masuk", role: "inbox", unread: 3 },
+  { id: "drafts", name: "Draft", role: "drafts", unread: 0 },
+  { id: "sent", name: "Terkirim", role: "sent", unread: 0 },
+  { id: "archive", name: "Arsip", role: "archive", unread: 0 },
+  { id: "junk", name: "Junk", role: "junk", unread: 1 },
+  { id: "trash", name: "Sampah", role: "trash", unread: 0 },
+  { id: "proyek", name: "Proyek", role: null, unread: 0 },
+];
+
+const today = new Date();
+const at = (daysAgo: number, h: number, m: number) => {
+  const d = new Date(today);
+  d.setDate(d.getDate() - daysAgo);
+  d.setHours(h, m, 0, 0);
+  return d.toISOString();
+};
+
+export const messages: Message[] = [
+  {
+    id: "m1",
+    folderId: "inbox",
+    from: { name: "Budi Santoso", email: "budi@contoh.test" },
+    to: "Anda",
+    subject: "Penawaran proyek migrasi email",
+    preview: "Pagi, berikut penawaran untuk proyek migrasinya. Silakan dicek dulu.",
+    html: "<p>Pagi,</p><p>Berikut penawaran untuk proyek migrasi email. Silakan dicek, kalau ada yang perlu disesuaikan kabari saja.</p><p>Salam,<br>Budi</p>",
+    date: at(0, 9, 12),
+    unread: true,
+    flagged: true,
+    attachments: [{ name: "penawaran.pdf", size: "240 KB" }],
+  },
+  {
+    id: "m2",
+    folderId: "inbox",
+    from: { name: "Sari Wijaya", email: "sari@contoh.test" },
+    to: "Anda",
+    subject: "Jadwal rapat mingguan",
+    preview: "Rapat minggu ini bisa dipindah ke Kamis jam 10?",
+    html: "<p>Halo,</p><p>Rapat minggu ini bisa dipindah ke <b>Kamis jam 10</b>? Ruangannya tetap sama.</p><p>Terima kasih,<br>Sari</p>",
+    date: at(0, 8, 3),
+    unread: true,
+    flagged: false,
+    attachments: [],
+  },
+  {
+    id: "m3",
+    folderId: "inbox",
+    from: { name: "Tim IT", email: "it@contoh.test" },
+    to: "Semua karyawan",
+    subject: "Maintenance server Sabtu malam",
+    preview: "Layanan email akan dihentikan sementara pukul 22.00 sampai 23.00.",
+    html: "<p>Rekan-rekan,</p><p>Layanan email akan dihentikan sementara pada Sabtu pukul 22.00 sampai 23.00 untuk pemeliharaan.</p><ul><li>Email yang masuk tetap tersimpan</li><li>Aplikasi akan tersambung lagi otomatis</li></ul><p>Tim IT</p>",
+    date: at(1, 16, 40),
+    unread: true,
+    flagged: false,
+    attachments: [],
+  },
+  {
+    id: "m4",
+    folderId: "inbox",
+    from: { name: "Rina Kartika", email: "rina@contoh.test" },
+    to: "Anda",
+    subject: "Laporan bulanan November",
+    preview: "Terlampir laporan bulanan untuk direview sebelum Jumat.",
+    html: "<p>Halo,</p><p>Terlampir laporan bulanan November untuk direview sebelum Jumat.</p><p>Rina</p>",
+    date: at(1, 10, 15),
+    unread: false,
+    flagged: false,
+    attachments: [
+      { name: "laporan-november.xlsx", size: "88 KB" },
+      { name: "grafik.png", size: "312 KB" },
+    ],
+  },
+  {
+    id: "m5",
+    folderId: "inbox",
+    from: { name: "Andi Pratama", email: "andi@contoh.test" },
+    to: "Anda",
+    subject: "Akses VPN untuk karyawan baru",
+    preview: "Mohon dibuatkan akses VPN untuk dua karyawan baru mulai Senin.",
+    html: "<p>Mohon dibuatkan akses VPN untuk dua karyawan baru mulai Senin.</p><p>Andi</p>",
+    date: at(5, 13, 20),
+    unread: false,
+    flagged: false,
+    attachments: [],
+  },
+  {
+    id: "m6",
+    folderId: "sent",
+    from: { name: "Anda", email: "uji@lettra.test" },
+    to: "Budi Santoso",
+    subject: "Re: Penawaran proyek migrasi email",
+    preview: "Terima kasih, saya cek dulu dan kabari besok.",
+    html: "<p>Terima kasih, saya cek dulu dan kabari besok.</p>",
+    date: at(0, 9, 40),
+    unread: false,
+    flagged: false,
+    attachments: [],
+  },
+];

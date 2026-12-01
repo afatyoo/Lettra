@@ -1,0 +1,39 @@
+export function initials(name: string): string {
+  const parts = name.trim().split(/\s+/);
+  return ((parts[0]?.[0] ?? "") + (parts[1]?.[0] ?? "")).toUpperCase() || "?";
+}
+
+const COLORS = ["#d9e7fb", "#fde2d2", "#dcf3e4", "#efe1fb", "#fbe3ec", "#fff1c9"];
+const INK = ["#174a91", "#8a3a10", "#1b6b3a", "#5a2a8a", "#8a2448", "#7a5a00"];
+
+export function avatarColor(name: string): { background: string; color: string } {
+  let h = 0;
+  for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return { background: COLORS[h % COLORS.length], color: INK[h % INK.length] };
+}
+
+function dayDiff(d: Date, now = new Date()): number {
+  const a = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const b = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  return Math.round((b - a) / 86400000);
+}
+
+export function groupLabel(iso: string): string {
+  const diff = dayDiff(new Date(iso));
+  if (diff === 0) return "Hari ini";
+  if (diff === 1) return "Kemarin";
+  if (diff < 7) return "Minggu ini";
+  return "Lebih lama";
+}
+
+export function shortTime(iso: string): string {
+  const d = new Date(iso);
+  const diff = dayDiff(d);
+  if (diff === 0) return d.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+  if (diff < 7) return d.toLocaleDateString("id-ID", { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  return d.toLocaleDateString("id-ID", { day: "numeric", month: "short" });
+}
+
+export function longTime(iso: string): string {
+  return new Date(iso).toLocaleString("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
+}

@@ -1,0 +1,51 @@
+import { useState } from "react";
+import { IconMail } from "@tabler/icons-react";
+
+export function Login({ onLogin, onDemo }: {
+  onLogin: (email: string, server: string | null) => Promise<void>;
+  onDemo: () => void;
+}) {
+  const [email, setEmail] = useState("uji@lettra.test");
+  const [server, setServer] = useState("http://127.0.0.1:8080");
+  const [manual, setManual] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!email.includes("@")) { setError("Masukkan alamat email yang valid."); return; }
+    setBusy(true);
+    setError("");
+    try {
+      await onLogin(email, manual ? server : null);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="login">
+      <form className="login-card" onSubmit={submit}>
+        <div className="logo"><IconMail size={24} /></div>
+        <h1>Masuk ke Lettra</h1>
+        <p>Login dilanjutkan di browser.</p>
+        <label className="field"><span>Alamat email</span>
+          <input type="email" value={email} onChange={(e) => { setEmail(e.target.value); setError(""); }} placeholder="nama@perusahaan.co.id" autoFocus />
+        </label>
+        {manual ? (
+          <label className="field"><span>Alamat server</span>
+            <input value={server} onChange={(e) => setServer(e.target.value)} placeholder="https://mail.perusahaan.co.id" />
+          </label>
+        ) : (
+          <button type="button" className="link" onClick={() => setManual(true)}>Isi alamat server sendiri</button>
+        )}
+        {error && <p className="error" role="alert">{error}</p>}
+        <button className="btn-primary" disabled={busy}>{busy ? "Menunggu login di browser…" : "Masuk"}</button>
+        <div className="divider">atau</div>
+        <button type="button" className="btn btn-block" onClick={onDemo}>Lihat dengan data contoh</button>
+      </form>
+    </div>
+  );
+}
