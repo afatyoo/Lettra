@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import "./styles.css";
 import { folders as sampleFolders, labels as sampleLabels, messages as sampleMessages, type Folder, type FolderRole } from "./data/sample";
 import { Login } from "./ui/Login";
@@ -26,6 +26,9 @@ export default function App() {
       <Login
         onDemo={() => { setDemo(true); setSession({ account: "uji@lettra.test", folders: sampleFolders }); }}
         onLogin={async (email, server) => {
+          if (!isTauri()) {
+            throw "Login hanya bisa dari aplikasi Lettra. Jalankan pnpm tauri dev, atau pakai data contoh di browser.";
+          }
           const remote = await invoke<RemoteFolder[]>("login", { email, server });
           setDemo(false);
           setSession({ account: email, folders: toFolders(remote) });
