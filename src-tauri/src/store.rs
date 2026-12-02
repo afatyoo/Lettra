@@ -63,6 +63,9 @@ pub struct Body {
     /// Gambar tertanam: cid menjadi data URL, diunduh saat isi email diambil.
     #[serde(default)]
     pub inline: BTreeMap<String, String>,
+    /// Pengirim meminta tanda baca (header Disposition-Notification-To).
+    #[serde(default)]
+    pub receipt_requested: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]

@@ -5,8 +5,9 @@ use crate::calendar::{Calendar, Event, EventInput, Occurrence};
 use crate::contacts::{Contact, ContactInput};
 use crate::store::{Attachment, Email, Mailbox};
 use crate::bulk;
+use crate::identity::Identity;
 use crate::vacation::Vacation;
-use crate::{auth, calendar, contacts, discovery, folders, jmap, recurrence, sanitize, sync, vacation};
+use crate::{auth, calendar, contacts, discovery, folders, identity, jmap, ops, recurrence, sanitize, sync, vacation};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -62,6 +63,7 @@ pub struct Opened {
     has_remote: bool,
     attachments: Vec<Attachment>,
     message_id: String,
+    receipt_requested: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -94,17 +96,19 @@ async fn refresh(app: &AppHandle, a: &Active) {
         // Kegagalan buku alamat tidak boleh menutupi hasil email.
         let contact_problem = contacts::sync(&s, &a.db).await.err().map(|e| e.to_string());
         let calendar_problem = calendar::sync(&s, &a.db).await.err().map(|e| e.to_string());
-        Ok::<_, Error>((problems, fresh, contact_problem, calendar_problem))
+        let identity_problem = identity::sync(&s, &a.db).await.err().map(|e| e.to_string());
+        Ok::<_, Error>((problems, fresh, contact_problem, calendar_problem, identity_problem))
     }
     .await;
     match result {
-        Ok((problems, fresh, contact_problem, calendar_problem)) => {
+        Ok((problems, fresh, contact_problem, calendar_problem, identity_problem)) => {
             notify(app, a, &fresh);
             let shown = problems
                 .first()
                 .cloned()
                 .or(contact_problem)
                 .or(calendar_problem)
+                .or(identity_problem)
                 .map(Error::Rejected);
             status(app, shown.as_ref());
         }
@@ -251,7 +255,15 @@ pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bo
     let html = sanitize::clean(&body.html, allow_remote);
     let html = sanitize::resolve_cid(&html, &body.inline);
     let has_remote = sanitize::clean(&body.html, true) != sanitize::clean(&body.html, false);
-    Ok(Opened { links: sanitize::links(&html), has_remote, html, text: body.text, attachments: body.attachments, message_id: body.message_id })
+    Ok(Opened {
+        links: sanitize::links(&html),
+        has_remote,
+        html,
+        text: body.text,
+        attachments: body.attachments,
+        message_id: body.message_id,
+        receipt_requested: body.receipt_requested,
+    })
 }
 
 #[tauri::command]
@@ -492,6 +504,56 @@ pub async fn empty_folder(app: AppHandle, state: State<'_, AppState>, mailbox: S
     sync::run(&s, &a.db).await?;
     let _ = app.emit("changed", ());
     Ok(total)
+}
+
+#[tauri::command]
+pub fn identities(state: State<'_, AppState>) -> Result<Vec<Identity>, String> {
+    let a = active(&state)?;
+    Ok(identity::cached(&a.db))
+}
+
+#[tauri::command]
+pub async fn identity_update(app: AppHandle, state: State<'_, AppState>, id: String, name: String, text_signature: String) -> Result<Identity, String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    let updated = identity::update(&s, &a.db, &id, &name, &text_signature).await?;
+    let _ = app.emit("changed", ());
+    Ok(updated)
+}
+
+/// Batalkan pengiriman tertunda terakhir.
+#[tauri::command]
+pub async fn undo_send(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    let draft = ops::undo_held(&s, &a.db).await?;
+    sync::run(&s, &a.db).await?;
+    let _ = app.emit("changed", ());
+    Ok(draft)
+}
+
+/// Kirim tanda baca untuk satu email.
+#[tauri::command]
+pub async fn send_receipt(app: AppHandle, state: State<'_, AppState>, email_id: String) -> Result<(), String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    let identity = identity::cached(&a.db)
+        .into_iter()
+        .next()
+        .ok_or_else(|| "Identitas pengirim belum ada".to_string())?;
+    let mdn = json!({
+        "forEmailId": email_id,
+        "subject": "Tanda baca",
+        "textBody": "Email Anda sudah dibaca.",
+    });
+    s.call("MDN/send", json!({ "identityId": identity.id, "send": { "m1": mdn } })).await?;
+    let r = s.call("Email/set", json!({ "update": { email_id.clone(): { "keywords/$mdnsent": true } } })).await?;
+    if !r["notUpdated"].as_object().map(|m| m.is_empty()).unwrap_or(true) {
+        return Err("Tanda baca terkirim, tapi penanda $mdnsent gagal disimpan".into());
+    }
+    sync::run(&s, &a.db).await?;
+    let _ = app.emit("changed", ());
+    Ok(())
 }
 
 fn vacation_account(s: &jmap::Session) -> String {

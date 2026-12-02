@@ -6,6 +6,7 @@ mod commands;
 pub mod contacts;
 pub mod discovery;
 pub mod folders;
+pub mod identity;
 pub mod jmap;
 pub mod ops;
 pub mod recurrence;
@@ -49,6 +50,10 @@ pub fn run() {
             commands::action_bulk,
             commands::mark_folder_read,
             commands::empty_folder,
+            commands::identities,
+            commands::identity_update,
+            commands::undo_send,
+            commands::send_receipt,
             commands::save_draft,
             commands::discard_draft,
             commands::search,

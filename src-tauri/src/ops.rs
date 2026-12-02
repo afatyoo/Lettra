@@ -17,6 +17,9 @@ pub struct Upload {
     /// Blob yang sudah ada di server, dipakai saat meneruskan email.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blob_id: Option<String>,
+    /// Content-ID untuk gambar yang ditempel di badan email.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cid: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -37,6 +40,60 @@ pub struct Outgoing {
     /// Diisi aplikasi. Dipakai untuk memastikan tidak terkirim dua kali.
     #[serde(default)]
     pub message_id: String,
+    /// Identitas pengirim yang dipilih. Kosong berarti identitas pertama.
+    #[serde(default)]
+    pub identity_id: Option<String>,
+    /// Tunda kirim dalam detik: 0, 10, 20, 30, atau 60.
+    #[serde(default)]
+    pub hold_seconds: u32,
+    #[serde(default)]
+    pub request_receipt: bool,
+    /// "normal", "high", atau "low".
+    #[serde(default)]
+    pub priority: String,
+    #[serde(default)]
+    pub reply_to: String,
+}
+
+/// Amplop pengiriman dengan penundaan (parameter HOLDFOR).
+pub fn build_envelope(from: &str, recipients: &[String], hold: u32) -> Option<Value> {
+    if hold == 0 {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut rcpt = Vec::new();
+    for address in recipients {
+        let key = address.trim().to_lowercase();
+        if key.is_empty() || !seen.insert(key) {
+            continue;
+        }
+        rcpt.push(json!({ "email": address.trim() }));
+    }
+    if rcpt.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "mailFrom": { "email": from, "parameters": { "HOLDFOR": hold.to_string() } },
+        "rcptTo": rcpt,
+    }))
+}
+
+/// Header tambahan: permintaan tanda baca dan prioritas.
+pub fn extra_headers(request_receipt: bool, priority: &str, identity_email: &str) -> Value {
+    let mut map = serde_json::Map::new();
+    if request_receipt && !identity_email.is_empty() {
+        map.insert("header:Disposition-Notification-To:asText".into(), json!(identity_email));
+    }
+    match priority {
+        "high" => {
+            map.insert("header:X-Priority:asText".into(), json!("1"));
+        }
+        "low" => {
+            map.insert("header:X-Priority:asText".into(), json!("5"));
+        }
+        _ => {}
+    }
+    Value::Object(map)
 }
 
 fn db(d: &Db) -> std::sync::MutexGuard<'_, Store> {
@@ -128,14 +185,24 @@ async fn upload_attachments(s: &Session, list: &[Upload]) -> Result<Vec<Value>, 
     for a in list {
         // Lampiran hasil teruskan: blobnya sudah ada di akun yang sama, jadi dipakai ulang.
         if let Some(blob) = a.blob_id.as_deref().filter(|b| !b.is_empty()) {
-            out.push(json!({ "blobId": blob, "type": a.mime, "name": a.name, "disposition": "attachment" }));
+            let mut item = json!({ "blobId": blob, "type": a.mime, "name": a.name, "disposition": "attachment" });
+            if let Some(cid) = a.cid.as_deref().filter(|c| !c.is_empty()) {
+                item["disposition"] = json!("inline");
+                item["cid"] = json!(cid);
+            }
+            out.push(item);
             continue;
         }
         use base64::{Engine, engine::general_purpose::STANDARD};
         let data = STANDARD.decode(&a.data).map_err(|e| Error::Rejected(e.to_string()))?;
         let size = data.len();
         let blob = s.upload(data, &a.mime).await?;
-        out.push(json!({ "blobId": blob, "type": a.mime, "name": a.name, "size": size, "disposition": "attachment" }));
+        let mut item = json!({ "blobId": blob, "type": a.mime, "name": a.name, "size": size, "disposition": "attachment" });
+        if let Some(cid) = a.cid.as_deref().filter(|c| !c.is_empty()) {
+            item["disposition"] = json!("inline");
+            item["cid"] = json!(cid);
+        }
+        out.push(item);
     }
     Ok(out)
 }
@@ -207,8 +274,16 @@ async fn send(s: &Session, store: &Db, o: &Outgoing) -> Result<(), Error> {
     let drafts = drafts.or_else(|| sent.clone()).ok_or_else(|| Error::Rejected("Folder Draft tidak ada".into()))?;
 
     let identities = s.call("Identity/get", json!({})).await?;
-    let identity = identities["list"].get(0).ok_or_else(|| Error::Rejected("Akun tidak punya identitas pengirim".into()))?;
+    let list = identities["list"].as_array().cloned().unwrap_or_default();
+    let wanted = o.identity_id.as_deref().unwrap_or_default();
+    let identity = list
+        .iter()
+        .find(|i| !wanted.is_empty() && i["id"].as_str() == Some(wanted))
+        .or_else(|| list.first())
+        .ok_or_else(|| Error::Rejected("Akun tidak punya identitas pengirim".into()))?
+        .clone();
     let identity_id = identity["id"].as_str().unwrap_or_default().to_string();
+    let identity_email = identity["email"].as_str().unwrap_or_default().to_string();
 
     // Percobaan sebelumnya mungkin sudah sampai server walau koneksi putus.
     let existing = find_existing(s, &[Some(drafts.as_str()), sent.as_deref()], &o.message_id).await?;
@@ -241,6 +316,15 @@ async fn send(s: &Session, store: &Db, o: &Outgoing) -> Result<(), Error> {
                 email["inReplyTo"] = json!([r]);
                 email["references"] = json!([r]);
             }
+            if !o.reply_to.trim().is_empty() {
+                email["replyTo"] = json!(parse_addresses(&o.reply_to)?);
+            }
+            let headers = extra_headers(o.request_receipt, &o.priority, &identity_email);
+            if let Some(map) = headers.as_object() {
+                for (key, value) in map {
+                    email[key] = value.clone();
+                }
+            }
             let r = s.call("Email/set", json!({ "create": { "m": email } })).await?;
             rejected(&r, "notCreated", "m")?;
             r["created"]["m"]["id"].as_str().ok_or_else(|| Error::Rejected("Email gagal dibuat".into()))?.to_string()
@@ -251,11 +335,69 @@ async fn send(s: &Session, store: &Db, o: &Outgoing) -> Result<(), Error> {
     if let Some(sent) = &sent {
         done["mailboxIds"] = json!({ (sent.as_str()): true });
     }
+    // Amplop hanya perlu kalau pengiriman ditunda.
+    let recipients: Vec<String> = [&o.to, &o.cc, &o.bcc]
+        .iter()
+        .flat_map(|list| list.split([',', ';']))
+        .map(|item| match item.rsplit_once('<') {
+            Some((_, email)) => email.trim_end_matches('>').trim().to_string(),
+            None => item.trim().to_string(),
+        })
+        .filter(|email| !email.is_empty())
+        .collect();
+    let envelope = build_envelope(&identity_email, &recipients, o.hold_seconds);
+    let mut submission = json!({ "emailId": email_id, "identityId": identity_id });
+    if let Some(env) = &envelope {
+        submission["envelope"] = env.clone();
+    }
     let r = s.call("EmailSubmission/set", json!({
-        "create": { "s": { "emailId": email_id, "identityId": identity_id } },
+        "create": { "s": submission },
         "onSuccessUpdateEmail": { "#s": done },
     })).await?;
-    rejected(&r, "notCreated", "s")
+    rejected(&r, "notCreated", "s")?;
+
+    if envelope.is_some() {
+        let submission_id = r["created"]["s"]["id"].as_str().unwrap_or_default().to_string();
+        let send_at = chrono::Utc::now() + chrono::Duration::seconds(o.hold_seconds as i64);
+        let record = json!({
+            "submissionId": submission_id,
+            "emailId": email_id,
+            "sendAt": send_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            "subject": o.subject,
+        });
+        db(store).set_meta("lastHeldSubmission", &record.to_string())?;
+    }
+    Ok(())
+}
+
+/// Batalkan pengiriman tertunda terakhir, lalu kembalikan email ke folder Draft.
+pub async fn undo_held(s: &Session, store: &Db) -> Result<String, Error> {
+    let raw = db(store).meta("lastHeldSubmission")?.ok_or_else(|| Error::Rejected("Tidak ada pengiriman yang bisa dibatalkan".into()))?;
+    let record: Value = serde_json::from_str(&raw).map_err(|e| Error::Rejected(e.to_string()))?;
+    let submission_id = record["submissionId"].as_str().unwrap_or_default().to_string();
+    let email_id = record["emailId"].as_str().unwrap_or_default().to_string();
+
+    let get = s.call("EmailSubmission/get", json!({ "ids": [submission_id] })).await?;
+    let status = get["list"].get(0).and_then(|x| x["undoStatus"].as_str()).unwrap_or_default().to_string();
+    if status != "pending" {
+        return Err(Error::Rejected("Email sudah terkirim dan tidak bisa dibatalkan.".into()));
+    }
+    s.call("EmailSubmission/set", json!({ "update": { submission_id: { "undoStatus": "canceled" } } })).await?;
+
+    let (drafts, sent) = {
+        let st = db(store);
+        (st.mailbox_by_role("drafts")?.map(|m| m.id), st.mailbox_by_role("sent")?.map(|m| m.id))
+    };
+    let mut patch = json!({ "keywords/$draft": true });
+    if let Some(sent_id) = &sent {
+        patch[format!("mailboxIds/{sent_id}")] = Value::Null;
+    }
+    if let Some(draft_id) = &drafts {
+        patch[format!("mailboxIds/{draft_id}")] = json!(true);
+    }
+    s.call("Email/set", json!({ "update": { email_id.clone(): patch } })).await?;
+    db(store).remove_meta("lastHeldSubmission")?;
+    Ok(email_id)
 }
 
 async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {

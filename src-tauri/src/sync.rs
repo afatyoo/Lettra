@@ -211,7 +211,15 @@ pub fn parse_body(v: &Value) -> Body {
         size: a["size"].as_u64().unwrap_or(0),
         cid: a["cid"].as_str().map(crate::sanitize::cid_key).filter(|c| !c.is_empty()),
     }).collect();
-    Body { html, text: plain, attachments, message_id: text(&v["messageId"][0]), inline: Default::default() }
+    let receipt = v["header:Disposition-Notification-To:asText"].as_str().unwrap_or_default();
+    Body {
+        html,
+        text: plain,
+        attachments,
+        message_id: text(&v["messageId"][0]),
+        inline: Default::default(),
+        receipt_requested: !receipt.trim().is_empty(),
+    }
 }
 
 /// Isi email, dari cache kalau sudah pernah dibuka.
@@ -222,7 +230,7 @@ pub async fn body(s: Option<&Session>, store: &Db, id: &str) -> Result<Body, Err
     let s = s.ok_or_else(|| Error::Offline("isi email belum pernah diunduh".into()))?;
     let r = s.call("Email/get", json!({
         "ids": [id],
-        "properties": ["textBody", "htmlBody", "attachments", "bodyValues", "messageId"],
+        "properties": ["textBody", "htmlBody", "attachments", "bodyValues", "messageId", "header:Disposition-Notification-To:asText"],
         "fetchHTMLBodyValues": true, "fetchTextBodyValues": true,
         "maxBodyValueBytes": 2_000_000,
     })).await?;
