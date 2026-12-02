@@ -31,6 +31,25 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "publisher": "Afatyo",
+    "copyright": "Copyright (c) 2026 Afatyo",
+    "category": "Productivity",
+    "shortDescription": "Desktop email client built on JMAP",
+    "longDescription": "Lettra is a desktop email client for macOS and Windows that talks to the mail server over JMAP.",
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "English"
+        ]
+      }
+    }
   }
 }
