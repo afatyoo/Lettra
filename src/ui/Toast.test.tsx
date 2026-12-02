@@ -1,0 +1,34 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { Toast } from "./Toast";
+
+describe("Toast", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("menampilkan pesan dan memanggil onAction", () => {
+    const onAction = vi.fn();
+    render(<Toast message="Email dipindahkan ke Arsip." actionLabel="Urungkan" onAction={onAction} onDone={() => {}} />);
+    expect(screen.getByText("Email dipindahkan ke Arsip.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Urungkan" }));
+    expect(onAction).toHaveBeenCalled();
+  });
+
+  it("hilang setelah 6 detik", () => {
+    vi.useFakeTimers();
+    const onDone = vi.fn();
+    render(<Toast message="Halo" onDone={onDone} />);
+    expect(onDone).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(6000); });
+    expect(onDone).toHaveBeenCalled();
+  });
+
+  it("toast baru mengganti yang lama", () => {
+    vi.useFakeTimers();
+    const onDone = vi.fn();
+    const { rerender } = render(<Toast message="Pertama" onDone={onDone} />);
+    rerender(<Toast message="Kedua" onDone={onDone} />);
+    act(() => { vi.advanceTimersByTime(6000); });
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Kedua")).toBeTruthy();
+  });
+});

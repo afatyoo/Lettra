@@ -306,3 +306,30 @@ input, textarea { font: inherit; color: inherit; }
 .folder-edit { padding: 4px 6px 8px; display: flex; flex-direction: column; gap: 4px; }
 .folder-edit input { width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; }
 .folder-edit-actions { display: flex; gap: 10px; }
+
+/* Kotak masuk produktif */
+.card { content-visibility: auto; contain-intrinsic-size: 0 76px; position: relative; }
+.card.checked { box-shadow: inset 0 0 0 2px var(--accent); }
+.pick { display: none; align-items: center; padding-right: 2px; }
+.card:hover .pick, .list-scroll:has(.card.checked) .pick { display: flex; }
+.pick input { margin: 0; }
+.nav-item.drop { background: var(--selected); box-shadow: inset 0 0 0 2px var(--accent); }
+.mark-read { display: block; margin: 0 14px 8px; text-align: left; font-size: 12px; }
+.selection-panel { padding: 22px 28px; display: flex; flex-direction: column; gap: 14px; }
+.selection-panel h2 { margin: 0; font-size: 17px; }
+.selection-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.toast {
+  position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); z-index: 40;
+  display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--border); box-shadow: 0 14px 40px rgba(0, 0, 0, 0.24);
+  font-size: 13px;
+}
+.context-menu {
+  position: fixed; z-index: 50; min-width: 190px; padding: 6px; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--border); box-shadow: 0 18px 50px rgba(0, 0, 0, 0.24);
+  display: flex; flex-direction: column; outline: 0; max-height: 70vh; overflow-y: auto;
+}
+.context-item { text-align: left; padding: 7px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; cursor: pointer; }
+.context-item:hover, .context-item.focus { background: var(--hover); }
+.context-item.danger { color: var(--danger); }
+.context-sep { height: 1px; background: var(--border); margin: 4px 6px; }

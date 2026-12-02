@@ -59,6 +59,9 @@ export interface Backend {
   createFolder(name: string): Promise<string>;
   renameFolder(id: string, name: string): Promise<void>;
   deleteFolder(id: string): Promise<void>;
+  actionBulk(kind: Action, ids: string[], value?: boolean, mailbox?: string): Promise<void>;
+  markFolderRead(mailbox: string): Promise<number>;
+  emptyFolder(mailbox: string): Promise<number>;
   search(query: string): Promise<Email[]>;
   saveAttachment(emailId: string, blobId: string): Promise<string>;
   openLink(url: string): Promise<void>;
@@ -103,6 +106,9 @@ export function liveBackend(account: string, server?: string): Backend {
     createFolder: (name) => invoke("folder_create", { name }),
     renameFolder: (id, name) => invoke("folder_rename", { id, name }),
     deleteFolder: (id) => invoke("folder_delete", { id }),
+    actionBulk: (kind, ids, value, mailbox) => invoke("action_bulk", { kind, ids, value: value ?? null, mailbox: mailbox ?? null }),
+    markFolderRead: (mailbox) => invoke("mark_folder_read", { mailbox }),
+    emptyFolder: (mailbox) => invoke("empty_folder", { mailbox }),
     search: (query) => invoke("search", { query }),
     saveAttachment: (emailId, blobId) => invoke("save_attachment", { emailId, blobId }),
     openLink: (url) => invoke("open_link", { url }),
@@ -263,6 +269,25 @@ export function demoBackend(): Backend {
     },
     async renameFolder(id, name) { demoFolders = demoFolders.map((f) => (f.id === id ? { ...f, name } : f)); changed(); },
     async deleteFolder(id) { demoFolders = demoFolders.filter((f) => f.id !== id); changed(); },
+    async actionBulk(kind, ids, value, mailbox) {
+      for (const id of ids) {
+        if (kind === "destroy") emails = emails.filter((m) => m.id !== id);
+        else emails = emails.map((m) => m.id !== id ? m : kind === "flag" ? { ...m, flagged: !!value } : kind === "seen" ? { ...m, unread: !value } : { ...m, mailboxIds: [mailbox!] });
+      }
+      changed();
+    },
+    async markFolderRead(mailbox) {
+      let n = 0;
+      emails = emails.map((m) => (m.mailboxIds.includes(mailbox) && m.unread ? (n += 1, { ...m, unread: false }) : m));
+      changed();
+      return n;
+    },
+    async emptyFolder(mailbox) {
+      const n = emails.filter((m) => m.mailboxIds.includes(mailbox)).length;
+      emails = emails.filter((m) => !m.mailboxIds.includes(mailbox));
+      changed();
+      return n;
+    },
     async search(q) {
       const s = q.toLowerCase();
       return emails.filter((m) => `${m.fromName} ${m.subject} ${m.preview}`.toLowerCase().includes(s));
