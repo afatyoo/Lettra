@@ -1,5 +1,6 @@
 pub mod account;
 pub mod auth;
+pub mod bulk;
 pub mod calendar;
 mod commands;
 pub mod contacts;
@@ -45,6 +46,9 @@ pub fn run() {
             commands::folder_create,
             commands::folder_rename,
             commands::folder_delete,
+            commands::action_bulk,
+            commands::mark_folder_read,
+            commands::empty_folder,
             commands::save_draft,
             commands::discard_draft,
             commands::search,

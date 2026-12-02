@@ -4,6 +4,7 @@ use crate::ops::{self, Outgoing};
 use crate::calendar::{Calendar, Event, EventInput, Occurrence};
 use crate::contacts::{Contact, ContactInput};
 use crate::store::{Attachment, Email, Mailbox};
+use crate::bulk;
 use crate::vacation::Vacation;
 use crate::{auth, calendar, contacts, discovery, folders, jmap, recurrence, sanitize, sync, vacation};
 use serde::Serialize;
@@ -414,6 +415,83 @@ pub fn open_link(app: AppHandle, url: String) -> Result<(), String> {
         return Err("Jenis tautan ini tidak dibuka".into());
     }
     app.opener().open_url(parsed.as_str(), None::<&str>).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn action_bulk(app: AppHandle, state: State<'_, AppState>, kind: String, ids: Vec<String>, value: Option<bool>, mailbox: Option<String>) -> Result<(), String> {
+    bulk::validate_bulk(&kind, &ids, mailbox.as_deref())?;
+    let a = active(&state)?;
+    {
+        let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+        bulk::apply_bulk_local(&mut db, &kind, &ids, value, mailbox.as_deref())?;
+    }
+    let _ = app.emit("changed", ());
+    kick(app, a);
+    Ok(())
+}
+
+/// Kumpulkan id email pada satu folder, dipakai penandaan dan pengosongan.
+async fn folder_ids(s: &jmap::Session, filter: Value) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    loop {
+        let r = s
+            .call("Email/query", json!({ "filter": filter, "position": out.len(), "limit": bulk::CHUNK }))
+            .await
+            .map_err(|e| e.to_string())?;
+        let page: Vec<String> = r["ids"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+        let got = page.len();
+        out.extend(page);
+        if got < bulk::CHUNK {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn mark_folder_read(app: AppHandle, state: State<'_, AppState>, mailbox: String) -> Result<u32, String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    let filter = json!({ "operator": "AND", "conditions": [{ "inMailbox": mailbox }, { "notKeyword": "$seen" }] });
+    let ids = folder_ids(&s, filter).await?;
+    let mut total = 0u32;
+    for chunk in bulk::chunk_ids(&ids, bulk::CHUNK) {
+        let mut update = serde_json::Map::new();
+        for id in &chunk {
+            update.insert(id.clone(), json!({ "keywords/$seen": true }));
+        }
+        if update.is_empty() {
+            continue;
+        }
+        s.call("Email/set", json!({ "update": update })).await.map_err(|e| e.to_string())?;
+        total += chunk.len() as u32;
+    }
+    sync::run(&s, &a.db).await?;
+    let _ = app.emit("changed", ());
+    Ok(total)
+}
+
+#[tauri::command]
+pub async fn empty_folder(app: AppHandle, state: State<'_, AppState>, mailbox: String) -> Result<u32, String> {
+    let role = {
+        let a = active(&state)?;
+        let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+        db.mailboxes()?.into_iter().find(|m| m.id == mailbox).and_then(|m| m.role)
+    };
+    if !matches!(role.as_deref(), Some("trash") | Some("junk")) {
+        return Err("Hanya Sampah dan Junk yang bisa dikosongkan.".into());
+    }
+    let a = active(&state)?;
+    let s = a.session().await?;
+    let ids = folder_ids(&s, json!({ "inMailbox": mailbox })).await?;
+    let mut total = 0u32;
+    for chunk in bulk::chunk_ids(&ids, bulk::CHUNK) {
+        s.call("Email/set", json!({ "destroy": chunk })).await.map_err(|e| e.to_string())?;
+        total += chunk.len() as u32;
+    }
+    sync::run(&s, &a.db).await?;
+    let _ = app.emit("changed", ());
+    Ok(total)
 }
 
 fn vacation_account(s: &jmap::Session) -> String {
