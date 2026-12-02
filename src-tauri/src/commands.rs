@@ -24,6 +24,65 @@ use tauri_plugin_opener::OpenerExt;
 pub struct AppState {
     active: Mutex<Option<Arc<Active>>>,
     tasks: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
+    /// Tautan mailto yang datang sebelum UI siap.
+    pending_mailto: Mutex<Vec<crate::mailto::MailtoDraft>>,
+}
+
+impl AppState {
+    pub fn push_mailto(&self, draft: crate::mailto::MailtoDraft) {
+        let mut list = self.pending_mailto.lock().unwrap_or_else(|p| p.into_inner());
+        crate::mailto::push_pending(&mut list, draft);
+    }
+}
+
+#[tauri::command]
+pub fn take_pending_mailto(state: State<'_, AppState>) -> Vec<crate::mailto::MailtoDraft> {
+    let mut list = state.pending_mailto.lock().unwrap_or_else(|p| p.into_inner());
+    std::mem::take(&mut *list)
+}
+
+/// Jumlah email belum dibaca di Kotak Masuk menurut cache.
+pub fn inbox_unread(a: &Active) -> u64 {
+    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    db.mailbox_by_role("inbox").ok().flatten().map(|m| m.unread).unwrap_or(0)
+}
+
+/// Apakah jendela harus disembunyikan saat ditutup (setelan akun aktif).
+pub fn hide_on_close(state: &AppState) -> bool {
+    let aktif = state.active.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let Some(a) = aktif else { return false };
+    let nilai = a.db.lock().unwrap_or_else(|p| p.into_inner()).meta("hideOnClose").ok().flatten();
+    crate::desktop::should_hide(nilai.as_deref())
+}
+
+/// Ambil email yang baru dinotifikasi bila masih dalam 120 detik, sekaligus menghapus catatannya.
+pub fn take_recent_notification(state: &AppState) -> Option<(String, String)> {
+    let aktif = state.active.lock().unwrap_or_else(|p| p.into_inner()).clone()?;
+    let (record, email) = {
+        let db = a_db(&aktif);
+        let record = db.meta("lastNotifiedEmail").ok().flatten();
+        if record.is_some() {
+            let _ = db.remove_meta("lastNotifiedEmail");
+        }
+        let id = record
+            .as_deref()
+            .and_then(|r| crate::desktop::recent_notification(r, chrono::Utc::now()));
+        let email = id.as_deref().and_then(|id| db.email(id).ok().flatten());
+        (record, email)
+    };
+    let _ = record;
+    let email = email?;
+    let mailbox = email.mailbox_ids.first().cloned().unwrap_or_default();
+    Some((email.id, mailbox))
+}
+
+fn a_db(a: &Active) -> std::sync::MutexGuard<'_, crate::store::Store> {
+    a.db.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Perbarui tray setiap kali cache berubah.
+fn sync_tray(app: &AppHandle, a: &Active) {
+    crate::desktop::update_tray(app, inbox_unread(a));
 }
 
 #[derive(Serialize, Clone)]
@@ -118,6 +177,7 @@ async fn refresh(app: &AppHandle, a: &Active) {
         }
         Err(e) => status(app, Some(&e)),
     }
+    sync_tray(app, a);
     let _ = app.emit("changed", ());
 }
 
@@ -228,7 +288,9 @@ pub async fn restore(app: AppHandle, state: State<'_, AppState>) -> Result<Optio
 pub async fn logout(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let a = active(&state)?;
     stop(&state);
-    account::sign_out(&data_dir(&app)?, &a.account.email)
+    let hasil = account::sign_out(&data_dir(&app)?, &a.account.email);
+    crate::desktop::update_tray(&app, 0);
+    hasil
 }
 
 #[tauri::command]

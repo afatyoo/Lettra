@@ -95,7 +95,7 @@ export interface Backend {
   trustSender(email: string, trusted: boolean): Promise<string[]>;
   autostartGet(): Promise<boolean>;
   autostartSet(enabled: boolean): Promise<void>;
-  subscribeDesktop(handlers: { onMailto: (d: MailtoDraft) => void; onNew: () => void; onOpenEmail: (id: string) => void }): () => void;
+  subscribeDesktop(handlers: { onMailto: (d: MailtoDraft) => void; onNew: () => void; onOpenEmail: (target: { id: string; mailboxId: string }) => void }): () => void;
   search(query: string): Promise<Email[]>;
   saveAttachment(emailId: string, blobId: string): Promise<string>;
   openLink(url: string): Promise<void>;
@@ -166,11 +166,18 @@ export function liveBackend(account: string, server?: string): Backend {
     autostartGet: () => invoke("autostart_get"),
     autostartSet: (enabled) => invoke("autostart_set", { enabled }),
     subscribeDesktop({ onMailto, onNew, onOpenEmail }) {
+      // Draft mailto diambil dari antrean Rust, termasuk yang datang sebelum UI siap.
+      const ambil = () => {
+        invoke<MailtoDraft[]>("take_pending_mailto")
+          .then((list) => list.forEach((draft) => onMailto(draft)))
+          .catch(() => {});
+      };
       const offs = [
-        listen<MailtoDraft>("compose-mailto", (e) => onMailto(e.payload)),
+        listen("mailto-pending", ambil),
         listen("compose-new", () => onNew()),
-        listen<string>("open-email", (e) => onOpenEmail(e.payload)),
+        listen<{ id: string; mailboxId: string }>("open-email", (e) => onOpenEmail(e.payload)),
       ];
+      ambil();
       return () => offs.forEach((p) => p.then((off) => off()));
     },
     search: (query) => invoke("search", { query }),

@@ -18,6 +18,7 @@ import { AdvancedSearch } from "./AdvancedSearch";
 import { chips as searchChips, formatSearch, parseSearch } from "./searchQuery";
 import { readableTextColor } from "./labels";
 import { draftFromMailto } from "./drafts";
+import { planOpenEmail } from "./openEmail";
 import { SettingsDialog } from "./SettingsDialog";
 import { groupLabel, longTime, shortTime } from "./format";
 
@@ -66,6 +67,7 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
   const [advOpen, setAdvOpen] = useState(false);
   const [savingSearch, setSavingSearch] = useState(false);
   const [searchName, setSearchName] = useState("");
+  const pendingOpen = useRef<string | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
 
@@ -88,9 +90,15 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
     return bawa.call(backend, {
       onMailto: (draft) => { const d = draftFromMailto(draft); setDraft({ ...emptyDraft, ...d }); },
       onNew: () => compose(),
-      onOpenEmail: (id) => {
-        const mail = data.emails.find((m) => m.id === id);
-        if (mail) { setSection("mail"); setSelectedId(id); }
+      onOpenEmail: (target) => {
+        const rencana = planOpenEmail(data.emails.map((m) => m.id), target);
+        if (rencana.action === "select") {
+          setSection("mail");
+          setSelectedId(target.id);
+          return;
+        }
+        pendingOpen.current = target.id;
+        go({ mailbox: rencana.mailbox });
       },
     });
   }, [backend, data.emails]);
@@ -137,6 +145,17 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
   const thread = selected ? (threadMails.length > 1 ? threadMails : emails.filter((m) => m.threadId === selected.threadId)) : [];
 
   const fail = (e: unknown) => setNotice(String(e));
+
+  // Email yang diminta dari notifikasi dibuka setelah folder tujuannya termuat.
+  useEffect(() => {
+    const target = pendingOpen.current;
+    if (!target) return;
+    if (data.emails.some((m) => m.id === target)) {
+      setSection("mail");
+      setSelectedId(target);
+      pendingOpen.current = null;
+    }
+  }, [data.emails]);
 
   // Pilihan dibuang kalau emailnya sudah tidak ada di daftar (mis. habis dipindah).
   useEffect(() => {

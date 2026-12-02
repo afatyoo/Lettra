@@ -52,6 +52,14 @@ fn kumpulkan(bagian: &str, target: &mut Vec<String>) {
     }
 }
 
+/// Tambahkan draft ke antrean; paling banyak 5, yang paling lama dibuang.
+pub fn push_pending(list: &mut Vec<MailtoDraft>, draft: MailtoDraft) {
+    if list.len() >= 5 {
+        list.remove(0);
+    }
+    list.push(draft);
+}
+
 pub fn parse_mailto(url: &str) -> Result<MailtoDraft, String> {
     let tanpa_spasi = url.trim();
     let (scheme, rest) = tanpa_spasi.split_once(':').ok_or("Tautan mailto tidak valid")?;
@@ -184,5 +192,16 @@ mod tests {
     fn isi_pesan_boleh_berbaris_banyak() {
         let d = parse_mailto("mailto:a@b.test?body=baris1%0Abaris2").unwrap();
         assert_eq!(d.body, "baris1\nbaris2");
+    }
+
+    #[test]
+    fn antrean_draft_dibatasi_lima() {
+        let mut list: Vec<MailtoDraft> = Vec::new();
+        for i in 0..7 {
+            push_pending(&mut list, MailtoDraft { to: format!("a{i}@x.test"), ..Default::default() });
+        }
+        assert_eq!(list.len(), 5);
+        assert_eq!(list[0].to, "a2@x.test");
+        assert_eq!(list[4].to, "a6@x.test");
     }
 }

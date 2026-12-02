@@ -31,9 +31,7 @@ pub fn run() {
                 let _ = window.set_focus();
             }
             for arg in argv.iter().skip(1) {
-                if let Ok(draft) = mailto::parse_mailto(arg) {
-                    let _ = app.emit("compose-mailto", draft);
-                }
+                desktop::deliver_mailto(app, arg);
             }
         }))
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
@@ -93,6 +91,7 @@ pub fn run() {
             commands::trust_sender,
             commands::autostart_get,
             commands::autostart_set,
+            commands::take_pending_mailto,
             commands::save_draft,
             commands::discard_draft,
             commands::search,
@@ -103,6 +102,66 @@ pub fn run() {
             commands::settings,
             commands::set_setting,
         ])
-        .run(tauri::generate_context!())
-        .expect("gagal menjalankan Lettra");
+        .setup(|app| {
+            let handle = app.handle().clone();
+            if let Err(e) = desktop::build_tray(&handle) {
+                eprintln!("tray tidak dibuat: {e}");
+            }
+            // Tautan mailto dari argumen peluncuran (Windows dan Linux).
+            for arg in std::env::args().skip(1) {
+                if arg.to_ascii_lowercase().starts_with("mailto:") {
+                    desktop::deliver_mailto(&handle, &arg);
+                }
+            }
+            // Tautan yang membuka aplikasi, lalu tautan berikutnya.
+            use tauri_plugin_deep_link::DeepLinkExt;
+            match app.deep_link().get_current() {
+                Ok(Some(urls)) => {
+                    for url in urls {
+                        desktop::deliver_mailto(&handle, url.as_str());
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!("deep link tidak terbaca: {e}"),
+            }
+            let untuk_url = handle.clone();
+            app.deep_link().on_open_url(move |event| {
+                for url in event.urls() {
+                    desktop::deliver_mailto(&untuk_url, url.as_str());
+                }
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                if window.label() == "main" && commands::hide_on_close(&window.state::<commands::AppState>()) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+            tauri::WindowEvent::Focused(true) => {
+                if window.label() == "main" {
+                    if let Some((id, mailbox_id)) = commands::take_recent_notification(&window.state::<commands::AppState>()) {
+                        use tauri::Emitter;
+                        let _ = window.emit("open-email", serde_json::json!({ "id": id, "mailboxId": mailbox_id }));
+                    }
+                }
+            }
+            _ => {}
+        })
+        .build(tauri::generate_context!())
+        .expect("gagal menjalankan Lettra")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { has_visible_windows, .. } = event {
+                if !has_visible_windows {
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }
