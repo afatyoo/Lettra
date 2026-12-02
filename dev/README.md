@@ -12,3 +12,13 @@
 Setup di atas sudah dikerjakan lewat `stalwart-cli`, lihat `docs/temuan-rencana-1.md`. Password ada di `dev/secrets.local` (tidak di-commit).
 
 Uji login: `cargo run --manifest-path src-tauri/Cargo.toml --example login_uji -- uji@lettra.test http://127.0.0.1:8080`, lalu buka URL yang dicetak.
+
+## Build macOS tanpa dialog Keychain berulang
+
+Build percobaan yang tidak ditandatangani mendapat tanda tangan sementara yang berubah di setiap build, sehingga macOS meminta izin Keychain lagi setiap kali. Solusi lokal: tanda tangan dengan sertifikat tetap.
+
+1. Buat sertifikat tanda tangan kode di Keychain login, namanya `Lettra Local Signing` (Keychain Access, Certificate Assistant, Create a Certificate, jenis Code Signing, atau lewat `openssl` lalu `security import`).
+2. Jalankan `dev/build-mac.sh`. Ganti identitas lewat `LETTRA_SIGN_IDENTITY` kalau namanya berbeda.
+3. Saat dialog Keychain pertama kali muncul, pilih **Always Allow**. Setelah itu tidak muncul lagi di build berikutnya.
+
+Ini hanya untuk development di mesin sendiri. Build rilis memakai Developer ID Apple.
