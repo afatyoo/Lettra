@@ -4,10 +4,12 @@ pub mod bulk;
 pub mod calendar;
 mod commands;
 pub mod contacts;
+pub mod desktop;
 pub mod discovery;
 pub mod folders;
 pub mod identity;
 pub mod jmap;
+pub mod mailto;
 pub mod labels;
 pub mod ops;
 pub mod recurrence;
@@ -21,6 +23,20 @@ pub mod vacation;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            for arg in argv.iter().skip(1) {
+                if let Ok(draft) = mailto::parse_mailto(arg) {
+                    let _ = app.emit("compose-mailto", draft);
+                }
+            }
+        }))
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .manage(commands::AppState::default())
@@ -73,6 +89,8 @@ pub fn run() {
             commands::attachment_preview,
             commands::trusted_senders,
             commands::trust_sender,
+            commands::autostart_get,
+            commands::autostart_set,
             commands::save_draft,
             commands::discard_draft,
             commands::search,

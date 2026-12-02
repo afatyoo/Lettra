@@ -122,15 +122,38 @@ async fn refresh(app: &AppHandle, a: &Active) {
 }
 
 fn notify(app: &AppHandle, a: &Active, fresh: &[Email]) {
-    let inbox = a.db.lock().unwrap_or_else(|p| p.into_inner()).mailbox_by_role("inbox").ok().flatten();
-    let Some(inbox) = inbox else { return };
-    let new: Vec<&Email> = fresh.iter().filter(|m| m.unread && m.mailbox_ids.contains(&inbox.id)).collect();
-    let (title, body) = match new.as_slice() {
-        [] => return,
-        [one] => (one.from_name.clone(), one.subject.clone()),
-        many => ("Lettra".to_string(), format!("{} email baru", many.len())),
+    if !setting_on(a, "notifications", true) {
+        return;
+    }
+    let inbox_only = setting_on(a, "notifyInboxOnly", true);
+    let (inbox, sparse) = {
+        let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+        let inbox = db.mailbox_by_role("inbox").ok().flatten().map(|m| m.id).unwrap_or_default();
+        let mut sparse: Vec<String> = Vec::new();
+        for role in ["trash", "junk", "sent", "drafts"] {
+            if let Ok(Some(m)) = db.mailbox_by_role(role) {
+                sparse.push(m.id);
+            }
+        }
+        (inbox, sparse)
+    };
+    let fresh_json: Vec<Value> = fresh
+        .iter()
+        .map(|m| json!({ "id": m.id, "unread": m.unread, "mailboxIds": m.mailbox_ids }))
+        .collect();
+    let refs: Vec<&str> = sparse.iter().map(String::as_str).collect();
+    let layak = crate::desktop::notify_filter(&fresh_json, inbox_only, &inbox, &refs);
+    let Some(first_id) = layak.first() else { return };
+    let (title, body) = match layak.len() {
+        1 => {
+            let mail = fresh.iter().find(|m| &m.id == first_id);
+            (mail.map(|m| m.from_name.clone()).unwrap_or_else(|| "Lettra".into()), mail.map(|m| m.subject.clone()).unwrap_or_default())
+        }
+        n => ("Lettra".to_string(), format!("{n} email baru")),
     };
     let _ = app.notification().builder().title(title).body(body).show();
+    let record = json!({ "id": first_id, "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true) });
+    let _ = a.db.lock().unwrap_or_else(|p| p.into_inner()).set_meta("lastNotifiedEmail", &record.to_string());
 }
 
 fn kick(app: &AppHandle, a: Arc<Active>) {
@@ -160,7 +183,10 @@ async fn push_loop(app: AppHandle, a: Arc<Active>) {
 async fn timer_loop(app: AppHandle, a: Arc<Active>) {
     loop {
         refresh(&app, &a).await;
-        tokio::time::sleep(Duration::from_secs(300)).await;
+        // 0 = hanya manual; tetap bangun tiap menit supaya setelan baru terbaca.
+        let menit = sync_minutes(&a);
+        let detik = if menit == 0 { 60 } else { menit * 60 };
+        tokio::time::sleep(Duration::from_secs(detik)).await;
     }
 }
 
@@ -976,6 +1002,37 @@ pub async fn unsubscribe(url: String, one_click: bool) -> Result<(), String> {
     }
 }
 
+#[tauri::command]
+pub fn autostart_get(app: AppHandle) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch().is_enabled().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn autostart_set(app: AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let manager = app.autolaunch();
+    if enabled { manager.enable() } else { manager.disable() }.map_err(|e| e.to_string())
+}
+
+/// Jumlah menit antar sinkronisasi berkala (0 = hanya manual).
+pub fn sync_minutes(a: &Active) -> u64 {
+    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    db.meta("syncMinutes")
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(5)
+}
+
+fn setting_on(a: &Active, key: &str, default: bool) -> bool {
+    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    match db.meta(key).ok().flatten() {
+        Some(v) => v != "off",
+        None => default,
+    }
+}
+
 fn vacation_account(s: &jmap::Session) -> String {
     s.account_for(jmap::VACATION).unwrap_or(&s.account_id).to_string()
 }
@@ -1231,8 +1288,13 @@ pub fn settings(state: State<'_, AppState>) -> Result<BTreeMap<String, String>, 
 
 #[tauri::command]
 pub fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Result<(), String> {
-    if !SETTING_KEYS.contains(&key.as_str()) {
-        return Err("Setelan tidak dikenal".into());
+    match crate::desktop::validate_setting(&key, &value)? {
+        true => {}
+        false => {
+            if !SETTING_KEYS.contains(&key.as_str()) {
+                return Err("Setelan tidak dikenal".into());
+            }
+        }
     }
     if value.chars().count() > SETTING_MAX {
         return Err(format!("Setelan paling banyak {SETTING_MAX} karakter"));
