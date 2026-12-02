@@ -292,3 +292,17 @@ input, textarea { font: inherit; color: inherit; }
 .cal-row .field { flex: 1; min-width: 0; }
 .cal-check { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .cal-dialog textarea { width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; resize: vertical; }
+
+/* Folder yang bisa diubah */
+.section-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.section-row .icon-btn { padding: 2px; }
+.folder-row { position: relative; }
+.folder-row .nav-item { padding-right: 26px; }
+.folder-more { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); opacity: 0; }
+.folder-row:hover .folder-more, .folder-more:focus { opacity: 1; }
+.folder-menu { position: absolute; right: 4px; top: calc(100% - 2px); z-index: 12; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18); padding: 6px 10px; display: flex; flex-direction: column; gap: 4px; min-width: 120px; }
+.folder-menu .link { text-align: left; }
+.folder-menu .danger { color: var(--danger); }
+.folder-edit { padding: 4px 6px 8px; display: flex; flex-direction: column; gap: 4px; }
+.folder-edit input { width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; }
+.folder-edit-actions { display: flex; gap: 10px; }

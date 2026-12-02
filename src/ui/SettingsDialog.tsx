@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { IconBell, IconInfoCircle, IconPencil, IconUser, IconX } from "@tabler/icons-react";
-import type { Backend } from "../data/backend";
+import { IconBell, IconInfoCircle, IconPencil, IconPlane, IconUser, IconX } from "@tabler/icons-react";
+import type { Backend, Capabilities, Vacation } from "../data/backend";
 
-type Section = "akun" | "tanda-tangan" | "notifikasi" | "tentang";
+type Section = "akun" | "tanda-tangan" | "libur" | "notifikasi" | "tentang";
 
 const SECTIONS: { id: Section; label: string; icon: typeof IconUser }[] = [
   { id: "akun", label: "Akun", icon: IconUser },
   { id: "tanda-tangan", label: "Tanda tangan", icon: IconPencil },
+  { id: "libur", label: "Balasan otomatis", icon: IconPlane },
   { id: "notifikasi", label: "Notifikasi", icon: IconBell },
   { id: "tentang", label: "Tentang", icon: IconInfoCircle },
 ];
@@ -27,6 +28,12 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
   const [saved, setSaved] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [version, setVersion] = useState("");
+  const [caps, setCaps] = useState<Capabilities | null>(null);
+  const [libur, setLibur] = useState<Vacation | null>(null);
+  const [liburDraft, setLiburDraft] = useState<Vacation | null>(null);
+  const [liburError, setLiburError] = useState("");
+  const [liburSaved, setLiburSaved] = useState(false);
+  const [liburBusy, setLiburBusy] = useState(false);
   const dialog = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -41,6 +48,40 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
   useEffect(() => {
     if (section === "tentang" && !version) backend.version().then(setVersion).catch(() => setVersion("tidak diketahui"));
   }, [section, version, backend]);
+
+  useEffect(() => {
+    backend.capabilities().then(setCaps).catch(() => setCaps(null));
+  }, [backend]);
+
+  useEffect(() => {
+    if (section !== "libur" || libur) return;
+    backend.vacation()
+      .then((v) => { setLibur(v); setLiburDraft(v); })
+      .catch((e) => setLiburError(String(e)));
+  }, [section, libur, backend]);
+
+  /** Tanggal dari layar (YYYY-MM-DD) menjadi UTC sesuai kontrak server. */
+  function keUtc(tanggal: string, akhirHari: boolean): string | null {
+    const bersih = tanggal.trim();
+    if (!bersih) return null;
+    return `${bersih}T${akhirHari ? "23:59:59" : "00:00:00"}Z`;
+  }
+
+  async function simpanLibur() {
+    if (!liburDraft) return;
+    setLiburBusy(true);
+    setLiburError("");
+    setLiburSaved(false);
+    try {
+      await backend.setVacation(liburDraft);
+      setLibur(liburDraft);
+      setLiburSaved(true);
+    } catch (e) {
+      setLiburError(String(e));
+    } finally {
+      setLiburBusy(false);
+    }
+  }
 
   async function save() {
     setError("");
@@ -60,7 +101,7 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
         <aside className="dialog-nav">
           <h2>Pengaturan</h2>
           <div role="tablist" aria-orientation="vertical">
-            {SECTIONS.map(({ id, label, icon: Icon }) => (
+            {SECTIONS.filter((s) => s.id !== "libur" || caps?.vacation).map(({ id, label, icon: Icon }) => (
               <button key={id} role="tab" aria-selected={section === id} className={`nav-item ${section === id ? "active" : ""}`}
                 onClick={() => { setSection(id); setError(""); setSaved(false); }}>
                 <Icon size={17} /> <span>{label}</span>
@@ -106,6 +147,52 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
                 <button className="btn-line inline" onClick={() => { setDraft(""); setSaved(false); }}>Kosongkan</button>
                 {saved && <span className="note" role="status">Tersimpan</span>}
               </div>
+            </section>
+          )}
+
+          {section === "libur" && (
+            <section role="tabpanel" aria-label="Balasan otomatis">
+              <h3>Balasan otomatis</h3>
+              <p className="note">Dikirim ke orang yang mengirim email selama tanggal yang dipilih.</p>
+              {!liburDraft && !liburError && <p className="note">Memuat…</p>}
+              {liburError && !liburDraft && <p className="error" role="alert">{liburError}</p>}
+              {liburDraft && (
+                <>
+                  <label className="cal-check">
+                    <input type="checkbox" checked={liburDraft.enabled} aria-label="Aktifkan balasan otomatis"
+                      onChange={(e) => { setLiburDraft({ ...liburDraft, enabled: e.target.checked }); setLiburSaved(false); }} />
+                    Aktifkan
+                  </label>
+                  <div className="field">
+                    <label htmlFor="libur-subject">Subjek</label>
+                    <input id="libur-subject" value={liburDraft.subject} maxLength={200}
+                      onChange={(e) => { setLiburDraft({ ...liburDraft, subject: e.target.value }); setLiburSaved(false); }} />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="libur-body">Isi pesan</label>
+                    <textarea id="libur-body" rows={5} maxLength={5000} value={liburDraft.textBody}
+                      onChange={(e) => { setLiburDraft({ ...liburDraft, textBody: e.target.value }); setLiburSaved(false); }} />
+                  </div>
+                  <p className="note">{liburDraft.textBody.length}/5000 karakter</p>
+                  <div className="cal-row">
+                    <div className="field">
+                      <label htmlFor="libur-from">Mulai</label>
+                      <input id="libur-from" type="date" value={(liburDraft.fromDate ?? "").slice(0, 10)}
+                        onChange={(e) => { setLiburDraft({ ...liburDraft, fromDate: keUtc(e.target.value, false) }); setLiburSaved(false); }} />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="libur-to">Selesai</label>
+                      <input id="libur-to" type="date" value={(liburDraft.toDate ?? "").slice(0, 10)}
+                        onChange={(e) => { setLiburDraft({ ...liburDraft, toDate: keUtc(e.target.value, true) }); setLiburSaved(false); }} />
+                    </div>
+                  </div>
+                  {liburError && <p className="error" role="alert">{liburError}</p>}
+                  <div className="row">
+                    <button className="btn-dark inline" disabled={liburBusy} onClick={() => void simpanLibur()}>Simpan</button>
+                    {liburSaved && <span className="note" role="status">Tersimpan</span>}
+                  </div>
+                </>
+              )}
             </section>
           )}
 

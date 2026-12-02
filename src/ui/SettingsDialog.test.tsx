@@ -97,4 +97,37 @@ describe("SettingsDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: /github\.com\/afatyoo\/Lettra/ }));
     expect(backend.openLink).toHaveBeenCalledWith("https://github.com/afatyoo/Lettra");
   });
+
+  it("tab balasan otomatis hanya muncul kalau server mendukung", () => {
+    setup({ capabilities: vi.fn(async () => ({ contacts: true, calendars: true, vacation: false })) });
+    expect(screen.queryByRole("tab", { name: "Balasan otomatis" })).toBeNull();
+  });
+
+  it("memuat dan menyimpan balasan otomatis", async () => {
+    const vacation = vi.fn(async () => ({ enabled: true, fromDate: "2026-12-20T00:00:00Z", toDate: "2026-12-31T23:59:59Z", subject: "Cuti", textBody: "Kembali Januari" }));
+    const setVacation = vi.fn(async () => {});
+    setup({ capabilities: vi.fn(async () => ({ contacts: true, calendars: true, vacation: true })), vacation, setVacation });
+    fireEvent.click(await screen.findByRole("tab", { name: "Balasan otomatis" }));
+    await waitFor(() => expect(screen.getByLabelText("Subjek")).toHaveProperty("value", "Cuti"));
+    expect(screen.getByLabelText("Mulai")).toHaveProperty("value", "2026-12-20");
+    fireEvent.click(screen.getByRole("button", { name: "Simpan" }));
+    await waitFor(() => expect(setVacation).toHaveBeenCalledTimes(1));
+    const dikirim = (setVacation as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(dikirim.enabled).toBe(true);
+    expect(dikirim.fromDate).toBe("2026-12-20T00:00:00Z");
+    expect(dikirim.toDate).toBe("2026-12-31T23:59:59Z");
+    expect(await screen.findByRole("status")).toHaveProperty("textContent", "Tersimpan");
+  });
+
+  it("menampilkan galat saat menyimpan balasan otomatis gagal", async () => {
+    setup({
+      capabilities: vi.fn(async () => ({ contacts: true, calendars: true, vacation: true })),
+      vacation: vi.fn(async () => ({ enabled: false, fromDate: null, toDate: null, subject: "", textBody: "" })),
+      setVacation: vi.fn(async () => { throw "Server menolak balasan otomatis"; }),
+    });
+    fireEvent.click(await screen.findByRole("tab", { name: "Balasan otomatis" }));
+    await waitFor(() => expect(screen.getByLabelText("Subjek")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Simpan" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Server menolak balasan otomatis"));
+  });
 });

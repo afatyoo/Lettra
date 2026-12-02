@@ -2,13 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   IconAddressBook, IconAlertOctagon, IconCalendar, IconArchive, IconArrowBackUp, IconArrowBackUpDouble, IconArrowForwardUp, IconBookmark, IconFileText,
   IconFolder, IconInbox, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
-  IconPaperclip, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
+  IconPaperclip, IconPlus, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
 } from "@tabler/icons-react";
 import type { Backend, Capabilities, Email, Opened, Snapshot, Status, View } from "../data/backend";
 import { Composer, draftKey, emptyDraft, escapeHtml, type Draft } from "./Composer";
 import { Avatar, Reader } from "./Reader";
 import { Contacts } from "./Contacts";
 import { Calendar } from "./Calendar";
+import { FolderRow } from "./FolderRow";
 import { SettingsDialog } from "./SettingsDialog";
 import { groupLabel, longTime, shortTime } from "./format";
 
@@ -42,6 +43,9 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
   const [limit, setLimit] = useState(500);
   const [section, setSection] = useState<"mail" | "contacts" | "calendar">("mail");
   const [caps, setCaps] = useState<Capabilities | null>(null);
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolder, setNewFolder] = useState("");
+  const [folderError, setFolderError] = useState("");
   const viewRef = useRef(view);
   viewRef.current = view;
 
@@ -108,6 +112,19 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
     if (m.unread) act("seen", m, true);
   }
   function go(v: View) { setSection("mail"); setView(v); setQuery(""); setSelectedId(null); setNotice(""); }
+
+  async function simpanFolderBaru() {
+    const nama = newFolder.trim();
+    if (!nama) { setFolderError("Nama folder harus diisi"); return; }
+    try {
+      await backend.createFolder(nama);
+      setCreatingFolder(false);
+      setNewFolder("");
+      setFolderError("");
+    } catch (e) {
+      setFolderError(String(e));
+    }
+  }
   function moveTo(mailbox: string | undefined) {
     if (!selected || !mailbox) return;
     act("move", selected, undefined, mailbox);
@@ -221,11 +238,36 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
           </button>
         )}
 
-        {folders.some((f) => !f.role || !ROLES[f.role]) && <div className="section">Folder</div>}
-        {folders.filter((f) => !f.role || !ROLES[f.role]).map((f) => (
-          <button key={f.id} className={`nav-item ${activeId === f.id && !query ? "active" : ""}`} title={f.name} onClick={() => go({ mailbox: f.id })}>
-            <IconFolder size={17} /> <span>{f.name}</span> {f.unread > 0 && <span className="count">{f.unread}</span>}
+        <div className="section section-row">
+          <span>Folder</span>
+          <button className="icon-btn" aria-label="Folder baru"
+            onClick={() => { setCreatingFolder(true); setNewFolder(""); setFolderError(""); }}>
+            <IconPlus size={14} />
           </button>
+        </div>
+        {creatingFolder && (
+          <div className="folder-edit">
+            <input autoFocus aria-label="Nama folder" value={newFolder} placeholder="Nama folder"
+              onChange={(e) => { setNewFolder(e.target.value); setFolderError(""); }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void simpanFolderBaru();
+                if (e.key === "Escape") { setCreatingFolder(false); setNewFolder(""); setFolderError(""); }
+              }} />
+            <div className="folder-edit-actions">
+              <button className="link" onClick={() => void simpanFolderBaru()}>Simpan</button>
+              <button className="link" onClick={() => { setCreatingFolder(false); setNewFolder(""); setFolderError(""); }}>Batal</button>
+            </div>
+            {folderError && <p className="error" role="alert">{folderError}</p>}
+          </div>
+        )}
+        {folders.filter((f) => !f.role || !ROLES[f.role]).map((f) => (
+          <FolderRow key={f.id} folder={f} active={activeId === f.id && !query}
+            onOpen={() => go({ mailbox: f.id })}
+            onRename={(name) => backend.renameFolder(f.id, name)}
+            onDelete={async () => {
+              await backend.deleteFolder(f.id);
+              if (activeId === f.id) go({ mailbox: null });
+            }} />
         ))}
 
         {backend.labels.length > 0 && <>

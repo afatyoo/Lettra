@@ -23,6 +23,7 @@ export type Calendar = { id: string; name: string; color: string | null; isDefau
 export type Occurrence = { eventId: string; calendarId: string; title: string; startUtc: string; endUtc: string; allDay: boolean; color: string | null; recurring: boolean; localStart: string };
 export type EventInput = { id?: string | null; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; repeat: string; repeatCount: number | null };
 export type CalendarEvent = { id: string; uid?: string; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; rules: unknown[]; excluded: string[]; overrides: unknown };
+export type Vacation = { enabled: boolean; fromDate: string | null; toDate: string | null; subject: string; textBody: string };
 export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean };
 export type DraftPayload = { id: string | null; to: string; cc: string; bcc: string; subject: string; html: string; text: string; attachments: Upload[] };
 export type Outgoing = { to: string; cc: string; bcc: string; subject: string; html: string; text: string; inReplyTo: string | null; attachments: Upload[] };
@@ -53,6 +54,11 @@ export interface Backend {
   getEvent(id: string): Promise<CalendarEvent>;
   saveEvent(input: EventInput): Promise<CalendarEvent>;
   deleteEvent(id: string): Promise<void>;
+  vacation(): Promise<Vacation>;
+  setVacation(value: Vacation): Promise<void>;
+  createFolder(name: string): Promise<string>;
+  renameFolder(id: string, name: string): Promise<void>;
+  deleteFolder(id: string): Promise<void>;
   search(query: string): Promise<Email[]>;
   saveAttachment(emailId: string, blobId: string): Promise<string>;
   openLink(url: string): Promise<void>;
@@ -92,6 +98,11 @@ export function liveBackend(account: string, server?: string): Backend {
     getEvent: (id) => invoke("event_get", { id }),
     saveEvent: (input) => invoke("event_save", { input }),
     deleteEvent: (id) => invoke("event_delete", { id }),
+    vacation: () => invoke("vacation_get"),
+    setVacation: (vacation) => invoke("vacation_set", { vacation }),
+    createFolder: (name) => invoke("folder_create", { name }),
+    renameFolder: (id, name) => invoke("folder_rename", { id, name }),
+    deleteFolder: (id) => invoke("folder_delete", { id }),
     search: (query) => invoke("search", { query }),
     saveAttachment: (emailId, blobId) => invoke("save_attachment", { emailId, blobId }),
     openLink: (url) => invoke("open_link", { url }),
@@ -121,6 +132,8 @@ export function demoBackend(): Backend {
     { id: "k5", name: "Andi Pratama", emails: [{ value: "andi@contoh.test" }], phones: [], organization: "PT Lain", addressBookId: "b" },
   ];
 
+  let demoFolders: Folder[] = sampleFolders.map((f) => ({ ...f }));
+  let demoVacation: Vacation = { enabled: false, fromDate: null, toDate: null, subject: "", textBody: "" };
   const demoCalendars: Calendar[] = [
     { id: "cal1", name: "Pribadi", color: "#4f6bed", isDefault: true, isVisible: true, canWrite: true },
   ];
@@ -177,7 +190,7 @@ export function demoBackend(): Backend {
     async snapshot(v, limit) {
       const mailbox = v.mailbox ?? "inbox";
       return {
-        folders: sampleFolders.map((f) => ({
+        folders: demoFolders.map((f) => ({
           ...f,
           unread: emails.filter((m) => m.mailboxIds.includes(f.id) && m.unread).length,
           total: emails.filter((m) => m.mailboxIds.includes(f.id)).length,
@@ -239,6 +252,16 @@ export function demoBackend(): Backend {
       return saved;
     },
     async deleteEvent(id) { demoEvents = demoEvents.filter((e) => e.id !== id); changed(); },
+    async vacation() { return { ...demoVacation }; },
+    async setVacation(value) { demoVacation = { ...value }; },
+    async createFolder(name) {
+      const id = `folder${demoFolders.length + 1}`;
+      demoFolders = [...demoFolders, { id, name, role: null, unread: 0, total: 0 }];
+      changed();
+      return id;
+    },
+    async renameFolder(id, name) { demoFolders = demoFolders.map((f) => (f.id === id ? { ...f, name } : f)); changed(); },
+    async deleteFolder(id) { demoFolders = demoFolders.filter((f) => f.id !== id); changed(); },
     async search(q) {
       const s = q.toLowerCase();
       return emails.filter((m) => `${m.fromName} ${m.subject} ${m.preview}`.toLowerCase().includes(s));
