@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { IconBold, IconItalic, IconLink, IconList, IconMaximize, IconMinus, IconPaperclip, IconSend, IconTrash, IconX } from "@tabler/icons-react";
-import type { Backend, Upload } from "../data/backend";
+import type { Backend, Identity, Upload } from "../data/backend";
+import { extractCidImages, fileSizeLabel, mentionsAttachment } from "./composeHelpers";
 
 export type Draft = { to: string; cc: string; bcc?: string; subject: string; html: string; inReplyTo: string | null; files?: Upload[] };
 
@@ -10,6 +11,14 @@ export const draftKey = (account: string) => `lettra.draft.${account}`;
 export const draftServerKey = (account: string) => `lettra.draft.server.${account}`;
 
 const MAX_ATTACH = 20 * 1024 * 1024;
+const MAX_IMAGE = 2 * 1024 * 1024;
+const HOLDS: { value: number; text: string }[] = [
+  { value: 0, text: "Langsung" },
+  { value: 10, text: "10 detik" },
+  { value: 20, text: "20 detik" },
+  { value: 30, text: "30 detik" },
+  { value: 60, text: "60 detik" },
+];
 
 export const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -59,6 +68,15 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
   const [min, setMin] = useState(false);
   const [big, setBig] = useState(false);
   const [link, setLink] = useState<string | null>(null);
+  const [identities, setIdentities] = useState<Identity[]>([]);
+  const [fromId, setFromId] = useState<string>("");
+  const [hold, setHold] = useState(0);
+  const [receipt, setReceipt] = useState(false);
+  const [priority, setPriority] = useState("normal");
+  const [replyTo, setReplyTo] = useState("");
+  const [showReplyTo, setShowReplyTo] = useState(false);
+  const [askAttachment, setAskAttachment] = useState(false);
+  const [images, setImages] = useState<Upload[]>([]);
   const editor = useRef<HTMLDivElement>(null);
   const range = useRef<Range | null>(null);
   const body = useRef(draft.html);
@@ -98,6 +116,29 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
   }, [draft]);
   useEffect(() => { save(); }, [to, cc, bcc, subject]);
 
+  useEffect(() => {
+    backend.identities().then((list) => {
+      setIdentities(list);
+      if (list.length > 0) setFromId((old) => old || list[0].id);
+    }).catch(() => {});
+    backend.settings().then((s) => {
+      const detik = Number(s.holdSeconds ?? 0);
+      if (!Number.isNaN(detik)) setHold(detik);
+    }).catch(() => {});
+  }, [backend]);
+
+  /** Ganti blok tanda tangan saja, teks yang sudah diketik tidak disentuh. */
+  function pasangTandaTangan(teks: string) {
+    const el = editor.current;
+    if (!el) return;
+    const blok = el.querySelector("[data-signature]");
+    if (!teks.trim()) { blok?.remove(); body.current = el.innerHTML; return; }
+    const html = `<div data-signature style="color:#6b7280">--<br>${escapeHtml(teks.trim()).replace(/\n/g, "<br>")}</div>`;
+    if (blok) blok.outerHTML = html;
+    else el.insertAdjacentHTML("beforeend", `<p><br></p>${html}`);
+    body.current = el.innerHTML;
+  }
+
   const format = (cmd: string, value?: string) => { editor.current?.focus(); document.execCommand(cmd, false, value); body.current = editor.current!.innerHTML; save(); };
 
   function applyLink() {
@@ -125,10 +166,27 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
   }
 
   async function send() {
+    if (!askAttachment && files.length === 0 && images.length === 0 && mentionsAttachment(editor.current?.innerText ?? "")) {
+      setAskAttachment(true);
+      return;
+    }
     setBusy(true);
     setError("");
+    setAskAttachment(false);
     try {
-      await backend.send({ to, cc, bcc, subject, html: editor.current!.innerHTML, text: editor.current!.innerText, inReplyTo: draft.inReplyTo, attachments: files });
+      const pecah = extractCidImages(editor.current?.innerHTML ?? "");
+      await backend.send({
+        to, cc, bcc, subject,
+        html: pecah.html,
+        text: editor.current?.innerText ?? "",
+        inReplyTo: draft.inReplyTo,
+        attachments: [...files, ...images],
+        identityId: fromId || null,
+        holdSeconds: hold,
+        requestReceipt: receipt,
+        priority,
+        replyTo,
+      });
       const draftId = localStorage.getItem(draftServerKey(backend.account));
       localStorage.removeItem(draftServerKey(backend.account));
       if (draftId) await backend.discardDraft(draftId).catch(() => {});
@@ -158,7 +216,26 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
       <div ref={editor} className="editor" contentEditable role="textbox" aria-multiline="true" aria-label="Isi email"
         onInput={() => { body.current = editor.current!.innerHTML; save(); }}
         onDrop={(e) => e.preventDefault()}
-        onPaste={(e) => { e.preventDefault(); document.execCommand("insertText", false, e.clipboardData.getData("text/plain")); }} />
+        onPaste={(e) => {
+          const gambar = Array.from(e.clipboardData.items).find((i) => i.type.startsWith("image/"));
+          if (gambar) {
+            e.preventDefault();
+            const berkas = gambar.getAsFile();
+            if (!berkas) return;
+            if (berkas.size > MAX_IMAGE) { setError("Gambar paling besar 2 MB."); return; }
+            if (size + berkas.size > MAX_ATTACH) { setError("Total lampiran maksimal 20 MB."); return; }
+            void readBase64(berkas).then((data) => {
+              const cid = `img-${Date.now()}`;
+              document.execCommand("insertHTML", false, `<img data-cid="${cid}" src="data:${berkas.type};base64,${data}">`);
+              body.current = editor.current!.innerHTML;
+              setImages((old) => [...old, { name: `gambar-${old.length + 1}.png`, mime: berkas.type, data, cid }]);
+              setSize((n) => n + berkas.size);
+            });
+            return;
+          }
+          e.preventDefault();
+          document.execCommand("insertText", false, e.clipboardData.getData("text/plain"));
+        }} />
       {files.length > 0 && (
         <div className="files">
           {files.map((f, i) => (
@@ -171,6 +248,42 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
           <input autoFocus placeholder="https://" value={link} onChange={(e) => setLink(e.target.value)} aria-label="Alamat tautan" />
           <button type="submit" className="tool primary">Sisipkan</button>
         </form>
+      )}
+      <div className="composer-options">
+        {identities.length > 1 && (
+          <label className="opt">Dari
+            <select value={fromId} aria-label="Dari"
+              onChange={(e) => {
+                setFromId(e.target.value);
+                const next = identities.find((i) => i.id === e.target.value);
+                pasangTandaTangan(next?.textSignature ?? "");
+              }}>
+              {identities.map((i) => <option key={i.id} value={i.id}>{i.name} &lt;{i.email}&gt;</option>)}
+            </select>
+          </label>
+        )}
+        <label className="opt">Tunda kirim
+          <select value={hold} aria-label="Tunda kirim" onChange={(e) => setHold(Number(e.target.value))}>
+            {HOLDS.map((h) => <option key={h.value} value={h.value}>{h.text}</option>)}
+          </select>
+        </label>
+        <label className="opt check"><input type="checkbox" checked={receipt} onChange={(e) => setReceipt(e.target.checked)} aria-label="Minta tanda baca" /> Minta tanda baca</label>
+        <label className="opt check"><input type="checkbox" checked={priority === "high"} onChange={(e) => setPriority(e.target.checked ? "high" : "normal")} aria-label="Prioritas tinggi" /> Prioritas tinggi</label>
+        {!showReplyTo && <button type="button" className="link" onClick={() => setShowReplyTo(true)}>Balas ke</button>}
+        {images.length > 0 && <span className="note">{images.length} gambar ditempel · {fileSizeLabel(images.reduce((n, i) => n + Math.floor((i.data.length * 3) / 4), 0))}</span>}
+      </div>
+      {showReplyTo && (
+        <div className="field">
+          <label htmlFor="reply-to">Balas ke</label>
+          <input id="reply-to" value={replyTo} onChange={(e) => setReplyTo(e.target.value)} placeholder="nama@contoh.test" />
+        </div>
+      )}
+      {askAttachment && (
+        <div className="composer-confirm" role="alert">
+          <span>Anda menyebut lampiran tapi belum melampirkan berkas.</span>
+          <button className="btn-line" onClick={() => { setAskAttachment(false); void send(); }}>Kirim tanpa lampiran</button>
+          <button className="btn-line" onClick={() => setAskAttachment(false)}>Kembali</button>
+        </div>
       )}
       {error && <p className="error composer-error" role="alert">{error}</p>}
       <div className="composer-foot">

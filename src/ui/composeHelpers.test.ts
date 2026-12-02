@@ -1,0 +1,64 @@
+import { describe, expect, it } from "vitest";
+import { extractCidImages, fileSizeLabel, mentionsAttachment } from "./composeHelpers";
+
+describe("mentionsAttachment", () => {
+  it("mengenali kata lampiran bahasa Indonesia dan Inggris", () => {
+    expect(mentionsAttachment("Terlampir laporannya ya")).toBe(true);
+    expect(mentionsAttachment("Silakan cek lampiran")).toBe(true);
+    expect(mentionsAttachment("Saya lampirkan berkasnya")).toBe(true);
+    expect(mentionsAttachment("Please see the attached file")).toBe(true);
+    expect(mentionsAttachment("Attachment sudah dikirim")).toBe(true);
+  });
+
+  it("tidak menandai teks biasa", () => {
+    expect(mentionsAttachment("Rapat jam 10 ya")).toBe(false);
+    expect(mentionsAttachment("")).toBe(false);
+  });
+
+  it("mengabaikan baris kutipan", () => {
+    const teks = "Oke siap\nPada Selasa, 1 Desember 2026 pukul 20.30, Budi menulis:\nTerlampir ya";
+    expect(mentionsAttachment(teks)).toBe(false);
+  });
+
+  it("mengabaikan isi blockquote", () => {
+    expect(mentionsAttachment("Oke<blockquote>terlampir ya</blockquote>")).toBe(false);
+  });
+
+  it("tetap mendeteksi kata sebelum kutipan", () => {
+    expect(mentionsAttachment("Lampiran ada di email ini<blockquote>apa saja</blockquote>")).toBe(true);
+  });
+});
+
+describe("extractCidImages", () => {
+  it("mengubah gambar tempel menjadi cid", () => {
+    const hasil = extractCidImages('<p>hai</p><img data-cid="img-1" src="data:image/png;base64,AAAA">');
+    expect(hasil.html).toBe('<p>hai</p><img src="cid:img-1">');
+    expect(hasil.images).toEqual([{ cid: "img-1", mime: "image/png", data: "AAAA" }]);
+  });
+
+  it("menerima jpeg, gif, dan webp", () => {
+    for (const mime of ["image/jpeg", "image/gif", "image/webp"]) {
+      const hasil = extractCidImages(`<img data-cid="x" src="data:${mime};base64,BBBB">`);
+      expect(hasil.images[0].mime).toBe(mime);
+    }
+  });
+
+  it("membuang gambar dengan jenis lain", () => {
+    const hasil = extractCidImages('<img data-cid="x" src="data:text/html;base64,AAAA">');
+    expect(hasil.html).toBe("");
+    expect(hasil.images).toHaveLength(0);
+  });
+
+  it("membiarkan gambar tanpa data-cid", () => {
+    const tag = '<img src="https://contoh.test/a.png">';
+    expect(extractCidImages(tag).html).toBe(tag);
+  });
+});
+
+describe("fileSizeLabel", () => {
+  it("memakai satuan yang masuk akal", () => {
+    expect(fileSizeLabel(512)).toBe("512 B");
+    expect(fileSizeLabel(2048)).toBe("2 KB");
+    expect(fileSizeLabel(2 * 1048576)).toBe("2.0 MB");
+  });
+});

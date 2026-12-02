@@ -1,12 +1,22 @@
 pub mod account;
 pub mod auth;
+pub mod bulk;
+pub mod calendar;
 mod commands;
+pub mod contacts;
 pub mod discovery;
+pub mod folders;
+pub mod identity;
 pub mod jmap;
+pub mod labels;
 pub mod ops;
+pub mod recurrence;
+pub mod safe_url;
+pub mod search;
 mod sanitize;
 pub mod store;
 pub mod sync;
+pub mod vacation;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -26,6 +36,37 @@ pub fn run() {
             commands::outbox_action,
             commands::load_older,
             commands::thread_emails,
+            commands::capabilities,
+            commands::contacts_list,
+            commands::contact_save,
+            commands::contact_delete,
+            commands::calendars_list,
+            commands::calendar_range,
+            commands::event_get,
+            commands::event_save,
+            commands::event_delete,
+            commands::vacation_get,
+            commands::vacation_set,
+            commands::folder_create,
+            commands::folder_rename,
+            commands::folder_delete,
+            commands::action_bulk,
+            commands::mark_folder_read,
+            commands::empty_folder,
+            commands::identities,
+            commands::identity_update,
+            commands::undo_send,
+            commands::send_receipt,
+            commands::labels,
+            commands::label_save,
+            commands::label_rename,
+            commands::label_delete,
+            commands::label_apply,
+            commands::search_advanced,
+            commands::saved_searches,
+            commands::saved_search_save,
+            commands::saved_search_delete,
+            commands::unsubscribe,
             commands::save_draft,
             commands::discard_draft,
             commands::search,

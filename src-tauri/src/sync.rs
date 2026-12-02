@@ -49,6 +49,7 @@ pub fn parse_email(v: &Value) -> Email {
         flagged: v["keywords"]["$flagged"] == json!(true),
         has_attachment: v["hasAttachment"] == json!(true),
         mailbox_ids: v["mailboxIds"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default(),
+        keywords: v["keywords"].as_object().map(|o| o.iter().filter(|(_, on)| **on == json!(true)).map(|(k, _)| k.clone()).collect()).unwrap_or_default(),
     }
 }
 
@@ -192,6 +193,14 @@ pub async fn search(s: &Session, store: &Db, query: &str) -> Result<Vec<Email>, 
     Ok(st.by_ids(&found)?)
 }
 
+/// Mengambil email berdasarkan daftar id dari server, menyimpannya ke cache, dan mengembalikannya sesuai urutan id.
+pub async fn fetch_ids(s: &Session, store: &Db, found: &[String]) -> Result<Vec<Email>, Error> {
+    let emails = get_emails(s, found).await?;
+    let mut st = db(store);
+    st.upsert_emails(&emails)?;
+    Ok(st.by_ids(found)?)
+}
+
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
@@ -211,7 +220,24 @@ pub fn parse_body(v: &Value) -> Body {
         size: a["size"].as_u64().unwrap_or(0),
         cid: a["cid"].as_str().map(crate::sanitize::cid_key).filter(|c| !c.is_empty()),
     }).collect();
-    Body { html, text: plain, attachments, message_id: text(&v["messageId"][0]), inline: Default::default() }
+    let receipt = v["header:Disposition-Notification-To:asText"].as_str().unwrap_or_default();
+    let post = v["header:List-Unsubscribe-Post:asText"].as_str().unwrap_or_default();
+    let urls: Vec<String> = v["header:List-Unsubscribe:asURLs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|u| u.as_str().map(str::to_string))
+        .collect();
+    let unsubscribe = crate::labels::pick_unsubscribe(&urls, post);
+    Body {
+        html,
+        text: plain,
+        attachments,
+        message_id: text(&v["messageId"][0]),
+        inline: Default::default(),
+        receipt_requested: !receipt.trim().is_empty(),
+        unsubscribe,
+    }
 }
 
 /// Isi email, dari cache kalau sudah pernah dibuka.
@@ -222,7 +248,11 @@ pub async fn body(s: Option<&Session>, store: &Db, id: &str) -> Result<Body, Err
     let s = s.ok_or_else(|| Error::Offline("isi email belum pernah diunduh".into()))?;
     let r = s.call("Email/get", json!({
         "ids": [id],
-        "properties": ["textBody", "htmlBody", "attachments", "bodyValues", "messageId"],
+        "properties": [
+            "textBody", "htmlBody", "attachments", "bodyValues", "messageId",
+            "header:Disposition-Notification-To:asText",
+            "header:List-Unsubscribe:asURLs", "header:List-Unsubscribe-Post:asText",
+        ],
         "fetchHTMLBodyValues": true, "fetchTextBodyValues": true,
         "maxBodyValueBytes": 2_000_000,
     })).await?;

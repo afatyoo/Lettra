@@ -7,6 +7,9 @@ use url::Url;
 pub const CORE: &str = "urn:ietf:params:jmap:core";
 pub const MAIL: &str = "urn:ietf:params:jmap:mail";
 pub const SUBMISSION: &str = "urn:ietf:params:jmap:submission";
+pub const CONTACTS: &str = "urn:ietf:params:jmap:contacts";
+pub const CALENDARS: &str = "urn:ietf:params:jmap:calendars";
+pub const VACATION: &str = "urn:ietf:params:jmap:vacationresponse";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {
@@ -66,6 +69,26 @@ pub struct Session {
     event_url: String,
     server: Url,
     pub account_id: String,
+    /// Kapabilitas yang diumumkan server (kunci `capabilities`).
+    caps: Vec<String>,
+    /// Akun utama per kapabilitas (isi `primaryAccounts`).
+    accounts: std::collections::BTreeMap<String, String>,
+}
+
+/// Daftar `using` untuk setiap permintaan. Urutannya tetap supaya mudah diuji.
+pub fn build_using(caps: &[String]) -> Vec<&'static str> {
+    let has = |cap: &str| caps.iter().any(|c| c == cap);
+    let mut out = vec![CORE, MAIL, SUBMISSION];
+    if has(CONTACTS) {
+        out.push(CONTACTS);
+    }
+    if has(CALENDARS) {
+        out.push(CALENDARS);
+    }
+    if has(VACATION) {
+        out.push(VACATION);
+    }
+    out
 }
 
 fn client(timeout: Option<Duration>) -> Result<reqwest::Client, Error> {
@@ -101,6 +124,11 @@ impl Session {
         let s = found.ok_or_else(|| Error::Rejected("Terlalu banyak redirect".into()))?;
         let text = |k: &str| s[k].as_str().unwrap_or_default().to_string();
         let account_id = s["primaryAccounts"][MAIL].as_str().ok_or_else(|| Error::Rejected("Akun tidak punya email".into()))?.to_string();
+        let caps: Vec<String> = s["capabilities"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+        let accounts: std::collections::BTreeMap<String, String> = s["primaryAccounts"]
+            .as_object()
+            .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|id| (k.clone(), id.to_string()))).collect())
+            .unwrap_or_default();
         Ok(Session {
             api_url: resolve_advertised(server, &text("apiUrl"))?,
             upload_url: text("uploadUrl"),
@@ -110,12 +138,24 @@ impl Session {
             account_id,
             auth,
             http,
+            caps,
+            accounts,
         })
+    }
+
+    /// Apakah server mengumumkan kapabilitas ini.
+    pub fn supports(&self, cap: &str) -> bool {
+        self.caps.iter().any(|c| c == cap)
+    }
+
+    /// Akun utama untuk kapabilitas ini, kalau server mengumumkannya.
+    pub fn account_for(&self, cap: &str) -> Option<&str> {
+        self.accounts.get(cap).map(String::as_str)
     }
 
     /// Menjalankan beberapa method sekaligus, mengembalikan argumen tiap jawaban berurutan.
     pub async fn request(&self, calls: Value) -> Result<Vec<(String, Value)>, Error> {
-        let using = [CORE, MAIL, SUBMISSION];
+        let using = build_using(&self.caps);
         let body = json!({ "using": using, "methodCalls": calls });
         let r = self.http.post(self.api_url.clone()).header("authorization", &self.auth).json(&body).send().await.map_err(net)?;
         let mut res: Value = check(r)?.json().await.map_err(net)?;
@@ -171,11 +211,64 @@ impl Session {
 
     /// Koneksi EventSource. Dibaca per potongan oleh pemanggil.
     pub async fn events(&self) -> Result<reqwest::Response, Error> {
-        let url = self.expand(&self.event_url, &[("types", "Email,Mailbox"), ("closeafter", "no"), ("ping", "60")])?;
+        let mut types = String::from("Email,Mailbox");
+        if self.supports(CONTACTS) {
+            types.push_str(",ContactCard");
+        }
+        if self.supports(CALENDARS) {
+            types.push_str(",CalendarEvent");
+        }
+        let url = self.expand(&self.event_url, &[("types", &types), ("closeafter", "no"), ("ping", "60")])?;
         if !is_loopback(&self.server) && url.scheme() != "https" {
             return Err(Error::Rejected("Push tanpa HTTPS".into()));
         }
         let r = client(None)?.get(url).header("authorization", &self.auth).header("accept", "text/event-stream").send().await.map_err(net)?;
         check(r)
+    }
+
+}
+
+/// Id yang diberikan server untuk objek yang baru dibuat. Jawaban `set` berbentuk
+/// `created: {"<kunci dari klien>": {"id": "<id server>", ...}}`: kunci bukan id.
+pub fn created_id(response: &Value, key: &str) -> Option<String> {
+    response["created"][key]["id"].as_str().map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_using, created_id, CALENDARS, CONTACTS, CORE, MAIL, SUBMISSION, VACATION};
+    use serde_json::json;
+
+    fn caps(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn server_lengkap_memakai_semua_kapabilitas() {
+        let using = build_using(&caps(&[CORE, MAIL, SUBMISSION, CONTACTS, CALENDARS, VACATION]));
+        assert_eq!(using, vec![CORE, MAIL, SUBMISSION, CONTACTS, CALENDARS, VACATION]);
+    }
+
+    #[test]
+    fn server_email_saja_tetap_seperti_sebelumnya() {
+        let using = build_using(&caps(&[CORE, MAIL, SUBMISSION]));
+        assert_eq!(using, vec![CORE, MAIL, SUBMISSION]);
+    }
+
+    #[test]
+    fn urutan_tidak_berubah_walau_kapabilitas_diberi_acak() {
+        let a = build_using(&caps(&[VACATION, CONTACTS, MAIL, CORE, SUBMISSION]));
+        let b = build_using(&caps(&[CONTACTS, VACATION, SUBMISSION, CORE, MAIL]));
+        assert_eq!(a, b);
+        assert_eq!(a, vec![CORE, MAIL, SUBMISSION, CONTACTS, VACATION]);
+    }
+
+    #[test]
+    fn id_objek_baru_diambil_dari_isi_bukan_dari_kunci() {
+        let r = json!({ "accountId": "c", "created": { "c": { "id": "b", "uid": "urn:uuid:1" } } });
+        assert_eq!(created_id(&r, "c").as_deref(), Some("b"));
+        assert_eq!(created_id(&r, "x"), None);
+        let ditolak = json!({ "notCreated": { "c": { "type": "invalidProperties" } } });
+        assert_eq!(created_id(&ditolak, "c"), None);
     }
 }

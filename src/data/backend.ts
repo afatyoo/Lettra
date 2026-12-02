@@ -1,23 +1,37 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { folders as sampleFolders, labels as sampleLabels, messages as sampleMessages, type Label } from "./sample";
+import { folders as sampleFolders, messages as sampleMessages, type Label } from "./sample";
 
 export type Folder = { id: string; name: string; role: string | null; unread: number; total: number };
 
 export type Email = {
   id: string; threadId: string; fromName: string; fromEmail: string; to: string; cc: string; replyTo: string;
   subject: string; preview: string; receivedAt: string; unread: boolean; flagged: boolean;
-  hasAttachment: boolean; mailboxIds: string[]; labels?: string[];
+  hasAttachment: boolean; mailboxIds: string[]; labels?: string[]; keywords?: string[];
 };
 
 export type Attachment = { blobId: string; name: string; mime: string; size: number; cid?: string };
-export type Opened = { html: string; text: string; links: string[]; hasRemote: boolean; attachments: Attachment[]; messageId: string };
+export type Opened = { html: string; text: string; links: string[]; hasRemote: boolean; attachments: Attachment[]; messageId: string; receiptRequested?: boolean; unsubscribe?: { url: string; oneClick: boolean } | null };
 export type Pending = { id: number; to: string; subject: string; error: string | null };
 export type View = { mailbox: string | null; starred?: boolean; label?: string };
 export type Snapshot = { folders: Folder[]; emails: Email[]; outbox: Pending[]; addresses: string[] };
-export type Upload = { name: string; mime: string; data: string; blobId?: string };
+export type Upload = { name: string; mime: string; data: string; blobId?: string; cid?: string };
+export type Labeled = { value: string; label?: string | null };
+export type Contact = { id: string; uid?: string; name: string; emails: Labeled[]; phones: Labeled[]; organization: string; addressBookId: string };
+export type ContactInput = { id?: string | null; name: string; emails: Labeled[]; phones: Labeled[]; organization: string };
+export type Calendar = { id: string; name: string; color: string | null; isDefault: boolean; isVisible: boolean; canWrite: boolean };
+export type Occurrence = { eventId: string; calendarId: string; title: string; startUtc: string; endUtc: string; allDay: boolean; color: string | null; recurring: boolean; localStart: string };
+export type EventInput = { id?: string | null; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; repeat: string; repeatCount: number | null };
+export type CalendarEvent = { id: string; uid?: string; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; rules: unknown[]; excluded: string[]; overrides: unknown };
+export type Vacation = { enabled: boolean; fromDate: string | null; toDate: string | null; subject: string; textBody: string };
+export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean };
 export type DraftPayload = { id: string | null; to: string; cc: string; bcc: string; subject: string; html: string; text: string; attachments: Upload[] };
-export type Outgoing = { to: string; cc: string; bcc: string; subject: string; html: string; text: string; inReplyTo: string | null; attachments: Upload[] };
+export type LabelDef = { id: string; name: string; color: string };
+export type SavedSearch = { id: string; name: string; query: string };
+export type Unsubscribe = { url: string; oneClick: boolean };
+export type SearchFilter = { text: string; from?: string; to?: string; subject?: string; hasAttachment?: boolean; unread?: boolean; flagged?: boolean; before?: string; after?: string; folder?: string; label?: string; minSizeKb?: number };
+export type Identity = { id: string; name: string; email: string; replyTo: string; textSignature: string };
+export type Outgoing = { to: string; cc: string; bcc: string; subject: string; html: string; text: string; inReplyTo: string | null; attachments: Upload[]; identityId?: string | null; holdSeconds?: number; requestReceipt?: boolean; priority?: string; replyTo?: string };
 export type Status = { offline: boolean; needLogin: boolean; message: string | null };
 export type Action = "flag" | "seen" | "move" | "destroy";
 
@@ -36,6 +50,37 @@ export interface Backend {
   thread(threadId: string): Promise<Email[]>;
   saveDraft(draft: DraftPayload): Promise<string>;
   discardDraft(id: string): Promise<void>;
+  capabilities(): Promise<Capabilities>;
+  contacts(query?: string): Promise<Contact[]>;
+  saveContact(input: ContactInput): Promise<Contact>;
+  deleteContact(id: string): Promise<void>;
+  calendars(): Promise<Calendar[]>;
+  calendarRange(from: string, to: string): Promise<Occurrence[]>;
+  getEvent(id: string): Promise<CalendarEvent>;
+  saveEvent(input: EventInput): Promise<CalendarEvent>;
+  deleteEvent(id: string): Promise<void>;
+  vacation(): Promise<Vacation>;
+  setVacation(value: Vacation): Promise<void>;
+  createFolder(name: string): Promise<string>;
+  renameFolder(id: string, name: string): Promise<void>;
+  deleteFolder(id: string): Promise<void>;
+  actionBulk(kind: Action, ids: string[], value?: boolean, mailbox?: string): Promise<void>;
+  markFolderRead(mailbox: string): Promise<number>;
+  emptyFolder(mailbox: string): Promise<number>;
+  identities(): Promise<Identity[]>;
+  identityUpdate(id: string, name: string, textSignature: string): Promise<Identity>;
+  undoSend(): Promise<string>;
+  sendReceipt(emailId: string): Promise<void>;
+  labelList(): Promise<LabelDef[]>;
+  labelSave(name: string, color: string): Promise<LabelDef>;
+  labelRename(slug: string, name: string, color: string | null): Promise<LabelDef>;
+  labelDelete(slug: string): Promise<void>;
+  labelApply(ids: string[], slug: string, value: boolean): Promise<void>;
+  searchAdvanced(filter: SearchFilter): Promise<Email[]>;
+  savedSearches(): Promise<SavedSearch[]>;
+  saveSearch(name: string, query: string): Promise<SavedSearch>;
+  deleteSearch(id: string): Promise<void>;
+  unsubscribe(url: string, oneClick: boolean): Promise<void>;
   search(query: string): Promise<Email[]>;
   saveAttachment(emailId: string, blobId: string): Promise<string>;
   openLink(url: string): Promise<void>;
@@ -66,6 +111,37 @@ export function liveBackend(account: string, server?: string): Backend {
     thread: (threadId) => invoke("thread_emails", { threadId }),
     saveDraft: (draft) => invoke("save_draft", { draft }),
     discardDraft: (id) => invoke("discard_draft", { id }),
+    capabilities: () => invoke("capabilities"),
+    contacts: (query) => invoke("contacts_list", { query: query ?? null }),
+    saveContact: (input) => invoke("contact_save", { input }),
+    deleteContact: (id) => invoke("contact_delete", { id }),
+    calendars: () => invoke("calendars_list"),
+    calendarRange: (from, to) => invoke("calendar_range", { from, to }),
+    getEvent: (id) => invoke("event_get", { id }),
+    saveEvent: (input) => invoke("event_save", { input }),
+    deleteEvent: (id) => invoke("event_delete", { id }),
+    vacation: () => invoke("vacation_get"),
+    setVacation: (vacation) => invoke("vacation_set", { vacation }),
+    createFolder: (name) => invoke("folder_create", { name }),
+    renameFolder: (id, name) => invoke("folder_rename", { id, name }),
+    deleteFolder: (id) => invoke("folder_delete", { id }),
+    actionBulk: (kind, ids, value, mailbox) => invoke("action_bulk", { kind, ids, value: value ?? null, mailbox: mailbox ?? null }),
+    markFolderRead: (mailbox) => invoke("mark_folder_read", { mailbox }),
+    emptyFolder: (mailbox) => invoke("empty_folder", { mailbox }),
+    identities: () => invoke("identities"),
+    identityUpdate: (id, name, textSignature) => invoke("identity_update", { id, name, textSignature }),
+    undoSend: () => invoke("undo_send"),
+    sendReceipt: (emailId) => invoke("send_receipt", { emailId }),
+    labelList: () => invoke("labels"),
+    labelSave: (name, color) => invoke("label_save", { name, color }),
+    labelRename: (slug, name, color) => invoke("label_rename", { slug, name, color }),
+    labelDelete: (slug) => invoke("label_delete", { slug }),
+    labelApply: (ids, slug, value) => invoke("label_apply", { ids, slug, value }),
+    searchAdvanced: (filter) => invoke("search_advanced", { filter }),
+    savedSearches: () => invoke("saved_searches"),
+    saveSearch: (name, query) => invoke("saved_search_save", { name, query }),
+    deleteSearch: (id) => invoke("saved_search_delete", { id }),
+    unsubscribe: (url, oneClick) => invoke("unsubscribe", { url, oneClick }),
     search: (query) => invoke("search", { query }),
     saveAttachment: (emailId, blobId) => invoke("save_attachment", { emailId, blobId }),
     openLink: (url) => invoke("open_link", { url }),
@@ -87,15 +163,83 @@ export function demoBackend(): Backend {
   }));
   let changed = () => {};
   const settings: Record<string, string> = {};
+  let contacts: Contact[] = [
+    { id: "k1", name: "Budi Santoso", emails: [{ value: "budi@contoh.test", label: "work" }], phones: [{ value: "+62 812 0000 0001" }], organization: "PT Contoh", addressBookId: "b" },
+    { id: "k2", name: "Sari Wijaya", emails: [{ value: "sari@contoh.test", label: "work" }], phones: [], organization: "PT Contoh", addressBookId: "b" },
+    { id: "k3", name: "Rina Kartika", emails: [{ value: "rina@contoh.test" }], phones: [{ value: "+62 811 0000 0003", label: "private" }], organization: "", addressBookId: "b" },
+    { id: "k4", name: "Tim IT", emails: [{ value: "it@contoh.test", label: "work" }], phones: [], organization: "Kantor", addressBookId: "b" },
+    { id: "k5", name: "Andi Pratama", emails: [{ value: "andi@contoh.test" }], phones: [], organization: "PT Lain", addressBookId: "b" },
+  ];
+
+  let demoFolders: Folder[] = sampleFolders.map((f) => ({ ...f, total: 0 }));
+  let demoLabels: LabelDef[] = [
+    { id: "proyek", name: "Proyek", color: "#4f6bed" },
+    { id: "penting", name: "Penting", color: "#d1435b" },
+  ];
+  let demoSaved: SavedSearch[] = [];
+  let demoIdentities: Identity[] = [
+    { id: "id1", name: "Uji Lettra", email: "uji@lettra.test", replyTo: "", textSignature: "Salam" },
+    { id: "id2", name: "Tim IT", email: "it@lettra.test", replyTo: "", textSignature: "" },
+  ];
+  let demoVacation: Vacation = { enabled: false, fromDate: null, toDate: null, subject: "", textBody: "" };
+  const demoCalendars: Calendar[] = [
+    { id: "cal1", name: "Pribadi", color: "#4f6bed", isDefault: true, isVisible: true, canWrite: true },
+  ];
+  // Acara contoh: satu berulang mingguan, supaya demo browser tidak kosong.
+  let demoEvents: CalendarEvent[] = [
+    { id: "ev1", calendarId: "cal1", title: "Rapat mingguan", description: "Bahas rilis", location: "Ruang 2", start: "2026-12-01T09:00:00", timeZone: "Asia/Jakarta", duration: "PT1H", allDay: false, rules: [{ frequency: "weekly", count: 4 }], excluded: [], overrides: null },
+    { id: "ev2", calendarId: "cal1", title: "Makan siang", description: "", location: "", start: "2026-12-03T12:00:00", timeZone: "Asia/Jakarta", duration: "PT1H", allDay: false, rules: [], excluded: [], overrides: null },
+    { id: "ev3", calendarId: "cal1", title: "Cuti bersama", description: "", location: "", start: "2026-12-24T00:00:00", timeZone: "Asia/Jakarta", duration: "P1D", allDay: true, rules: [], excluded: [], overrides: null },
+    { id: "ev4", calendarId: "cal1", title: "Review bulanan", description: "", location: "", start: "2026-12-28T14:00:00", timeZone: "Asia/Jakarta", duration: "PT90M", allDay: false, rules: [], excluded: [], overrides: null },
+  ];
+
+  const expandDemo = (from: string, to: string): Occurrence[] => {
+    const mulai = new Date(from).getTime();
+    const selesai = new Date(to).getTime();
+    const out: Occurrence[] = [];
+    for (const ev of demoEvents) {
+      const hari = /P(\d+)D/.exec(ev.duration);
+      const durasiMenit = (ev.duration.match(/(\d+)([HM])/g) ?? []).reduce((total, part) => {
+        const jumlah = Number(part.replace(/[HM]/, ""));
+        return total + (part.endsWith("H") ? jumlah * 60 : jumlah);
+      }, 0) + (hari ? Number(hari[1]) * 1440 : 0);
+      const starts: string[] = [];
+      const dasar = new Date(ev.start + "Z").getTime();
+      const mingguan = (ev.rules as { frequency?: string; count?: number }[]).some((r) => r.frequency === "weekly");
+      const batas = mingguan ? 12 : 1;
+      for (let i = 0; i < batas; i += 1) {
+        const waktu = dasar + (mingguan ? i * 7 * 86400000 : 0);
+        if (waktu + durasiMenit * 60000 < mulai) continue;
+        if (waktu > selesai) break;
+        starts.push(new Date(waktu).toISOString());
+      }
+      for (const startIso of starts) {
+        const endIso = new Date(new Date(startIso).getTime() + durasiMenit * 60000).toISOString();
+        out.push({
+          eventId: ev.id, calendarId: ev.calendarId, title: ev.title, startUtc: startIso, endUtc: endIso,
+          allDay: ev.allDay, color: demoCalendars[0].color, recurring: mingguan, localStart: ev.start,
+        });
+      }
+    }
+    return out.sort((a, b) => a.startUtc.localeCompare(b.startUtc));
+  };
+
+  const searchContacts = (query?: string) => {
+    const q = (query ?? "").trim().toLowerCase();
+    const list = [...contacts].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+    if (!q) return list;
+    return list.filter((c) => [c.name, c.organization, ...c.emails.map((e) => e.value), ...c.phones.map((p) => p.value)]
+      .some((v) => v.toLowerCase().includes(q)));
+  };
   const find = (id: string) => sampleMessages.find((m) => m.id === id);
   return {
     account: "uji@lettra.test",
     live: false,
-    labels: sampleLabels,
+    labels: [],
     async snapshot(v, limit) {
       const mailbox = v.mailbox ?? "inbox";
       return {
-        folders: sampleFolders.map((f) => ({
+        folders: demoFolders.map((f) => ({
           ...f,
           unread: emails.filter((m) => m.mailboxIds.includes(f.id) && m.unread).length,
           total: emails.filter((m) => m.mailboxIds.includes(f.id)).length,
@@ -127,6 +271,114 @@ export function demoBackend(): Backend {
     async thread(threadId) { return emails.filter((m) => m.threadId === threadId); },
     async saveDraft() { throw "Mode contoh: draft tidak disimpan ke server."; },
     async discardDraft() {},
+    async capabilities() { return { contacts: true, calendars: true, vacation: true }; },
+    async contacts(query) { return searchContacts(query); },
+    async saveContact(input) {
+      const id = input.id ?? `k${contacts.length + 1}`;
+      const saved: Contact = { id, name: input.name, emails: input.emails, phones: input.phones, organization: input.organization, addressBookId: "b" };
+      contacts = contacts.some((c) => c.id === id) ? contacts.map((c) => (c.id === id ? saved : c)) : [...contacts, saved];
+      changed();
+      return saved;
+    },
+    async deleteContact(id) { contacts = contacts.filter((c) => c.id !== id); changed(); },
+    async calendars() { return demoCalendars; },
+    async calendarRange(from, to) { return expandDemo(from, to); },
+    async getEvent(id) {
+      const ev = demoEvents.find((e) => e.id === id);
+      if (!ev) throw "Acara tidak ditemukan";
+      return ev;
+    },
+    async saveEvent(input) {
+      const id = input.id ?? `ev${demoEvents.length + 1}`;
+      const saved: CalendarEvent = {
+        id, calendarId: input.calendarId, title: input.title, description: input.description, location: input.location,
+        start: input.start, timeZone: input.timeZone, duration: input.duration, allDay: input.allDay,
+        rules: input.repeat === "none" ? [] : [{ frequency: input.repeat, count: input.repeatCount }],
+        excluded: [], overrides: null,
+      };
+      demoEvents = demoEvents.some((e) => e.id === id) ? demoEvents.map((e) => (e.id === id ? saved : e)) : [...demoEvents, saved];
+      changed();
+      return saved;
+    },
+    async deleteEvent(id) { demoEvents = demoEvents.filter((e) => e.id !== id); changed(); },
+    async vacation() { return { ...demoVacation }; },
+    async setVacation(value) { demoVacation = { ...value }; },
+    async createFolder(name) {
+      const id = `folder${demoFolders.length + 1}`;
+      demoFolders = [...demoFolders, { id, name, role: null, unread: 0, total: 0 }];
+      changed();
+      return id;
+    },
+    async renameFolder(id, name) { demoFolders = demoFolders.map((f) => (f.id === id ? { ...f, name } : f)); changed(); },
+    async deleteFolder(id) { demoFolders = demoFolders.filter((f) => f.id !== id); changed(); },
+    async actionBulk(kind, ids, value, mailbox) {
+      for (const id of ids) {
+        if (kind === "destroy") emails = emails.filter((m) => m.id !== id);
+        else emails = emails.map((m) => m.id !== id ? m : kind === "flag" ? { ...m, flagged: !!value } : kind === "seen" ? { ...m, unread: !value } : { ...m, mailboxIds: [mailbox!] });
+      }
+      changed();
+    },
+    async markFolderRead(mailbox) {
+      let n = 0;
+      emails = emails.map((m) => (m.mailboxIds.includes(mailbox) && m.unread ? (n += 1, { ...m, unread: false }) : m));
+      changed();
+      return n;
+    },
+    async labelList() { return demoLabels; },
+    async labelSave(name, color) {
+      const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "label";
+      const def = { id: slug, name, color };
+      demoLabels = [...demoLabels, def];
+      changed();
+      return def;
+    },
+    async labelRename(slug, name, color) {
+      const def = demoLabels.find((l) => l.id === slug)!;
+      const updated = { ...def, name, color: color ?? def.color };
+      demoLabels = demoLabels.map((l) => (l.id === slug ? updated : l));
+      changed();
+      return updated;
+    },
+    async labelDelete(slug) {
+      demoLabels = demoLabels.filter((l) => l.id !== slug);
+      changed();
+    },
+    async labelApply(ids, slug, value) {
+      const key = `$label-${slug}`;
+      emails = emails.map((m) => ids.includes(m.id)
+        ? { ...m, keywords: value ? [...new Set([...(m.keywords ?? []), key])] : (m.keywords ?? []).filter((k) => k !== key) }
+        : m);
+      changed();
+    },
+    async searchAdvanced(filter) {
+      const teks = (filter.text ?? "").toLowerCase();
+      return emails.filter((m) => (!teks || `${m.fromName} ${m.subject} ${m.preview}`.toLowerCase().includes(teks))
+        && (!filter.unread || m.unread)
+        && (!filter.flagged || m.flagged)
+        && (!filter.hasAttachment || m.hasAttachment)
+        && (!filter.label || (m.keywords ?? []).includes(`$label-${filter.label}`)));
+    },
+    async savedSearches() { return demoSaved; },
+    async saveSearch(name, query) {
+      const item = { id: `s${demoSaved.length + 1}`, name, query };
+      demoSaved = [...demoSaved, item];
+      return item;
+    },
+    async deleteSearch(id) { demoSaved = demoSaved.filter((s) => s.id !== id); },
+    async unsubscribe() { throw "Mode contoh: tidak bisa berhenti berlangganan."; },
+    async identities() { return demoIdentities; },
+    async identityUpdate(id, name, textSignature) {
+      demoIdentities = demoIdentities.map((i) => (i.id === id ? { ...i, name, textSignature } : i));
+      return demoIdentities.find((i) => i.id === id)!;
+    },
+    async undoSend() { return "demo-draft"; },
+    async sendReceipt() {},
+    async emptyFolder(mailbox) {
+      const n = emails.filter((m) => m.mailboxIds.includes(mailbox)).length;
+      emails = emails.filter((m) => !m.mailboxIds.includes(mailbox));
+      changed();
+      return n;
+    },
     async search(q) {
       const s = q.toLowerCase();
       return emails.filter((m) => `${m.fromName} ${m.subject} ${m.preview}`.toLowerCase().includes(s));

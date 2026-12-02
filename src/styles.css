@@ -225,3 +225,131 @@ input, textarea { font: inherit; color: inherit; }
 .confirm-row .note { flex: 1 0 100%; margin: 0; }
 .dialog-main .btn-line { width: auto; padding: 0 16px; }
 @media (max-width: 640px) { .dialog { grid-template-columns: 1fr; grid-template-rows: auto 1fr; } .dialog-nav { flex-direction: column; } }
+
+/* Kontak */
+.contacts { display: flex; flex: 1; min-width: 0; }
+.contacts-list { width: 320px; min-width: 240px; border-right: 1px solid var(--border); display: flex; flex-direction: column; }
+.contacts-list .bar { gap: 8px; }
+.contacts-list .btn-line { white-space: nowrap; }
+.contacts-scroll { overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.contact-card {
+  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 9px 10px;
+  background: none; border: 0; border-radius: 10px; cursor: pointer; color: var(--text);
+}
+.contact-card:hover { background: var(--hover); }
+.contact-card.selected { background: var(--selected); }
+.contact-card-text { display: flex; flex-direction: column; min-width: 0; }
+.contact-card-text b { font-size: 13px; font-weight: 600; }
+.contact-card-text small { color: var(--text-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.contacts-detail { flex: 1; min-width: 0; overflow-y: auto; padding: 24px 28px; }
+.contact-view, .contact-form { max-width: 560px; display: flex; flex-direction: column; gap: 18px; }
+.contact-head { display: flex; align-items: center; gap: 12px; }
+.contact-head h2 { margin: 0; font-size: 18px; }
+.contact-head small { color: var(--text-2); }
+.contact-block { display: flex; flex-direction: column; gap: 8px; }
+.contact-block-head { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-3); }
+.contact-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; }
+.contact-item span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.contact-item small { color: var(--text-3); }
+.contact-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.contact-rows { display: flex; flex-direction: column; gap: 8px; }
+.contact-rows-head { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-3); }
+.contact-row { display: flex; align-items: center; gap: 8px; }
+.contact-row input { flex: 1; min-width: 0; }
+.contact-form-foot { display: flex; gap: 8px; }
+.btn-line.danger { color: var(--danger); border-color: var(--danger); }
+
+/* Kalender */
+.calendar { display: flex; flex: 1; min-width: 0; }
+.cal-main { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 0 0 12px; }
+.cal-main .bar { gap: 6px; }
+.cal-title { margin: 0 0 0 8px; font-size: 15px; }
+.cal-weekdays { display: grid; grid-template-columns: repeat(7, 1fr); padding: 6px 12px 0; color: var(--text-3); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+.cal-weekdays span { text-align: center; padding: 4px 0; }
+.cal-grid { flex: 1; display: grid; grid-template-columns: repeat(7, 1fr); grid-auto-rows: 1fr; gap: 1px; background: var(--border); margin: 6px 12px 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.cal-cell { background: var(--surface); border: 0; text-align: left; padding: 5px 6px; display: flex; flex-direction: column; gap: 2px; cursor: pointer; color: var(--text); min-height: 76px; overflow: hidden; }
+.cal-cell:hover { background: var(--hover); }
+.cal-cell.luar { color: var(--text-3); background: var(--bg); }
+.cal-cell.hari-ini .cal-date { background: var(--accent); color: #fff; border-radius: 999px; }
+.cal-cell.dipilih { box-shadow: inset 0 0 0 2px var(--accent); }
+.cal-date { align-self: flex-start; font-size: 12px; font-weight: 600; min-width: 20px; height: 20px; display: grid; place-items: center; padding: 0 4px; }
+.cal-chip { display: flex; align-items: center; gap: 4px; font-size: 11px; padding: 1px 4px; border-radius: 5px; background: var(--bg); overflow: hidden; }
+.cal-chip-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-chip-time { color: var(--text-2); }
+.cal-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.cal-more { font-size: 11px; color: var(--text-3); padding-left: 4px; }
+.cal-agenda { width: 280px; border-left: 1px solid var(--border); padding: 14px 16px; overflow-y: auto; }
+.cal-agenda h3 { margin: 0 0 12px; font-size: 13px; }
+.cal-agenda-item { display: flex; align-items: flex-start; gap: 8px; width: 100%; text-align: left; padding: 8px; border: 1px solid var(--border); border-radius: 10px; background: none; color: var(--text); cursor: pointer; margin-bottom: 6px; }
+.cal-agenda-item:hover { background: var(--hover); }
+.cal-agenda-item b { display: block; font-size: 13px; }
+.cal-agenda-item small { color: var(--text-3); }
+.cal-dialog { width: min(480px, 100%); max-height: calc(100% - 48px); overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 24px 70px rgba(0, 0, 0, 0.28); padding: 20px 22px; display: flex; flex-direction: column; gap: 10px; }
+.cal-dialog h3 { margin: 0; font-size: 16px; }
+.cal-line { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--text-2); }
+.cal-dialog-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.cal-row { display: flex; gap: 10px; }
+.cal-row .field { flex: 1; min-width: 0; }
+.cal-check { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.cal-dialog textarea { width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; resize: vertical; }
+
+/* Folder yang bisa diubah */
+.section-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.section-row .icon-btn { padding: 2px; }
+.folder-row { position: relative; }
+.folder-row .nav-item { padding-right: 26px; }
+.folder-more { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); opacity: 0; }
+.folder-row:hover .folder-more, .folder-more:focus { opacity: 1; }
+.folder-menu { position: absolute; right: 4px; top: calc(100% - 2px); z-index: 12; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18); padding: 6px 10px; display: flex; flex-direction: column; gap: 4px; min-width: 120px; }
+.folder-menu .link { text-align: left; }
+.folder-menu .danger { color: var(--danger); }
+.folder-edit { padding: 4px 6px 8px; display: flex; flex-direction: column; gap: 4px; }
+.folder-edit input { width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; }
+.folder-edit-actions { display: flex; gap: 10px; }
+
+/* Kotak masuk produktif */
+.card { content-visibility: auto; contain-intrinsic-size: 0 76px; position: relative; }
+.card.checked { box-shadow: inset 0 0 0 2px var(--accent); }
+.pick { display: none; align-items: center; padding-right: 2px; }
+.card:hover .pick, .list-scroll:has(.card.checked) .pick { display: flex; }
+.pick input { margin: 0; }
+.nav-item.drop { background: var(--selected); box-shadow: inset 0 0 0 2px var(--accent); }
+.mark-read { display: block; margin: 0 14px 8px; text-align: left; font-size: 12px; }
+.selection-panel { padding: 22px 28px; display: flex; flex-direction: column; gap: 14px; }
+.selection-panel h2 { margin: 0; font-size: 17px; }
+.selection-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.toast {
+  position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); z-index: 40;
+  display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--border); box-shadow: 0 14px 40px rgba(0, 0, 0, 0.24);
+  font-size: 13px;
+}
+.context-menu {
+  position: fixed; z-index: 50; min-width: 190px; padding: 6px; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--border); box-shadow: 0 18px 50px rgba(0, 0, 0, 0.24);
+  display: flex; flex-direction: column; outline: 0; max-height: 70vh; overflow-y: auto;
+}
+.context-item { text-align: left; padding: 7px 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; cursor: pointer; }
+.context-item:hover, .context-item.focus { background: var(--hover); }
+.context-item.danger { color: var(--danger); }
+.context-sep { height: 1px; background: var(--border); margin: 4px 6px; }
+
+/* Menulis */
+.composer-options { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 18px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-2); }
+.composer-options .opt { display: flex; align-items: center; gap: 6px; }
+.composer-options .opt.check { gap: 4px; }
+.composer-options select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 2px 6px; }
+.composer-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 18px; background: var(--bg); font-size: 12px; }
+.receipt { display: flex; align-items: center; gap: 4px; }
+
+/* Label dan pencarian */
+.label-menu { position: absolute; right: 24px; top: 56px; z-index: 20; min-width: 210px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 16px 44px rgba(0, 0, 0, 0.22); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.label-item { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.label-pill { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+.label-new { display: flex; flex-direction: column; gap: 8px; }
+.label-colors { display: flex; gap: 6px; }
+.label-colors .swatch { width: 18px; height: 18px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
+.label-colors .swatch.on { border-color: var(--text); }
+.search-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 14px 0; }
+.search-chip { display: inline-flex; align-items: center; gap: 4px; background: var(--bg); border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; font-size: 11px; }
+.saved-search { display: flex; align-items: center; gap: 4px; }
