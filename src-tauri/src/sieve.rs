@@ -1,0 +1,408 @@
+//! Aturan email masuk yang disimpan di server sebagai skrip Sieve.
+//!
+//! Bentuk JSON tiap aturan (dipakai UI dan disimpan di header skrip):
+//! `{"id":"r1","name":"Dari bos","enabled":true,"matchAll":true,
+//!   "conditions":[{"field":"from","op":"contains","value":"bos@x"}],
+//!   "actions":[{"kind":"moveTo","folder":"Kerja"}],"stop":false}`
+//! Kondisi lain: `{"field":"hasAttachment"}` dan `{"field":"sizeOver","value":"500"}`.
+//! Aksi lain: `{"kind":"markRead"}`, `{"kind":"flag"}`, `{"kind":"label","slug":"penting"}`,
+//! `{"kind":"discard"}`.
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
+
+const HEADER_MARK: &str = "# lettra:rules:v1";
+const MAX_RULES: usize = 50;
+const MAX_NAME: usize = 60;
+const MAX_VALUE: usize = 200;
+const MAX_SIZE_KB: u64 = 1_000_000;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "field", rename_all = "camelCase")]
+pub enum Condition {
+    From { op: String, value: String },
+    To { op: String, value: String },
+    Subject { op: String, value: String },
+    HasAttachment,
+    SizeOver { value: String },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Action {
+    MoveTo { folder: String },
+    MarkRead,
+    Flag,
+    Label { slug: String },
+    Discard,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Rule {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub match_all: bool,
+    pub conditions: Vec<Condition>,
+    pub actions: Vec<Action>,
+    #[serde(default)]
+    pub stop: bool,
+}
+
+fn ada_kontrol(value: &str) -> bool {
+    value.chars().any(char::is_control)
+}
+
+fn slug_ok(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 40
+        && slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// Periksa seluruh daftar aturan sebelum disimpan.
+pub fn validate_rules(rules: &[Rule], folder_names: &[String]) -> Result<(), String> {
+    if rules.len() > MAX_RULES {
+        return Err(format!("Paling banyak {MAX_RULES} aturan"));
+    }
+    let mut ids: Vec<&str> = Vec::new();
+    for rule in rules {
+        let nama = rule.name.trim();
+        if nama.is_empty() {
+            return Err("Nama aturan harus diisi".into());
+        }
+        if nama.chars().count() > MAX_NAME {
+            return Err(format!("Nama aturan paling banyak {MAX_NAME} karakter"));
+        }
+        if rule.conditions.is_empty() {
+            return Err(format!("Aturan {nama} belum punya syarat"));
+        }
+        if rule.actions.is_empty() {
+            return Err(format!("Aturan {nama} belum punya tindakan"));
+        }
+        if ids.contains(&rule.id.as_str()) {
+            return Err("Ada id aturan yang sama".into());
+        }
+        ids.push(&rule.id);
+        for kondisi in &rule.conditions {
+            let nilai = match kondisi {
+                Condition::From { value, .. } | Condition::To { value, .. } | Condition::Subject { value, .. } => Some(value),
+                Condition::SizeOver { value } => Some(value),
+                Condition::HasAttachment => None,
+            };
+            if let Some(value) = nilai {
+                if value.trim().is_empty() {
+                    return Err(format!("Syarat pada aturan {nama} belum diisi"));
+                }
+                if value.chars().count() > MAX_VALUE {
+                    return Err(format!("Syarat paling banyak {MAX_VALUE} karakter"));
+                }
+                if ada_kontrol(value) {
+                    return Err("Syarat tidak boleh memuat baris baru".into());
+                }
+            }
+            if let Condition::SizeOver { value } = kondisi {
+                let kb: u64 = value.trim().parse().map_err(|_| "Ukuran harus angka")?;
+                if kb == 0 || kb > MAX_SIZE_KB {
+                    return Err(format!("Ukuran antara 1 dan {MAX_SIZE_KB} KB"));
+                }
+            }
+        }
+        for aksi in &rule.actions {
+            match aksi {
+                Action::MoveTo { folder } => {
+                    if !folder_names.iter().any(|f| f == folder) {
+                        return Err(format!("Folder tidak ditemukan: {folder}"));
+                    }
+                }
+                Action::Label { slug } => {
+                    if !slug_ok(slug) {
+                        return Err(format!("Label tidak valid: {slug}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+fn kutip(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn cocok(value: &str) -> String {
+    let mut out = String::new();
+    for c in value.chars() {
+        match c {
+            '*' | '?' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '"' => out.push_str("\\\""),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn tes(kondisi: &Condition) -> String {
+    match kondisi {
+        Condition::From { op, value } => header_tes("from", op, value, false),
+        Condition::To { op, value } => header_tes("to", op, value, true),
+        Condition::Subject { op, value } => header_tes("subject", op, value, false),
+        Condition::HasAttachment => "header :contains \"content-type\" \"multipart/mixed\"".to_string(),
+        Condition::SizeOver { value } => format!("size :over {}K", value.trim()),
+    }
+}
+
+fn header_tes(field: &str, op: &str, value: &str, ke_cc: bool) -> String {
+    let nama = if ke_cc { "[\"to\",\"cc\"]".to_string() } else { format!("\"{field}\"") };
+    match op {
+        "is" => format!("header :is {nama} {}", kutip(value)),
+        "startsWith" => format!("header :matches {nama} {}", kutip(&format!("{}*", cocok(value)))),
+        "endsWith" => format!("header :matches {nama} {}", kutip(&format!("*{}", cocok(value)))),
+        _ => format!("header :contains {nama} {}", kutip(value)),
+    }
+}
+
+fn aksi(aksi: &Action) -> String {
+    match aksi {
+        Action::MoveTo { folder } => format!("fileinto {};", kutip(folder)),
+        Action::MarkRead => "addflag \"\\\\Seen\";".to_string(),
+        Action::Flag => "addflag \"\\\\Flagged\";".to_string(),
+        Action::Label { slug } => format!("addflag {};", kutip(&format!("$label-{slug}"))),
+        Action::Discard => "discard;".to_string(),
+    }
+}
+
+/// Skrip Sieve yang deterministik dari daftar aturan.
+pub fn generate(rules: &[Rule]) -> String {
+    let json = serde_json::to_vec(rules).unwrap_or_default();
+    let mut out = String::new();
+    out.push_str("# Dibuat oleh Lettra. Jangan ubah manual, aturan disimpan di bawah.\n");
+    out.push_str(&format!("{HEADER_MARK} {}\n", STANDARD.encode(json)));
+
+    let mut perlu_fileinto = false;
+    let mut perlu_flags = false;
+    for rule in rules.iter().filter(|r| r.enabled) {
+        for aksi in &rule.actions {
+            match aksi {
+                Action::MoveTo { .. } => perlu_fileinto = true,
+                Action::MarkRead | Action::Flag | Action::Label { .. } => perlu_flags = true,
+                Action::Discard => {}
+            }
+        }
+    }
+    let mut butuh: Vec<&str> = Vec::new();
+    if perlu_fileinto {
+        butuh.push("fileinto");
+    }
+    if perlu_flags {
+        butuh.push("imap4flags");
+    }
+    if !butuh.is_empty() {
+        out.push_str(&format!("require [{}];\n", butuh.iter().map(|b| format!("\"{b}\"")).collect::<Vec<_>>().join(", ")));
+    }
+
+    for rule in rules.iter().filter(|r| r.enabled) {
+        let syarat: Vec<String> = rule.conditions.iter().map(tes).collect();
+        let uji = match syarat.len() {
+            0 => continue,
+            1 => syarat[0].clone(),
+            _ => {
+                let nama = if rule.match_all { "allof" } else { "anyof" };
+                format!("{nama}({})", syarat.join(", "))
+            }
+        };
+        let tindakan: Vec<String> = rule.actions.iter().map(aksi).collect();
+        out.push_str(&format!("if {uji} {{\n"));
+        for baris in tindakan {
+            out.push_str(&format!("  {baris}\n"));
+        }
+        if rule.stop {
+            out.push_str("  stop;\n");
+        }
+        out.push_str("}\n");
+    }
+    out
+}
+
+/// Baca aturan dari header skrip. `None` kalau skrip dibuat di tempat lain.
+pub fn parse_header(script: &str) -> Option<Vec<Rule>> {
+    for baris in script.lines().take(4) {
+        if let Some(sisa) = baris.strip_prefix(HEADER_MARK) {
+            let data = sisa.trim();
+            let bytes = STANDARD.decode(data).ok()?;
+            return serde_json::from_slice(&bytes).ok();
+        }
+    }
+    None
+}
+
+/// Aturan blokir pengirim; `junk` adalah nama folder Junk bila ada.
+pub fn block_rule(email: &str, junk: Option<&str>) -> Rule {
+    let aksi = match junk {
+        Some(folder) => vec![Action::MoveTo { folder: folder.to_string() }],
+        None => vec![Action::Discard],
+    };
+    Rule {
+        id: format!("blokir-{}", email.to_lowercase().replace(['@', '.'], "-")),
+        name: format!("Blokir {email}"),
+        enabled: true,
+        match_all: true,
+        conditions: vec![Condition::From { op: "is".into(), value: email.to_string() }],
+        actions: aksi,
+        stop: false,
+    }
+}
+
+/// Sudah ada aturan blokir untuk alamat ini?
+pub fn sudah_diblokir(rules: &[Rule], email: &str) -> bool {
+    let target = email.trim().to_lowercase();
+    rules.iter().any(|r| {
+        r.conditions.iter().any(|c| match c {
+            Condition::From { op, value } => op == "is" && value.trim().to_lowercase() == target,
+            _ => false,
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kondisi_from(op: &str, value: &str) -> Condition {
+        Condition::From { op: op.into(), value: value.into() }
+    }
+
+    fn rule(kondisi: Vec<Condition>, aksi: Vec<Action>) -> Rule {
+        Rule { id: "r1".into(), name: "Aturan".into(), enabled: true, match_all: true, conditions: kondisi, actions: aksi, stop: false }
+    }
+
+    fn isi(skrip: &str) -> String {
+        skrip.lines().skip(2).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn satu_syarat_dengan_fileinto() {
+        let skrip = generate(&[rule(vec![kondisi_from("contains", "bos@x.test")], vec![Action::MoveTo { folder: "Kerja".into() }])]);
+        assert!(skrip.starts_with("# Dibuat oleh Lettra."));
+        assert!(skrip.contains("# lettra:rules:v1 "));
+        assert_eq!(
+            isi(&skrip),
+            "require [\"fileinto\"];\nif header :contains \"from\" \"bos@x.test\" {\n  fileinto \"Kerja\";\n}"
+        );
+    }
+
+    #[test]
+    fn dua_syarat_allof_dan_anyof() {
+        let kondisi = vec![kondisi_from("contains", "a"), Condition::Subject { op: "contains".into(), value: "b".into() }];
+        let allof = generate(&[rule(kondisi.clone(), vec![Action::MarkRead])]);
+        assert!(allof.contains("if allof(header :contains \"from\" \"a\", header :contains \"subject\" \"b\") {"));
+        let mut r = rule(kondisi, vec![Action::MarkRead]);
+        r.match_all = false;
+        let anyof = generate(&[r]);
+        assert!(anyof.contains("if anyof("));
+    }
+
+    #[test]
+    fn awalan_akhiran_dan_escape() {
+        let skrip = generate(&[rule(
+            vec![kondisi_from("startsWith", "a*b?c\\d\"e"), kondisi_from("endsWith", "z")],
+            vec![Action::Flag],
+        )]);
+        // Teks skrip yang benar: "a\\*b\\?c\\\\d\\\"e*". Di dalam string Sieve `\\\\` adalah satu backslash dan `\\"` adalah
+        // satu kutip; kutip harus ikut ter-escape supaya string tidak berakhir lebih awal. Sudah divalidasi
+        // oleh Stalwart (SieveScript/validate), sedangkan bentuk tanpa escape kutip ditolak.
+        assert!(skrip.contains("\"a\\\\*b\\\\?c\\\\\\\\d\\\\\\\"e*\""), "{skrip}");
+        assert!(skrip.contains("\"*z\""));
+    }
+
+    #[test]
+    fn lampiran_dan_ukuran() {
+        let skrip = generate(&[rule(vec![Condition::HasAttachment], vec![Action::MarkRead])]);
+        assert!(skrip.contains("header :contains \"content-type\" \"multipart/mixed\""));
+        let ukuran = generate(&[rule(vec![Condition::SizeOver { value: "500".into() }], vec![Action::Discard])]);
+        assert!(ukuran.contains("if size :over 500K {"));
+    }
+
+    #[test]
+    fn label_dan_flag_meminta_imap4flags() {
+        let skrip = generate(&[rule(
+            vec![kondisi_from("is", "x")],
+            vec![Action::MarkRead, Action::Flag, Action::Label { slug: "penting".into() }],
+        )]);
+        assert!(skrip.contains("require [\"imap4flags\"];"));
+        assert!(skrip.contains("addflag \"\\\\Seen\";"));
+        assert!(skrip.contains("addflag \"\\\\Flagged\";"));
+        assert!(skrip.contains("addflag \"$label-penting\";"));
+    }
+
+    #[test]
+    fn aturan_mati_dilewati_dan_stop_ditambahkan() {
+        let mut mati = rule(vec![kondisi_from("is", "x")], vec![Action::Discard]);
+        mati.enabled = false;
+        assert!(!generate(&[mati]).contains("if header"));
+        let mut berhenti = rule(vec![kondisi_from("is", "x")], vec![Action::Discard]);
+        berhenti.stop = true;
+        assert!(generate(&[berhenti]).contains("discard;\n  stop;\n"));
+    }
+
+    #[test]
+    fn daftar_kosong_tetap_punya_header() {
+        let skrip = generate(&[]);
+        assert!(skrip.starts_with("# Dibuat oleh Lettra."));
+        assert!(!skrip.contains("require"));
+    }
+
+    #[test]
+    fn bolak_balik_header() {
+        let rules = vec![rule(vec![kondisi_from("contains", "x")], vec![Action::MoveTo { folder: "Kerja".into() }])];
+        let skrip = generate(&rules);
+        assert_eq!(parse_header(&skrip), Some(rules));
+        assert_eq!(parse_header("# skrip lain\n"), None);
+        assert_eq!(parse_header("# lettra:rules:v1 bukan-base64!"), None);
+    }
+
+    #[test]
+    fn validasi_batas() {
+        let folder = vec!["Kerja".to_string()];
+        assert!(validate_rules(&[rule(vec![kondisi_from("is", "x")], vec![Action::MarkRead])], &folder).is_ok());
+
+        let tanpa_syarat = rule(vec![], vec![Action::MarkRead]);
+        assert!(validate_rules(&[tanpa_syarat], &folder).is_err());
+        let tanpa_aksi = rule(vec![kondisi_from("is", "x")], vec![]);
+        assert!(validate_rules(&[tanpa_aksi], &folder).is_err());
+
+        let mut nama_panjang = rule(vec![kondisi_from("is", "x")], vec![Action::MarkRead]);
+        nama_panjang.name = "x".repeat(61);
+        assert!(validate_rules(&[nama_panjang], &folder).is_err());
+
+        let folder_salah = rule(vec![kondisi_from("is", "x")], vec![Action::MoveTo { folder: "Hilang".into() }]);
+        assert!(validate_rules(&[folder_salah], &folder).is_err());
+
+        let label_salah = rule(vec![kondisi_from("is", "x")], vec![Action::Label { slug: "Penting!".into() }]);
+        assert!(validate_rules(&[label_salah], &folder).is_err());
+
+        let ukuran_salah = rule(vec![Condition::SizeOver { value: "0".into() }], vec![Action::MarkRead]);
+        assert!(validate_rules(&[ukuran_salah], &folder).is_err());
+
+        let baris_baru = rule(vec![kondisi_from("is", "a\nb")], vec![Action::MarkRead]);
+        assert!(validate_rules(&[baris_baru], &folder).is_err());
+
+        let kembar = rule(vec![kondisi_from("is", "x")], vec![Action::MarkRead]);
+        assert!(validate_rules(&[kembar.clone(), kembar], &folder).is_err());
+    }
+
+    #[test]
+    fn aturan_blokir_pengirim() {
+        let r = block_rule("Budi@Contoh.test", Some("Junk"));
+        assert_eq!(r.name, "Blokir Budi@Contoh.test");
+        assert_eq!(r.conditions, vec![Condition::From { op: "is".into(), value: "Budi@Contoh.test".into() }]);
+        assert_eq!(r.actions, vec![Action::MoveTo { folder: "Junk".into() }]);
+        assert_eq!(block_rule("a@b.test", None).actions, vec![Action::Discard]);
+        assert!(sudah_diblokir(&[r], "budi@contoh.test"));
+        assert!(!sudah_diblokir(&[], "budi@contoh.test"));
+    }
+}

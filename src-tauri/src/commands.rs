@@ -7,9 +7,12 @@ use crate::store::{Attachment, Email, Mailbox};
 use crate::bulk;
 use crate::identity::Identity;
 use crate::labels::{LabelDef, SavedSearch, Unsubscribe};
+use crate::quota::QuotaInfo;
+use crate::sieve::Rule;
 use crate::search::SearchFilter;
+use crate::sieve_remote::SieveState;
 use crate::vacation::Vacation;
-use crate::{auth, calendar, contacts, discovery, folders, identity, jmap, labels, recurrence, sanitize, search, sync, vacation};
+use crate::{auth, calendar, contacts, discovery, folders, identity, jmap, labels, recurrence, sanitize, search, sieve_remote, sync, vacation};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -849,6 +852,68 @@ pub fn trust_sender(state: State<'_, AppState>, email: String, trusted: bool) ->
     Ok(list)
 }
 
+fn folder_names(a: &Active) -> Vec<String> {
+    a.db.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .mailboxes()
+        .map(|list| list.into_iter().map(|m| m.name).collect())
+        .unwrap_or_default()
+}
+
+fn junk_folder_name(a: &Active) -> Option<String> {
+    a.db.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .mailbox_by_role("junk")
+        .ok()
+        .flatten()
+        .map(|m| m.name)
+}
+
+fn require_sieve(s: &jmap::Session) -> Result<(), String> {
+    if s.supports(jmap::SIEVE) {
+        Ok(())
+    } else {
+        Err("Server tidak mendukung aturan di server.".into())
+    }
+}
+
+#[tauri::command]
+pub async fn sieve_get(state: State<'_, AppState>) -> Result<SieveState, String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    require_sieve(&s)?;
+    sieve_remote::load(&s).await
+}
+
+#[tauri::command]
+pub async fn sieve_save(state: State<'_, AppState>, rules: Vec<Rule>, replace_active: bool) -> Result<(), String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    require_sieve(&s)?;
+    sieve_remote::save(&s, &rules, &folder_names(&a), replace_active).await
+}
+
+#[tauri::command]
+pub async fn sieve_block_sender(app: AppHandle, state: State<'_, AppState>, email: String) -> Result<(), String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    require_sieve(&s)?;
+    sieve_remote::block_sender(&s, &email, &folder_names(&a), junk_folder_name(&a).as_deref()).await?;
+    let _ = app.emit("changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn quota(state: State<'_, AppState>) -> Result<Vec<QuotaInfo>, String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    if !s.supports(jmap::QUOTA) {
+        return Ok(Vec::new());
+    }
+    let r = s.call("Quota/get", json!({ "ids": Value::Null })).await?;
+    Ok(crate::quota::parse_quota(&r))
+}
+
 fn labels_of(a: &Active) -> Vec<LabelDef> {
     let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
     db.meta("labels")
@@ -1260,6 +1325,7 @@ pub struct Capabilities {
     contacts: bool,
     calendars: bool,
     vacation: bool,
+    sieve: bool,
 }
 
 fn cached_caps(a: &Active) -> Option<Capabilities> {
@@ -1270,6 +1336,7 @@ fn cached_caps(a: &Active) -> Option<Capabilities> {
         contacts: v["contacts"].as_bool().unwrap_or(false),
         calendars: v["calendars"].as_bool().unwrap_or(false),
         vacation: v["vacation"].as_bool().unwrap_or(false),
+        sieve: v["sieve"].as_bool().unwrap_or(false),
     })
 }
 
@@ -1282,10 +1349,17 @@ pub async fn capabilities(state: State<'_, AppState>) -> Result<Capabilities, St
             contacts: s.supports(jmap::CONTACTS),
             calendars: s.supports(jmap::CALENDARS),
             vacation: s.supports(jmap::VACATION),
+            sieve: s.supports(jmap::SIEVE),
         },
-        Err(_) => return Ok(cached_caps(&a).unwrap_or(Capabilities { contacts: false, calendars: false, vacation: false })),
+        Err(_) => return Ok(cached_caps(&a).unwrap_or(Capabilities { contacts: false, calendars: false, vacation: false, sieve: false })),
     };
-    let raw = json!({ "contacts": caps.contacts, "calendars": caps.calendars, "vacation": caps.vacation }).to_string();
+    let raw = json!({
+        "contacts": caps.contacts,
+        "calendars": caps.calendars,
+        "vacation": caps.vacation,
+        "sieve": caps.sieve,
+    })
+    .to_string();
     a.db.lock().unwrap_or_else(|p| p.into_inner()).set_meta("capabilities", &raw)?;
     Ok(caps)
 }

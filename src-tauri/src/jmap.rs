@@ -11,6 +11,8 @@ pub const CONTACTS: &str = "urn:ietf:params:jmap:contacts";
 pub const CALENDARS: &str = "urn:ietf:params:jmap:calendars";
 pub const VACATION: &str = "urn:ietf:params:jmap:vacationresponse";
 pub const MDN: &str = "urn:ietf:params:jmap:mdn";
+pub const SIEVE: &str = "urn:ietf:params:jmap:sieve";
+pub const QUOTA: &str = "urn:ietf:params:jmap:quota";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {
@@ -91,6 +93,12 @@ pub fn build_using(caps: &[String]) -> Vec<&'static str> {
     }
     if has(MDN) {
         out.push(MDN);
+    }
+    if has(SIEVE) {
+        out.push(SIEVE);
+    }
+    if has(QUOTA) {
+        out.push(QUOTA);
     }
     out
 }
@@ -251,6 +259,17 @@ mod tests {
     fn server_lengkap_memakai_semua_kapabilitas() {
         let using = build_using(&caps(&[CORE, MAIL, SUBMISSION, CONTACTS, CALENDARS, VACATION]));
         assert_eq!(using, vec![CORE, MAIL, SUBMISSION, CONTACTS, CALENDARS, VACATION]);
+    }
+
+    #[test]
+    fn sieve_dan_kuota_hanya_kalau_didukung() {
+        use super::{MDN, QUOTA, SIEVE};
+        let tanpa = build_using(&caps(&[CORE, MAIL, SUBMISSION, MDN]));
+        assert!(!tanpa.contains(&SIEVE));
+        assert!(!tanpa.contains(&QUOTA));
+
+        let dengan = build_using(&caps(&[CORE, MAIL, SUBMISSION, MDN, SIEVE, QUOTA]));
+        assert_eq!(dengan, vec![CORE, MAIL, SUBMISSION, MDN, SIEVE, QUOTA]);
     }
 
     #[test]

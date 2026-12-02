@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { IconBell, IconInfoCircle, IconPencil, IconPlane, IconSend, IconSettings, IconUser, IconX } from "@tabler/icons-react";
-import type { Backend, Capabilities, Identity, Vacation } from "../data/backend";
+import { IconBell, IconDatabase, IconFilter, IconInfoCircle, IconPencil, IconPlane, IconSend, IconSettings, IconUser, IconX } from "@tabler/icons-react";
+import type { Backend, Capabilities, Folder, Identity, LabelDef, QuotaInfo, Rule, SieveState, Vacation } from "../data/backend";
+import { RuleEditor } from "./RuleEditor";
+import { formatBytes } from "./format";
 
-type Section = "umum" | "akun" | "tanda-tangan" | "mengirim" | "libur" | "privasi" | "notifikasi" | "tentang";
+type Section = "aturan" | "penyimpanan" | "umum" | "akun" | "tanda-tangan" | "mengirim" | "libur" | "privasi" | "notifikasi" | "tentang";
 
 const SECTIONS: { id: Section; label: string; icon: typeof IconUser }[] = [
   { id: "umum", label: "Umum", icon: IconSettings },
   { id: "akun", label: "Akun", icon: IconUser },
   { id: "tanda-tangan", label: "Tanda tangan", icon: IconPencil },
   { id: "mengirim", label: "Mengirim", icon: IconSend },
+  { id: "aturan", label: "Aturan", icon: IconFilter },
+  { id: "penyimpanan", label: "Penyimpanan", icon: IconDatabase },
   { id: "privasi", label: "Privasi", icon: IconUser },
   { id: "libur", label: "Balasan otomatis", icon: IconPlane },
   { id: "notifikasi", label: "Notifikasi", icon: IconBell },
@@ -44,6 +48,17 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
   const [trusted, setTrusted] = useState<string[]>([]);
   const [umum, setUmum] = useState<Record<string, string>>({});
   const [autostart, setAutostart] = useState(false);
+  const [sieve, setSieve] = useState<SieveState | null>(null);
+  const [sieveRules, setSieveRules] = useState<Rule[]>([]);
+  const [sieveFolders, setSieveFolders] = useState<Folder[]>([]);
+  const [sieveLabels, setSieveLabels] = useState<LabelDef[]>([]);
+  const [sieveDirty, setSieveDirty] = useState(false);
+  const [sieveError, setSieveError] = useState("");
+  const [sieveSaved, setSieveSaved] = useState(false);
+  const [editing, setEditing] = useState<Rule | null>(null);
+  const [askReplace, setAskReplace] = useState<string | null>(null);
+  const [quotas, setQuotas] = useState<QuotaInfo[] | null>(null);
+  const [quotaError, setQuotaError] = useState("");
   const dialog = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -86,6 +101,21 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
       .then((v) => { setLibur(v); setLiburDraft(v); })
       .catch((e) => setLiburError(String(e)));
   }, [section, libur, backend]);
+
+  useEffect(() => {
+    // Aturan di server dimuat sekali saat tab dibuka, bersama folder dan label untuk editornya.
+    if (section !== "aturan" || sieve) return;
+    backend.sieveGet()
+      .then((s) => { setSieve(s); setSieveRules(s.rules); setSieveDirty(false); setSieveError(""); })
+      .catch((e) => setSieveError(String(e)));
+    backend.snapshot({ mailbox: null }, 1).then((s) => setSieveFolders(s.folders)).catch(() => {});
+    backend.labelList().then(setSieveLabels).catch(() => {});
+  }, [section, sieve, backend]);
+
+  useEffect(() => {
+    if (section !== "penyimpanan" || quotas) return;
+    backend.quota().then(setQuotas).catch((e) => setQuotaError(String(e)));
+  }, [section, quotas, backend]);
 
   /** Tanggal dari layar (YYYY-MM-DD) menjadi UTC sesuai kontrak server. */
   function keUtc(tanggal: string, akhirHari: boolean): string | null {
@@ -133,7 +163,7 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
         <aside className="dialog-nav">
           <h2>Pengaturan</h2>
           <div role="tablist" aria-orientation="vertical">
-            {SECTIONS.filter((s) => s.id !== "libur" || caps?.vacation).map(({ id, label, icon: Icon }) => (
+            {SECTIONS.filter((s) => (s.id !== "libur" || caps?.vacation) && (s.id !== "aturan" || caps?.sieve)).map(({ id, label, icon: Icon }) => (
               <button key={id} role="tab" aria-selected={section === id} className={`nav-item ${section === id ? "active" : ""}`}
                 onClick={() => { setSection(id); setError(""); setSaved(false); }}>
                 <Icon size={17} /> <span>{label}</span>
@@ -279,6 +309,131 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
               </div>
               {error && <p className="error" role="alert">{error}</p>}
               {saved && <span className="note" role="status">Tersimpan</span>}
+            </section>
+          )}
+
+          {section === "aturan" && (
+            <section role="tabpanel" aria-label="Aturan">
+              <h3>Aturan email masuk</h3>
+              {sieveError && !sieve && <p className="error" role="alert">{sieveError}</p>}
+              {!sieve && !sieveError && <p className="note">Memuat…</p>}
+              {sieve && !sieve.editable && (
+                <>
+                  <p className="note">Skrip ini dibuat di tempat lain dan tidak bisa disunting di sini.</p>
+                  <pre className="source-text">{sieve.raw}</pre>
+                  <button className="btn-line" onClick={async () => {
+                    try {
+                      await backend.sieveSave([], true);
+                      setSieve({ rules: [], editable: true, otherActive: null, raw: null });
+                      setSieveRules([]);
+                      setSieveSaved(true);
+                    } catch (e) { setSieveError(String(e)); }
+                  }}>Ganti dengan aturan Lettra</button>
+                </>
+              )}
+              {sieve?.editable && (
+                <>
+                  {sieveRules.length === 0 && <p className="note">Belum ada aturan.</p>}
+                  {sieveRules.map((rule, index) => (
+                    <div key={rule.id} className="rule-list-item">
+                      <label className="cal-check">
+                        <input type="checkbox" checked={rule.enabled} aria-label={`Aktifkan ${rule.name}`}
+                          onChange={(e) => {
+                            setSieveRules((old) => old.map((r, i) => (i === index ? { ...r, enabled: e.target.checked } : r)));
+                            setSieveDirty(true); setSieveSaved(false);
+                          }} />
+                      </label>
+                      <div className="rule-list-text">
+                        <b>{rule.name}</b>
+                        <small>{rule.conditions.length} syarat · {rule.actions.length} tindakan</small>
+                      </div>
+                      <button className="icon-btn" aria-label={`Naikkan ${rule.name}`} disabled={index === 0}
+                        onClick={() => {
+                          setSieveRules((old) => {
+                            const next = [...old];
+                            [next[index - 1], next[index]] = [next[index], next[index - 1]];
+                            return next;
+                          });
+                          setSieveDirty(true);
+                        }}>↑</button>
+                      <button className="icon-btn" aria-label={`Turunkan ${rule.name}`} disabled={index === sieveRules.length - 1}
+                        onClick={() => {
+                          setSieveRules((old) => {
+                            const next = [...old];
+                            [next[index + 1], next[index]] = [next[index], next[index + 1]];
+                            return next;
+                          });
+                          setSieveDirty(true);
+                        }}>↓</button>
+                      <button className="link" onClick={() => setEditing(rule)}>Ubah</button>
+                      <button className="link danger" onClick={() => {
+                        setSieveRules((old) => old.filter((_, i) => i !== index));
+                        setSieveDirty(true); setSieveSaved(false);
+                      }}>Hapus</button>
+                    </div>
+                  ))}
+                  <div className="row">
+                    <button className="btn-line inline" onClick={() => setEditing({
+                      id: `r${sieveRules.length + 1}`, name: "", enabled: true, matchAll: true, conditions: [], actions: [], stop: false,
+                    })}>Tambah aturan</button>
+                    <button className="btn-dark inline" disabled={!sieveDirty} onClick={async () => {
+                      setSieveError("");
+                      try {
+                        await backend.sieveSave(sieveRules, false);
+                        setSieveDirty(false); setSieveSaved(true); setAskReplace(null);
+                      } catch (e) {
+                        const pesan = String(e);
+                        if (pesan.startsWith("OTHER_ACTIVE:")) { setAskReplace(pesan.slice(13)); return; }
+                        setSieveError(pesan);
+                      }
+                    }}>Simpan</button>
+                    {sieveSaved && <span className="note" role="status">Tersimpan</span>}
+                  </div>
+                  {askReplace && (
+                    <div className="confirm-row">
+                      <p className="note">Skrip lain yang aktif ({askReplace}) akan dinonaktifkan.</p>
+                      <button className="btn-danger" onClick={async () => {
+                        try {
+                          await backend.sieveSave(sieveRules, true);
+                          setSieveDirty(false); setSieveSaved(true); setAskReplace(null);
+                        } catch (e) { setSieveError(String(e)); }
+                      }}>Lanjutkan</button>
+                      <button className="btn-line" onClick={() => setAskReplace(null)}>Batal</button>
+                    </div>
+                  )}
+                  {sieve.otherActive && !askReplace && (
+                    <p className="note">Skrip lain yang aktif: {sieve.otherActive}</p>
+                  )}
+                  {sieveError && <p className="error" role="alert">{sieveError}</p>}
+                </>
+              )}
+              {editing && (
+                <RuleEditor rule={editing} folders={sieveFolders} labels={sieveLabels}
+                  onSave={(rule) => {
+                    setSieveRules((old) => (old.some((r) => r.id === rule.id) ? old.map((r) => (r.id === rule.id ? rule : r)) : [...old, rule]));
+                    setSieveDirty(true); setSieveSaved(false); setEditing(null);
+                  }}
+                  onClose={() => setEditing(null)} />
+              )}
+            </section>
+          )}
+
+          {section === "penyimpanan" && (
+            <section role="tabpanel" aria-label="Penyimpanan">
+              <h3>Penyimpanan</h3>
+              {quotaError && <p className="error" role="alert">{quotaError}</p>}
+              {!quotas && !quotaError && <p className="note">Memuat…</p>}
+              {quotas && quotas.length === 0 && <p className="note">Server tidak membatasi penyimpanan.</p>}
+              {quotas?.map((q) => {
+                const persen = q.limit ? Math.min(100, Math.round((q.used / q.limit) * 100)) : 0;
+                const warna = persen >= 95 ? "danger" : persen >= 80 ? "warn" : "ok";
+                return (
+                  <div key={q.name} className="quota">
+                    <div className="quota-head"><b>{q.name}</b><span>{q.limit ? `${formatBytes(q.used)} dari ${formatBytes(q.limit)}` : formatBytes(q.used)}</span></div>
+                    {q.limit && <div className={`quota-bar ${warna}`}><span style={{ width: `${persen}%` }} /></div>}
+                  </div>
+                );
+              })}
             </section>
           )}
 

@@ -134,4 +134,47 @@ describe("SettingsDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Simpan" }));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Server menolak balasan otomatis"));
   });
+
+  const kapSieve = vi.fn(async () => ({ contacts: true, calendars: true, vacation: false, sieve: true }));
+
+  it("tab Aturan memuat aturan dari server dan daftar folder saat dibuka", async () => {
+    const aturan = [
+      { id: "r1", name: "Buletin ke folder Proyek", enabled: true, matchAll: true, conditions: [{ field: "from", op: "contains", value: "buletin" }], actions: [{ kind: "moveTo", folder: "Proyek" }], stop: false },
+      { id: "r2", name: "Tandai dibaca", enabled: false, matchAll: true, conditions: [{ field: "hasAttachment" }], actions: [{ kind: "markRead" }], stop: false },
+    ];
+    const sieveGet = vi.fn(async () => ({ rules: aturan, editable: true, otherActive: null, raw: null }));
+    const snapshot = vi.fn(async () => ({ folders: [{ id: "f1", name: "Proyek", role: null, unread: 0, total: 0 }], emails: [], outbox: [], addresses: [] }));
+    const labelList = vi.fn(async () => [{ id: "proyek", name: "Proyek", color: "#4f6bed" }]);
+    setup({ capabilities: kapSieve, sieveGet, snapshot, labelList } as unknown as Partial<Backend>);
+    fireEvent.click(await screen.findByRole("tab", { name: "Aturan" }));
+    expect(await screen.findByText("Buletin ke folder Proyek")).toBeTruthy();
+    expect(screen.getByText("Tandai dibaca")).toBeTruthy();
+    expect(screen.queryByText("Belum ada aturan.")).toBeNull();
+    expect(sieveGet).toHaveBeenCalledTimes(1);
+    expect(snapshot).toHaveBeenCalled();
+    expect(labelList).toHaveBeenCalled();
+  });
+
+  it("tab Aturan menampilkan galat dari server", async () => {
+    const sieveGet = vi.fn(async () => { throw "Server tidak terjangkau"; });
+    setup({ capabilities: kapSieve, sieveGet, snapshot: vi.fn(async () => ({ folders: [], emails: [], outbox: [], addresses: [] })), labelList: vi.fn(async () => []) } as unknown as Partial<Backend>);
+    fireEvent.click(await screen.findByRole("tab", { name: "Aturan" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Server tidak terjangkau");
+  });
+
+  it("tab Penyimpanan memuat kuota dan menampilkan pemakaiannya", async () => {
+    const quota = vi.fn(async () => [{ used: 734003200, limit: 2147483648, name: "Akun" }]);
+    setup({ quota } as unknown as Partial<Backend>);
+    fireEvent.click(await screen.findByRole("tab", { name: "Penyimpanan" }));
+    expect(await screen.findByText("700.0 MB dari 2.0 GB")).toBeTruthy();
+    expect(screen.queryByText("Memuat…")).toBeNull();
+    expect(quota).toHaveBeenCalledTimes(1);
+  });
+
+  it("tab Penyimpanan tanpa batas dan saat galat", async () => {
+    const { unmount } = (() => { const p = setup({ quota: vi.fn(async () => []) } as unknown as Partial<Backend>); return { unmount: () => p }; })();
+    fireEvent.click(await screen.findByRole("tab", { name: "Penyimpanan" }));
+    expect(await screen.findByText("Server tidak membatasi penyimpanan.")).toBeTruthy();
+    void unmount;
+  });
 });

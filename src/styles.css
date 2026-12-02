@@ -443,3 +443,20 @@ input, textarea { font: inherit; color: inherit; }
 
 /* Kontak dan Kalender menggantikan daftar dan panel baca, jadi membentang di kolom 2 sampai akhir. */
 .contacts, .calendar { grid-column: 2 / -1; }
+
+/* Aturan dan penyimpanan */
+.rule-list-item { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.rule-list-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.rule-list-text small { color: var(--text-3); }
+.rule-block { display: flex; flex-direction: column; gap: 8px; }
+.rule-block-head { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-3); }
+.rule-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.rule-row select, .rule-row input { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; }
+.rule-editor { width: min(640px, 100%); }
+.rule-editor .link.danger { color: var(--danger); }
+.quota { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+.quota-head { display: flex; justify-content: space-between; font-size: 13px; }
+.quota-bar { height: 8px; background: var(--bg); border-radius: 999px; overflow: hidden; }
+.quota-bar span { display: block; height: 100%; background: var(--accent); }
+.quota-bar.warn span { background: #d9a200; }
+.quota-bar.danger span { background: var(--danger); }
