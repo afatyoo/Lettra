@@ -20,8 +20,10 @@
   -webkit-font-smoothing: antialiased;
 }
 
+/* Palet gelap. Tiga tempat ini harus sama persis (dijaga oleh src/ui/palette.test.ts):
+   mode gelap sistem (kecuali pengguna memilih Terang), pilihan Gelap manual, dan sebaliknya palet terang di :root. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --ink: #f1f2f4;
     --bg: #111214;
     --surface: #18191c;
@@ -36,6 +38,40 @@
     --danger: #ef6b80;
     --on-ink: #111214;
   }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #f1f2f4;
+  --bg: #111214;
+  --surface: #18191c;
+  --hover: #202125;
+  --selected: #25272b;
+  --border: #2a2c31;
+  --text: #eceef1;
+  --text-2: #a4a9b2;
+  --text-3: #6f747d;
+  --accent: #8197ff;
+  --star: #f1f2f4;
+  --danger: #ef6b80;
+  --on-ink: #111214;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --ink: #16181d;
+  --bg: #f3f4f6;
+  --surface: #ffffff;
+  --hover: #f4f5f7;
+  --selected: #eef0f3;
+  --border: #e8e9ec;
+  --text: #16181d;
+  --text-2: #5f6570;
+  --text-3: #9aa0a9;
+  --accent: #4f6bed;
+  --star: #16181d;
+  --danger: #d1435b;
+  --on-ink: #ffffff;
 }
 
 * { box-sizing: border-box; }
@@ -384,5 +420,3 @@ input, textarea { font: inherit; color: inherit; }
 :root[data-density="compact"] .card { padding-top: 8px; padding-bottom: 8px; }
 :root[data-density="compact"] .card-preview { display: none; }
 :root[data-density="compact"] .nav-item { min-height: 30px; }
-:root[data-theme="light"] { color-scheme: light; }
-:root[data-theme="dark"] { color-scheme: dark; }
