@@ -31,6 +31,21 @@ pub fn cid_key(raw: &str) -> String {
     raw.trim().trim_start_matches("cid:").trim_matches(|c| c == '<' || c == '>').trim().to_string()
 }
 
+/// Tipe MIME gambar yang aman dipakai di data URL. Nilainya berasal dari pengirim email,
+/// jadi hanya karakter token yang diizinkan (tanpa tanda kutip, spasi, titik koma, atau kurung sudut).
+pub fn image_mime_ok(mime: &str) -> bool {
+    let Some(sub) = mime.to_ascii_lowercase().strip_prefix("image/").map(str::to_string) else { return false };
+    !sub.is_empty() && sub.len() <= 64 && sub.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'))
+}
+
+/// Memeriksa bentuk `data:image/<tipe>;base64,<isi>` sebelum dipasang ke atribut `src`.
+/// Cache lama mungkin sudah berisi nilai yang dibuat sebelum tipe divalidasi.
+pub fn safe_image_data_url(data: &str) -> bool {
+    let Some(rest) = data.strip_prefix("data:") else { return false };
+    let Some((mime, payload)) = rest.split_once(";base64,") else { return false };
+    image_mime_ok(mime) && payload.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+}
+
 /// Ganti `src="cid:…"` dengan data URL hasil unduhan gambar tertanam.
 /// CID yang tidak ada di peta dibiarkan apa adanya.
 pub fn resolve_cid(html: &str, inline: &std::collections::BTreeMap<String, String>) -> String {
@@ -46,8 +61,8 @@ pub fn resolve_cid(html: &str, inline: &std::collections::BTreeMap<String, Strin
         let end = after.find('"').unwrap_or(after.len());
         let raw = &after[..end];
         match inline.get(&cid_key(raw)) {
-            Some(data) => out.push_str(&format!("src=\"{data}\"")),
-            None => {
+            Some(data) if safe_image_data_url(data) => out.push_str(&format!("src=\"{data}\"")),
+            _ => {
                 out.push_str(&rest[pos..pos + NEEDLE.len()]);
                 out.push_str(raw);
             }
@@ -75,7 +90,7 @@ pub fn links(clean_html: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cid_key, clean, links, resolve_cid};
+    use super::{cid_key, clean, image_mime_ok, links, resolve_cid, safe_image_data_url};
 
     #[test]
     fn mengambil_alamat_tautan_unik() {
@@ -135,5 +150,31 @@ mod tests {
     fn tanpa_peta_tidak_mengubah_apa_pun() {
         let html = r#"<img src="cid:a@x">"#.to_string();
         assert_eq!(resolve_cid(&html, &std::collections::BTreeMap::new()), html);
+    }
+
+    #[test]
+    fn tipe_gambar_hanya_image_biasa() {
+        for ok in ["image/png", "image/jpeg", "image/svg+xml", "IMAGE/GIF", "image/x-icon"] {
+            assert!(image_mime_ok(ok), "{ok}");
+        }
+        for bad in ["image/png\"onerror=\"x", "image/png;base64,AAAA", "text/html", "image/", "image/p ng", "image/p'ng", "image/<b>", ""] {
+            assert!(!image_mime_ok(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn data_url_gambar_yang_aneh_tidak_dipasang_ke_atribut() {
+        assert!(safe_image_data_url("data:image/png;base64,AAAA"));
+        assert!(!safe_image_data_url("data:image/png\"onerror=\"x;base64,AAAA"));
+        assert!(!safe_image_data_url("data:image/png;base64,AA\"AA"));
+        assert!(!safe_image_data_url("data:text/html;base64,AAAA"));
+    }
+
+    #[test]
+    fn mime_jahat_tidak_bisa_menyelipkan_atribut() {
+        let mut inline = std::collections::BTreeMap::new();
+        inline.insert("a@x".to_string(), "data:image/png\" onerror=\"alert(1);base64,AAAA".to_string());
+        let out = resolve_cid(&clean(r#"<img src="cid:a@x">"#, false), &inline);
+        assert!(!out.contains("onerror"), "{out}");
     }
 }
