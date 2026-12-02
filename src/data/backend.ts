@@ -11,11 +11,11 @@ export type Email = {
 };
 
 export type Attachment = { blobId: string; name: string; mime: string; size: number; cid?: string };
-export type Opened = { html: string; text: string; links: string[]; hasRemote: boolean; attachments: Attachment[]; messageId: string };
+export type Opened = { html: string; text: string; links: string[]; hasRemote: boolean; attachments: Attachment[]; messageId: string; receiptRequested?: boolean };
 export type Pending = { id: number; to: string; subject: string; error: string | null };
 export type View = { mailbox: string | null; starred?: boolean; label?: string };
 export type Snapshot = { folders: Folder[]; emails: Email[]; outbox: Pending[]; addresses: string[] };
-export type Upload = { name: string; mime: string; data: string; blobId?: string };
+export type Upload = { name: string; mime: string; data: string; blobId?: string; cid?: string };
 export type Labeled = { value: string; label?: string | null };
 export type Contact = { id: string; uid?: string; name: string; emails: Labeled[]; phones: Labeled[]; organization: string; addressBookId: string };
 export type ContactInput = { id?: string | null; name: string; emails: Labeled[]; phones: Labeled[]; organization: string };
@@ -26,6 +26,7 @@ export type CalendarEvent = { id: string; uid?: string; calendarId: string; titl
 export type Vacation = { enabled: boolean; fromDate: string | null; toDate: string | null; subject: string; textBody: string };
 export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean };
 export type DraftPayload = { id: string | null; to: string; cc: string; bcc: string; subject: string; html: string; text: string; attachments: Upload[] };
+export type Identity = { id: string; name: string; email: string; replyTo: string; textSignature: string };
 export type Outgoing = { to: string; cc: string; bcc: string; subject: string; html: string; text: string; inReplyTo: string | null; attachments: Upload[] };
 export type Status = { offline: boolean; needLogin: boolean; message: string | null };
 export type Action = "flag" | "seen" | "move" | "destroy";
@@ -62,6 +63,10 @@ export interface Backend {
   actionBulk(kind: Action, ids: string[], value?: boolean, mailbox?: string): Promise<void>;
   markFolderRead(mailbox: string): Promise<number>;
   emptyFolder(mailbox: string): Promise<number>;
+  identities(): Promise<Identity[]>;
+  identityUpdate(id: string, name: string, textSignature: string): Promise<Identity>;
+  undoSend(): Promise<string>;
+  sendReceipt(emailId: string): Promise<void>;
   search(query: string): Promise<Email[]>;
   saveAttachment(emailId: string, blobId: string): Promise<string>;
   openLink(url: string): Promise<void>;
@@ -109,6 +114,10 @@ export function liveBackend(account: string, server?: string): Backend {
     actionBulk: (kind, ids, value, mailbox) => invoke("action_bulk", { kind, ids, value: value ?? null, mailbox: mailbox ?? null }),
     markFolderRead: (mailbox) => invoke("mark_folder_read", { mailbox }),
     emptyFolder: (mailbox) => invoke("empty_folder", { mailbox }),
+    identities: () => invoke("identities"),
+    identityUpdate: (id, name, textSignature) => invoke("identity_update", { id, name, textSignature }),
+    undoSend: () => invoke("undo_send"),
+    sendReceipt: (emailId) => invoke("send_receipt", { emailId }),
     search: (query) => invoke("search", { query }),
     saveAttachment: (emailId, blobId) => invoke("save_attachment", { emailId, blobId }),
     openLink: (url) => invoke("open_link", { url }),
@@ -139,6 +148,10 @@ export function demoBackend(): Backend {
   ];
 
   let demoFolders: Folder[] = sampleFolders.map((f) => ({ ...f }));
+  let demoIdentities: Identity[] = [
+    { id: "id1", name: "Uji Lettra", email: "uji@lettra.test", replyTo: "", textSignature: "Salam" },
+    { id: "id2", name: "Tim IT", email: "it@lettra.test", replyTo: "", textSignature: "" },
+  ];
   let demoVacation: Vacation = { enabled: false, fromDate: null, toDate: null, subject: "", textBody: "" };
   const demoCalendars: Calendar[] = [
     { id: "cal1", name: "Pribadi", color: "#4f6bed", isDefault: true, isVisible: true, canWrite: true },
@@ -282,6 +295,13 @@ export function demoBackend(): Backend {
       changed();
       return n;
     },
+    async identities() { return demoIdentities; },
+    async identityUpdate(id, name, textSignature) {
+      demoIdentities = demoIdentities.map((i) => (i.id === id ? { ...i, name, textSignature } : i));
+      return demoIdentities.find((i) => i.id === id)!;
+    },
+    async undoSend() { return "demo-draft"; },
+    async sendReceipt() {},
     async emptyFolder(mailbox) {
       const n = emails.filter((m) => m.mailboxIds.includes(mailbox)).length;
       emails = emails.filter((m) => !m.mailboxIds.includes(mailbox));

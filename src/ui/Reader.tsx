@@ -17,6 +17,7 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded }: {
   const [remote, setRemote] = useState(false);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
+  const [receiptDone, setReceiptDone] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -57,6 +58,18 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded }: {
         </div>
       )}
       {note && <p className="note">{note}</p>}
+      {content?.receiptRequested && !receiptDone && (
+        <p className="note receipt">
+          Pengirim meminta tanda baca.{" "}
+          <button className="link" onClick={() => {
+            setNote("Mengirim tanda baca…");
+            backend.sendReceipt(email.id)
+              .then(() => { setReceiptDone(true); setNote("Tanda baca terkirim."); })
+              .catch((e) => setNote(String(e)));
+          }}>Kirim tanda baca</button>{" · "}
+          <button className="link" onClick={() => setReceiptDone(true)}>Abaikan</button>
+        </p>
+      )}
       {content?.hasRemote && !remote && (
         <p className="note">Gambar dari luar diblokir. <button className="link" onClick={() => setRemote(true)}>Tampilkan gambar</button></p>
       )}

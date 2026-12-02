@@ -333,3 +333,11 @@ input, textarea { font: inherit; color: inherit; }
 .context-item:hover, .context-item.focus { background: var(--hover); }
 .context-item.danger { color: var(--danger); }
 .context-sep { height: 1px; background: var(--border); margin: 4px 6px; }
+
+/* Menulis */
+.composer-options { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 18px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-2); }
+.composer-options .opt { display: flex; align-items: center; gap: 6px; }
+.composer-options .opt.check { gap: 4px; }
+.composer-options select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 2px 6px; }
+.composer-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 18px; background: var(--bg); font-size: 12px; }
+.receipt { display: flex; align-items: center; gap: 4px; }

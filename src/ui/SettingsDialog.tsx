@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { IconBell, IconInfoCircle, IconPencil, IconPlane, IconUser, IconX } from "@tabler/icons-react";
-import type { Backend, Capabilities, Vacation } from "../data/backend";
+import { IconBell, IconInfoCircle, IconPencil, IconPlane, IconSend, IconUser, IconX } from "@tabler/icons-react";
+import type { Backend, Capabilities, Identity, Vacation } from "../data/backend";
 
-type Section = "akun" | "tanda-tangan" | "libur" | "notifikasi" | "tentang";
+type Section = "akun" | "tanda-tangan" | "mengirim" | "libur" | "notifikasi" | "tentang";
 
 const SECTIONS: { id: Section; label: string; icon: typeof IconUser }[] = [
   { id: "akun", label: "Akun", icon: IconUser },
   { id: "tanda-tangan", label: "Tanda tangan", icon: IconPencil },
+  { id: "mengirim", label: "Mengirim", icon: IconSend },
   { id: "libur", label: "Balasan otomatis", icon: IconPlane },
   { id: "notifikasi", label: "Notifikasi", icon: IconBell },
   { id: "tentang", label: "Tentang", icon: IconInfoCircle },
@@ -34,6 +35,11 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
   const [liburError, setLiburError] = useState("");
   const [liburSaved, setLiburSaved] = useState(false);
   const [liburBusy, setLiburBusy] = useState(false);
+  const [identities, setIdentities] = useState<Identity[]>([]);
+  const [identityId, setIdentityId] = useState("");
+  const [identityName, setIdentityName] = useState("");
+  const [identitySig, setIdentitySig] = useState("");
+  const [hold, setHold] = useState(0);
   const dialog = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -90,7 +96,12 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
     setError("");
     setSaved(false);
     try {
-      await backend.setSetting("signature", draft);
+      if (identities.length > 1) {
+        const updated = await backend.identityUpdate(identityId, identityName, draft);
+        setIdentitySig(updated.textSignature);
+      } else {
+        await backend.setSetting("signature", draft);
+      }
       onSignatureSaved(draft);
       setSaved(true);
     } catch (e) {
@@ -140,6 +151,28 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
           {section === "tanda-tangan" && (
             <section role="tabpanel" aria-label="Tanda tangan">
               <h3>Tanda tangan</h3>
+              {identities.length > 1 && (
+                <div className="field">
+                  <label htmlFor="sig-identity">Identitas</label>
+                  <select id="sig-identity" value={identityId} onChange={(e) => {
+                    const next = identities.find((i) => i.id === e.target.value);
+                    if (!next) return;
+                    setIdentityId(next.id);
+                    setIdentityName(next.name);
+                    setIdentitySig(next.textSignature);
+                    setDraft(next.textSignature);
+                    setSaved(false);
+                  }}>
+                    {identities.map((i) => <option key={i.id} value={i.id}>{i.name} &lt;{i.email}&gt;</option>)}
+                  </select>
+                </div>
+              )}
+              {identities.length > 1 && (
+                <div className="field">
+                  <label htmlFor="sig-name">Nama pengirim</label>
+                  <input id="sig-name" value={identityName} onChange={(e) => { setIdentityName(e.target.value); setSaved(false); }} />
+                </div>
+              )}
               <p className="note">Ditempel otomatis di email baru, balasan, dan teruskan.</p>
               <textarea value={draft} maxLength={SIGNATURE_MAX} rows={6} aria-label="Isi tanda tangan"
                 placeholder={"Nama lengkap\nJabatan · Kantor"} onChange={(e) => { setDraft(e.target.value); setSaved(false); }} />
@@ -150,6 +183,31 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
                 <button className="btn-line inline" onClick={() => { setDraft(""); setSaved(false); }}>Kosongkan</button>
                 {saved && <span className="note" role="status">Tersimpan</span>}
               </div>
+            </section>
+          )}
+
+          {section === "mengirim" && (
+            <section role="tabpanel" aria-label="Mengirim">
+              <h3>Mengirim</h3>
+              <p className="note">Tunda kirim memberi waktu untuk membatalkan pengiriman. Pengaturan ini dipakai sebagai nilai awal di jendela tulis.</p>
+              <div className="field">
+                <label htmlFor="hold-seconds">Tunda kirim bawaan</label>
+                <select id="hold-seconds" value={hold} onChange={async (e) => {
+                  const detik = Number(e.target.value);
+                  setHold(detik);
+                  setError("");
+                  setSaved(false);
+                  try { await backend.setSetting("holdSeconds", String(detik)); setSaved(true); } catch (err) { setError(String(err)); }
+                }}>
+                  <option value={0}>Langsung</option>
+                  <option value={10}>10 detik</option>
+                  <option value={20}>20 detik</option>
+                  <option value={30}>30 detik</option>
+                  <option value={60}>60 detik</option>
+                </select>
+              </div>
+              {error && <p className="error" role="alert">{error}</p>}
+              {saved && <span className="note" role="status">Tersimpan</span>}
             </section>
           )}
 

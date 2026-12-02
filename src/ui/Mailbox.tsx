@@ -200,7 +200,7 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
   function signatureHtml() {
     const text = signature.trim();
     if (!text) return "";
-    return `<p><br></p><div style="color:#6b7280">--<br>${escapeHtml(text).replace(/\n/g, "<br>")}</div>`;
+    return `<p><br></p><div data-signature style="color:#6b7280">--<br>${escapeHtml(text).replace(/\n/g, "<br>")}</div>`;
   }
 
   function compose() {
