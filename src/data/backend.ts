@@ -7,7 +7,7 @@ export type Folder = { id: string; name: string; role: string | null; unread: nu
 export type Email = {
   id: string; threadId: string; fromName: string; fromEmail: string; to: string; cc: string; replyTo: string;
   subject: string; preview: string; receivedAt: string; unread: boolean; flagged: boolean;
-  hasAttachment: boolean; mailboxIds: string[]; labels?: string[];
+  hasAttachment: boolean; mailboxIds: string[]; labels?: string[]; keywords?: string[];
 };
 
 export type Attachment = { blobId: string; name: string; mime: string; size: number; cid?: string };
@@ -26,6 +26,10 @@ export type CalendarEvent = { id: string; uid?: string; calendarId: string; titl
 export type Vacation = { enabled: boolean; fromDate: string | null; toDate: string | null; subject: string; textBody: string };
 export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean };
 export type DraftPayload = { id: string | null; to: string; cc: string; bcc: string; subject: string; html: string; text: string; attachments: Upload[] };
+export type LabelDef = { id: string; name: string; color: string };
+export type SavedSearch = { id: string; name: string; query: string };
+export type Unsubscribe = { url: string; oneClick: boolean };
+export type SearchFilter = { text: string; from?: string; to?: string; subject?: string; hasAttachment?: boolean; unread?: boolean; flagged?: boolean; before?: string; after?: string; folder?: string; label?: string; minSizeKb?: number };
 export type Identity = { id: string; name: string; email: string; replyTo: string; textSignature: string };
 export type Outgoing = { to: string; cc: string; bcc: string; subject: string; html: string; text: string; inReplyTo: string | null; attachments: Upload[] };
 export type Status = { offline: boolean; needLogin: boolean; message: string | null };
@@ -67,6 +71,16 @@ export interface Backend {
   identityUpdate(id: string, name: string, textSignature: string): Promise<Identity>;
   undoSend(): Promise<string>;
   sendReceipt(emailId: string): Promise<void>;
+  labelList(): Promise<LabelDef[]>;
+  labelSave(name: string, color: string): Promise<LabelDef>;
+  labelRename(slug: string, name: string, color: string | null): Promise<LabelDef>;
+  labelDelete(slug: string): Promise<void>;
+  labelApply(ids: string[], slug: string, value: boolean): Promise<void>;
+  searchAdvanced(filter: SearchFilter): Promise<Email[]>;
+  savedSearches(): Promise<SavedSearch[]>;
+  saveSearch(name: string, query: string): Promise<SavedSearch>;
+  deleteSearch(id: string): Promise<void>;
+  unsubscribe(url: string, oneClick: boolean): Promise<void>;
   search(query: string): Promise<Email[]>;
   saveAttachment(emailId: string, blobId: string): Promise<string>;
   openLink(url: string): Promise<void>;
@@ -118,6 +132,16 @@ export function liveBackend(account: string, server?: string): Backend {
     identityUpdate: (id, name, textSignature) => invoke("identity_update", { id, name, textSignature }),
     undoSend: () => invoke("undo_send"),
     sendReceipt: (emailId) => invoke("send_receipt", { emailId }),
+    labelList: () => invoke("labels"),
+    labelSave: (name, color) => invoke("label_save", { name, color }),
+    labelRename: (slug, name, color) => invoke("label_rename", { slug, name, color }),
+    labelDelete: (slug) => invoke("label_delete", { slug }),
+    labelApply: (ids, slug, value) => invoke("label_apply", { ids, slug, value }),
+    searchAdvanced: (filter) => invoke("search_advanced", { filter }),
+    savedSearches: () => invoke("saved_searches"),
+    saveSearch: (name, query) => invoke("saved_search_save", { name, query }),
+    deleteSearch: (id) => invoke("saved_search_delete", { id }),
+    unsubscribe: (url, oneClick) => invoke("unsubscribe", { url, oneClick }),
     search: (query) => invoke("search", { query }),
     saveAttachment: (emailId, blobId) => invoke("save_attachment", { emailId, blobId }),
     openLink: (url) => invoke("open_link", { url }),
@@ -148,6 +172,11 @@ export function demoBackend(): Backend {
   ];
 
   let demoFolders: Folder[] = sampleFolders.map((f) => ({ ...f }));
+  let demoLabels: LabelDef[] = [
+    { id: "proyek", name: "Proyek", color: "#4f6bed" },
+    { id: "penting", name: "Penting", color: "#d1435b" },
+  ];
+  let demoSaved: SavedSearch[] = [];
   let demoIdentities: Identity[] = [
     { id: "id1", name: "Uji Lettra", email: "uji@lettra.test", replyTo: "", textSignature: "Salam" },
     { id: "id2", name: "Tim IT", email: "it@lettra.test", replyTo: "", textSignature: "" },
@@ -206,7 +235,7 @@ export function demoBackend(): Backend {
   return {
     account: "uji@lettra.test",
     live: false,
-    labels: sampleLabels,
+    labels: [],
     async snapshot(v, limit) {
       const mailbox = v.mailbox ?? "inbox";
       return {
@@ -295,6 +324,48 @@ export function demoBackend(): Backend {
       changed();
       return n;
     },
+    async labelList() { return demoLabels; },
+    async labelSave(name, color) {
+      const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "label";
+      const def = { id: slug, name, color };
+      demoLabels = [...demoLabels, def];
+      changed();
+      return def;
+    },
+    async labelRename(slug, name, color) {
+      const def = demoLabels.find((l) => l.id === slug)!;
+      const updated = { ...def, name, color: color ?? def.color };
+      demoLabels = demoLabels.map((l) => (l.id === slug ? updated : l));
+      changed();
+      return updated;
+    },
+    async labelDelete(slug) {
+      demoLabels = demoLabels.filter((l) => l.id !== slug);
+      changed();
+    },
+    async labelApply(ids, slug, value) {
+      const key = `$label-${slug}`;
+      emails = emails.map((m) => ids.includes(m.id)
+        ? { ...m, keywords: value ? [...new Set([...(m.keywords ?? []), key])] : (m.keywords ?? []).filter((k) => k !== key) }
+        : m);
+      changed();
+    },
+    async searchAdvanced(filter) {
+      const teks = (filter.text ?? "").toLowerCase();
+      return emails.filter((m) => (!teks || `${m.fromName} ${m.subject} ${m.preview}`.toLowerCase().includes(teks))
+        && (!filter.unread || m.unread)
+        && (!filter.flagged || m.flagged)
+        && (!filter.hasAttachment || m.hasAttachment)
+        && (!filter.label || (m.keywords ?? []).includes(`$label-${filter.label}`)));
+    },
+    async savedSearches() { return demoSaved; },
+    async saveSearch(name, query) {
+      const item = { id: `s${demoSaved.length + 1}`, name, query };
+      demoSaved = [...demoSaved, item];
+      return item;
+    },
+    async deleteSearch(id) { demoSaved = demoSaved.filter((s) => s.id !== id); },
+    async unsubscribe() { throw "Mode contoh: tidak bisa berhenti berlangganan."; },
     async identities() { return demoIdentities; },
     async identityUpdate(id, name, textSignature) {
       demoIdentities = demoIdentities.map((i) => (i.id === id ? { ...i, name, textSignature } : i));

@@ -58,6 +58,17 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded }: {
         </div>
       )}
       {note && <p className="note">{note}</p>}
+      {content?.unsubscribe && (
+        <p className="note">
+          Ada tautan berhenti berlangganan.{" "}
+          <button className="link" onClick={() => {
+            const link = content.unsubscribe!;
+            backend.unsubscribe(link.url, link.oneClick)
+              .then(() => setNote("Berhenti berlangganan berhasil."))
+              .catch((e) => setNote(String(e)));
+          }}>Berhenti berlangganan</button>
+        </p>
+      )}
       {content?.receiptRequested && !receiptDone && (
         <p className="note receipt">
           Pengirim meminta tanda baca.{" "}

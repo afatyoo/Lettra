@@ -341,3 +341,15 @@ input, textarea { font: inherit; color: inherit; }
 .composer-options select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 2px 6px; }
 .composer-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 18px; background: var(--bg); font-size: 12px; }
 .receipt { display: flex; align-items: center; gap: 4px; }
+
+/* Label dan pencarian */
+.label-menu { position: absolute; right: 24px; top: 56px; z-index: 20; min-width: 210px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 16px 44px rgba(0, 0, 0, 0.22); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.label-item { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.label-pill { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+.label-new { display: flex; flex-direction: column; gap: 8px; }
+.label-colors { display: flex; gap: 6px; }
+.label-colors .swatch { width: 18px; height: 18px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
+.label-colors .swatch.on { border-color: var(--text); }
+.search-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 14px 0; }
+.search-chip { display: inline-flex; align-items: center; gap: 4px; background: var(--bg); border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; font-size: 11px; }
+.saved-search { display: flex; align-items: center; gap: 4px; }

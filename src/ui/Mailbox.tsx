@@ -4,7 +4,7 @@ import {
   IconFolder, IconInbox, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
   IconPaperclip, IconPlus, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
 } from "@tabler/icons-react";
-import type { Backend, Capabilities, Email, Opened, Snapshot, Status, View } from "../data/backend";
+import type { Backend, Capabilities, Email, LabelDef, Opened, SavedSearch, Snapshot, Status, View } from "../data/backend";
 import { Composer, draftKey, emptyDraft, escapeHtml, type Draft } from "./Composer";
 import { Avatar, Reader } from "./Reader";
 import { Contacts } from "./Contacts";
@@ -14,6 +14,10 @@ import { Toast } from "./Toast";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { clear as clearSelection, prune, range, selectAll, toggle, type Selection } from "./selection";
 import { shortcutAction } from "./shortcuts";
+import { LabelMenu } from "./LabelMenu";
+import { AdvancedSearch } from "./AdvancedSearch";
+import { chips as searchChips, formatSearch, parseSearch, type SearchFilter } from "./searchQuery";
+import { readableTextColor } from "./labels";
 import { SettingsDialog } from "./SettingsDialog";
 import { groupLabel, longTime, shortTime } from "./format";
 
@@ -56,6 +60,12 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
   const [folderMenu, setFolderMenu] = useState<{ x: number; y: number; id: string; name: string } | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [labelDefs, setLabelDefs] = useState<LabelDef[]>([]);
+  const [saved, setSaved] = useState<SavedSearch[]>([]);
+  const [labelMenu, setLabelMenu] = useState(false);
+  const [advOpen, setAdvOpen] = useState(false);
+  const [savingSearch, setSavingSearch] = useState(false);
+  const [searchName, setSearchName] = useState("");
   const viewRef = useRef(view);
   viewRef.current = view;
 
@@ -72,12 +82,16 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
   useEffect(() => {
     backend.capabilities().then(setCaps).catch(() => {});
   }, [backend]);
+  useEffect(() => {
+    backend.labelList().then(setLabelDefs).catch(() => {});
+    backend.savedSearches().then(setSaved).catch(() => {});
+  }, [backend, data]);
 
   useEffect(() => {
     if (!query.trim()) { setResults(null); return; }
     let live = true;
     const t = setTimeout(() => {
-      backend.search(query.trim())
+      backend.searchAdvanced(parseSearch(query))
         .then((r) => live && setResults(r))
         .catch((e) => { if (live) { setResults([]); setNotice(`Pencarian butuh koneksi. ${e}`); } });
     }, 300);
@@ -393,7 +407,32 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
             }} />
         ))}
 
-        {backend.labels.length > 0 && <>
+        <div className="section section-row">
+          <span>Label</span>
+          <button className="icon-btn" aria-label="Label baru" onClick={() => setLabelMenu(true)}><IconPlus size={14} /></button>
+        </div>
+        {labelDefs.map((l) => (
+          <div key={l.id} className="saved-search">
+            <button className={`nav-item ${view.label === l.id && !query ? "active" : ""}`} title={l.name}
+              onClick={() => go({ mailbox: null, label: l.id })}>
+              <IconBookmark size={17} style={{ color: l.color }} /> <span>{l.name}</span>
+            </button>
+            <button className="icon-btn" aria-label={`Hapus label ${l.name}`}
+              onClick={() => backend.labelDelete(l.id).then(() => setLabelDefs((old) => old.filter((x) => x.id !== l.id))).catch(fail)}>×</button>
+          </div>
+        ))}
+        {saved.length > 0 && <div className="section">Pencarian tersimpan</div>}
+        {saved.map((item) => (
+          <div key={item.id} className="saved-search">
+            <button className="nav-item" title={item.query} onClick={() => setQuery(item.query)}>
+              <IconSearch size={17} /> <span>{item.name}</span>
+            </button>
+            <button className="icon-btn" aria-label={`Hapus pencarian ${item.name}`}
+              onClick={() => backend.deleteSearch(item.id).then(() => setSaved((old) => old.filter((x) => x.id !== item.id))).catch(fail)}>×</button>
+          </div>
+        ))}
+
+        {false && <>
           <div className="section">Label</div>
           {backend.labels.map((l) => (
             <button key={l.id} className={`nav-item ${view.label === l.id && !query ? "active" : ""}`} title={l.name} onClick={() => go({ mailbox: null, label: l.id })}>
@@ -439,6 +478,9 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
             <input id="search" placeholder="Cari…" value={query} onChange={(e) => { setQuery(e.target.value); setNotice(""); }} />
             {query ? <button aria-label="Hapus pencarian" onClick={() => setQuery("")}><IconX size={14} /></button> : <kbd>⌘K</kbd>}
           </label>
+          <button className="icon-btn" aria-label="Filter" title="Pencarian lanjutan" onClick={() => setAdvOpen(true)}>
+            <IconFileText size={16} />
+          </button>
           <button className="icon-btn" aria-label="Sinkronkan" title="Sinkronkan" disabled={syncing}
             onClick={() => { setSyncing(true); backend.sync().catch(fail).finally(() => setSyncing(false)); }}>
             <IconRefresh size={16} className={syncing ? "spin" : ""} />
@@ -509,8 +551,14 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
                 </div>
                 <div className="card-subject">{m.subject || "(tanpa subjek)"}</div>
                 <div className="card-preview">{m.preview}</div>
-                {m.labels && m.labels.length > 0 && (
-                  <div className="pills">{m.labels.map((id) => { const l = backend.labels.find((x) => x.id === id); return l && <span key={id} className="pill" style={{ background: l.color, color: l.color === "#1d1f23" ? "#fff" : "#111" }}>{l.name}</span>; })}</div>
+                {(m.keywords ?? []).some((k) => k.startsWith("$label-")) && (
+                  <div className="pills">
+                    {(m.keywords ?? []).filter((k) => k.startsWith("$label-")).map((k) => {
+                      const slug = k.slice(7);
+                      const l = labelDefs.find((x) => x.id === slug);
+                      return <span key={k} className="pill" style={{ background: l?.color ?? "var(--text-3)", color: readableTextColor(l?.color ?? "#9aa0a9") }}>{l?.name ?? slug}</span>;
+                    })}
+                  </div>
                 )}
                 </div>
               </div>
@@ -535,6 +583,7 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
             <button className="tool primary" disabled={!selected} onClick={() => reply(false)} title="Balas (R)"><IconArrowBackUp size={16} /> <span>Balas</span></button>
             <button className="tool" disabled={!selected} onClick={() => reply(true)} title="Balas semua"><IconArrowBackUpDouble size={16} /> <span>Balas semua</span></button>
             <button className="tool" disabled={!selected} onClick={forward} title="Teruskan"><IconArrowForwardUp size={16} /> <span>Teruskan</span></button>
+            <button className="tool" disabled={!selected} onClick={() => setLabelMenu(true)} title="Label">Label</button>
             <span className="sep" />
             <button className="tool" disabled={!selected} onClick={() => selected && (act("seen", selected, false), setSelectedId(null))} title="Tandai belum dibaca"><IconMailOpened size={16} /></button>
             <button className="tool" disabled={!selected || !roleId("junk")} onClick={() => moveTo(roleId("junk"))} title="Spam"><IconAlertOctagon size={16} /></button>
@@ -588,6 +637,47 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
         )}
           </section>
         </>
+      )}
+
+      {query && (
+        <div className="search-chips">
+          {searchChips(parseSearch(query)).map((chip) => (
+            <span key={chip.key} className="search-chip">
+              {chip.text}
+              <button aria-label={`Hapus filter ${chip.text}`} onClick={() => {
+                const next = parseSearch(query);
+                delete (next as Record<string, unknown>)[chip.key];
+                setQuery(formatSearch(next));
+              }}>×</button>
+            </span>
+          ))}
+          {savingSearch ? (
+            <>
+              <input autoFocus aria-label="Nama pencarian" value={searchName} onChange={(e) => setSearchName(e.target.value)} />
+              <button className="link" onClick={() => {
+                backend.saveSearch(searchName, query).then((item) => { setSaved((old) => [...old, item]); setSavingSearch(false); setSearchName(""); }).catch(fail);
+              }}>Simpan</button>
+              <button className="link" onClick={() => setSavingSearch(false)}>Batal</button>
+            </>
+          ) : (
+            <button className="link" onClick={() => setSavingSearch(true)}>Simpan pencarian</button>
+          )}
+        </div>
+      )}
+
+      {labelMenu && (
+        <LabelMenu labels={labelDefs} selected={(selected ? selected.keywords ?? [] : []).filter((k) => k.startsWith("$label-")).map((k) => k.slice(7))}
+          onToggle={(slug, value) => {
+            const ids = targetIds(selected);
+            backend.labelApply(ids, slug, value).catch(fail);
+          }}
+          onCreate={(name, color) => backend.labelSave(name, color).then((def) => { setLabelDefs((old) => [...old, def]); })}
+          onClose={() => setLabelMenu(false)} />
+      )}
+
+      {advOpen && (
+        <AdvancedSearch initial={parseSearch(query)} folders={folders} labels={labelDefs}
+          onApply={(q) => { setQuery(q); setAdvOpen(false); }} onClose={() => setAdvOpen(false)} />
       )}
 
       {toast && <Toast message={toast.text} actionLabel={toast.undo ? "Urungkan" : undefined} onAction={toast.undo} onDone={() => setToast(null)} />}
