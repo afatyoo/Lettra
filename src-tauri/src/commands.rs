@@ -67,6 +67,7 @@ pub struct Opened {
     message_id: String,
     receipt_requested: bool,
     unsubscribe: Option<Unsubscribe>,
+    link_pairs: Vec<sanitize::LinkPair>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -267,6 +268,7 @@ pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bo
         message_id: body.message_id,
         receipt_requested: body.receipt_requested,
         unsubscribe: body.unsubscribe,
+        link_pairs: sanitize::link_pairs(&html),
     })
 }
 
@@ -404,6 +406,17 @@ fn safe_name(name: &str) -> String {
     if cleaned.is_empty() { "lampiran".into() } else { cleaned }
 }
 
+/// Nama berkas yang belum dipakai di folder itu, mis. `laporan.pdf`, `1-laporan.pdf`.
+fn unique_download_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let mut path = dir.join(name);
+    let mut n = 1;
+    while path.exists() {
+        path = dir.join(format!("{n}-{name}"));
+        n += 1;
+    }
+    path
+}
+
 /// Simpan ke folder Unduhan lalu tunjukkan di Finder atau Explorer. Berkas tidak dijalankan.
 #[tauri::command]
 pub async fn save_attachment(app: AppHandle, state: State<'_, AppState>, email_id: String, blob_id: String) -> Result<String, String> {
@@ -412,13 +425,7 @@ pub async fn save_attachment(app: AppHandle, state: State<'_, AppState>, email_i
     let att = body.attachments.into_iter().find(|x| x.blob_id == blob_id).ok_or("Lampiran tidak ditemukan")?;
     let data = a.session().await?.download(&att.blob_id, &safe_name(&att.name), &att.mime).await?;
     let dir = app.path().download_dir().map_err(|e| e.to_string())?;
-    let name = safe_name(&att.name);
-    let mut path = dir.join(&name);
-    let mut n = 1;
-    while path.exists() {
-        path = dir.join(format!("{n}-{name}"));
-        n += 1;
-    }
+    let path = unique_download_path(&dir, &safe_name(&att.name));
     std::fs::write(&path, data).map_err(|e| e.to_string())?;
     let _ = app.opener().reveal_item_in_dir(&path);
     Ok(path.display().to_string())
@@ -558,6 +565,211 @@ pub async fn send_receipt(app: AppHandle, state: State<'_, AppState>, email_id: 
     sync::run(&s, &a.db).await?;
     let _ = app.emit("changed", ());
     Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeaderLine {
+    name: String,
+    value: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailSource {
+    headers: Vec<HeaderLine>,
+    text: String,
+    truncated: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveAll {
+    folder: String,
+    count: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preview {
+    kind: String,
+    mime: String,
+    data: String,
+}
+
+/// Jenis pratinjau yang diizinkan untuk sebuah lampiran.
+pub fn preview_kind(mime: &str, size: u64) -> &'static str {
+    let m = mime.to_ascii_lowercase();
+    if sanitize::image_mime_ok(&m) {
+        return if size <= 5 * 1024 * 1024 { "image" } else { "none" };
+    }
+    let teks = matches!(m.as_str(), "text/plain" | "text/csv" | "application/json");
+    if teks && size <= 200 * 1024 {
+        "text"
+    } else {
+        "none"
+    }
+}
+
+async fn email_blob_id(a: &Active, id: &str) -> Result<String, String> {
+    let s = a.session().await?;
+    let r = s.call("Email/get", json!({ "ids": [id], "properties": ["blobId"] })).await?;
+    r["list"]
+        .get(0)
+        .and_then(|v| v["blobId"].as_str())
+        .map(str::to_string)
+        .ok_or_else(|| "Email tidak ditemukan di server".to_string())
+}
+
+fn subject_of(a: &Active, id: &str) -> String {
+    a.db.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .email(id)
+        .ok()
+        .flatten()
+        .map(|m| m.subject)
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn save_eml(app: AppHandle, state: State<'_, AppState>, email_id: String) -> Result<String, String> {
+    let a = active(&state)?;
+    let blob = email_blob_id(&a, &email_id).await?;
+    let data = a.session().await?.download(&blob, "mail.eml", "message/rfc822").await?;
+    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    let subject = subject_of(&a, &email_id);
+    let base = if subject.trim().is_empty() { "email".to_string() } else { safe_name(&subject) };
+    let path = unique_download_path(&dir, &format!("{base}.eml"));
+    std::fs::write(&path, data).map_err(|e| e.to_string())?;
+    let _ = app.opener().reveal_item_in_dir(&path);
+    Ok(path.display().to_string())
+}
+
+#[tauri::command]
+pub async fn email_source(state: State<'_, AppState>, email_id: String) -> Result<EmailSource, String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    let r = s
+        .call("Email/get", json!({ "ids": [email_id.clone()], "properties": ["headers"] }))
+        .await?;
+    let headers: Vec<HeaderLine> = r["list"]
+        .get(0)
+        .and_then(|v| v["headers"].as_array())
+        .into_iter()
+        .flatten()
+        .map(|h| HeaderLine {
+            name: h["name"].as_str().unwrap_or_default().to_string(),
+            value: h["value"].as_str().unwrap_or_default().trim_start().to_string(),
+        })
+        .collect();
+    let blob = email_blob_id(&a, &email_id).await?;
+    let raw = s.download(&blob, "mail.eml", "message/rfc822").await?;
+    let truncated = raw.len() > 200_000;
+    let slice = if truncated { &raw[..200_000] } else { &raw[..] };
+    Ok(EmailSource { headers, text: String::from_utf8_lossy(slice).to_string(), truncated })
+}
+
+#[tauri::command]
+pub async fn save_all_attachments(app: AppHandle, state: State<'_, AppState>, email_id: String) -> Result<SaveAll, String> {
+    let a = active(&state)?;
+    let body = a.db.lock().unwrap_or_else(|p| p.into_inner()).body(&email_id)?.ok_or("Email belum dibuka")?;
+    let list: Vec<_> = body.attachments.into_iter().filter(|x| x.cid.is_none()).collect();
+    if list.is_empty() {
+        return Err("Email ini tidak punya lampiran".into());
+    }
+    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    let subject = subject_of(&a, &email_id);
+    let base = if subject.trim().is_empty() { "email".to_string() } else { safe_name(&subject) };
+    let mut folder = dir.join(&base);
+    let mut n = 1;
+    while folder.exists() {
+        folder = dir.join(format!("{n}-{base}"));
+        n += 1;
+    }
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let s = a.session().await?;
+    let mut count = 0usize;
+    let mut dilewati = 0usize;
+    for att in list {
+        if att.size > 100 * 1024 * 1024 {
+            dilewati += 1;
+            continue;
+        }
+        let data = match s.download(&att.blob_id, &safe_name(&att.name), &att.mime).await {
+            Ok(d) => d,
+            Err(_) => { dilewati += 1; continue }
+        };
+        let path = unique_download_path(&folder, &safe_name(&att.name));
+        if std::fs::write(&path, data).is_ok() {
+            count += 1;
+        } else {
+            dilewati += 1;
+        }
+    }
+    if count == 0 {
+        return Err(format!("Tidak ada lampiran yang tersimpan ({dilewati} dilewati)"));
+    }
+    let _ = app.opener().reveal_item_in_dir(&folder);
+    Ok(SaveAll { folder: folder.display().to_string(), count })
+}
+
+#[tauri::command]
+pub async fn attachment_preview(state: State<'_, AppState>, email_id: String, blob_id: String) -> Result<Preview, String> {
+    let a = active(&state)?;
+    let body = a.db.lock().unwrap_or_else(|p| p.into_inner()).body(&email_id)?.ok_or("Email belum dibuka")?;
+    let att = body.attachments.into_iter().find(|x| x.blob_id == blob_id).ok_or("Lampiran tidak ditemukan")?;
+    let kind = preview_kind(&att.mime, att.size);
+    if kind == "none" {
+        return Ok(Preview { kind: kind.into(), mime: att.mime, data: String::new() });
+    }
+    let data = a.session().await?.download(&att.blob_id, &safe_name(&att.name), &att.mime).await?;
+    let isi = if kind == "image" {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        format!("data:{};base64,{}", att.mime, STANDARD.encode(&data))
+    } else {
+        String::from_utf8_lossy(&data).to_string()
+    };
+    Ok(Preview { kind: kind.into(), mime: att.mime, data: isi })
+}
+
+fn trusted_of(a: &Active) -> Vec<String> {
+    a.db.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .meta("trustedSenders")
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn trusted_senders(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let a = active(&state)?;
+    Ok(trusted_of(&a))
+}
+
+#[tauri::command]
+pub fn trust_sender(state: State<'_, AppState>, email: String, trusted: bool) -> Result<Vec<String>, String> {
+    let alamat = email.trim().to_lowercase();
+    let valid = alamat.split_once('@').is_some_and(|(u, d)| !u.is_empty() && !d.is_empty() && !alamat.contains(char::is_whitespace));
+    if !valid {
+        return Err("Alamat email tidak valid".into());
+    }
+    let a = active(&state)?;
+    let mut list = trusted_of(&a);
+    if trusted {
+        if !list.contains(&alamat) {
+            if list.len() >= 500 {
+                return Err("Daftar pengirim tepercaya sudah penuh".into());
+            }
+            list.push(alamat);
+        }
+    } else {
+        list.retain(|x| x != &alamat);
+    }
+    let raw = serde_json::to_string(&list).map_err(|e| e.to_string())?;
+    a.db.lock().unwrap_or_else(|p| p.into_inner()).set_meta("trustedSenders", &raw)?;
+    Ok(list)
 }
 
 fn labels_of(a: &Active) -> Vec<LabelDef> {
