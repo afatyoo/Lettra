@@ -1,8 +1,9 @@
 use crate::account::{self, Account, Active};
 use crate::jmap::Error;
 use crate::ops::{self, Outgoing};
+use crate::contacts::{Contact, ContactInput};
 use crate::store::{Attachment, Email, Mailbox};
-use crate::{auth, discovery, sanitize, sync};
+use crate::{auth, contacts, discovery, jmap, sanitize, sync};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -87,13 +88,20 @@ async fn refresh(app: &AppHandle, a: &Active) {
         let s = a.session().await?;
         let problems = ops::flush(&s, &a.db).await?;
         let fresh = sync::run(&s, &a.db).await?;
-        Ok::<_, Error>((problems, fresh))
+        // Kegagalan buku alamat tidak boleh menutupi hasil email.
+        let contact_problem = contacts::sync(&s, &a.db).await.err().map(|e| e.to_string());
+        Ok::<_, Error>((problems, fresh, contact_problem))
     }
     .await;
     match result {
-        Ok((problems, fresh)) => {
+        Ok((problems, fresh, contact_problem)) => {
             notify(app, a, &fresh);
-            status(app, problems.first().map(|m| Error::Rejected(m.clone())).as_ref());
+            let mail_problem = problems.first().cloned();
+            let shown = match mail_problem {
+                Some(m) => Some(Error::Rejected(m)),
+                None => contact_problem.map(Error::Rejected),
+            };
+            status(app, shown.as_ref());
         }
         Err(e) => status(app, Some(&e)),
     }
@@ -208,7 +216,14 @@ pub fn snapshot(state: State<'_, AppState>, mailbox: Option<String>, starred: bo
             error: o.error,
         })
         .collect();
-    Ok(Snapshot { folders, emails, outbox, addresses: db.addresses()? })
+    let mut addresses: Vec<String> = db.contact_emails()?;
+    let mut seen: std::collections::HashSet<String> = addresses.iter().map(|a| a.to_lowercase()).collect();
+    for addr in db.addresses()? {
+        if seen.insert(addr.to_lowercase()) {
+            addresses.push(addr);
+        }
+    }
+    Ok(Snapshot { folders, emails, outbox, addresses })
 }
 
 #[tauri::command]
@@ -395,6 +410,72 @@ pub fn open_link(app: AppHandle, url: String) -> Result<(), String> {
         return Err("Jenis tautan ini tidak dibuka".into());
     }
     app.opener().open_url(parsed.as_str(), None::<&str>).map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Capabilities {
+    contacts: bool,
+    calendars: bool,
+    vacation: bool,
+}
+
+fn cached_caps(a: &Active) -> Option<Capabilities> {
+    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    let raw = db.meta("capabilities").ok().flatten()?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    Some(Capabilities {
+        contacts: v["contacts"].as_bool().unwrap_or(false),
+        calendars: v["calendars"].as_bool().unwrap_or(false),
+        vacation: v["vacation"].as_bool().unwrap_or(false),
+    })
+}
+
+/// Kapabilitas server. Tanpa koneksi memakai jawaban terakhir yang disimpan.
+#[tauri::command]
+pub async fn capabilities(state: State<'_, AppState>) -> Result<Capabilities, String> {
+    let a = active(&state)?;
+    let caps = match a.session().await {
+        Ok(s) => Capabilities {
+            contacts: s.supports(jmap::CONTACTS),
+            calendars: s.supports(jmap::CALENDARS),
+            vacation: s.supports(jmap::VACATION),
+        },
+        Err(_) => return Ok(cached_caps(&a).unwrap_or(Capabilities { contacts: false, calendars: false, vacation: false })),
+    };
+    let raw = json!({ "contacts": caps.contacts, "calendars": caps.calendars, "vacation": caps.vacation }).to_string();
+    a.db.lock().unwrap_or_else(|p| p.into_inner()).set_meta("capabilities", &raw)?;
+    Ok(caps)
+}
+
+fn contact_account(s: &jmap::Session) -> String {
+    s.account_for(jmap::CONTACTS).unwrap_or(&s.account_id).to_string()
+}
+
+#[tauri::command]
+pub fn contacts_list(state: State<'_, AppState>, query: Option<String>) -> Result<Vec<Contact>, String> {
+    let a = active(&state)?;
+    a.db.lock().unwrap_or_else(|p| p.into_inner()).contacts(query.as_deref())
+}
+
+#[tauri::command]
+pub async fn contact_save(app: AppHandle, state: State<'_, AppState>, input: ContactInput) -> Result<Contact, String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    let account = contact_account(&s);
+    let contact = contacts::save(&s, &a.db, &account, &input).await?;
+    let _ = app.emit("changed", ());
+    Ok(contact)
+}
+
+#[tauri::command]
+pub async fn contact_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    let account = contact_account(&s);
+    contacts::delete(&s, &a.db, &account, &id).await?;
+    let _ = app.emit("changed", ());
+    Ok(())
 }
 
 /// Setelan yang disimpan per akun di tabel `meta`.
