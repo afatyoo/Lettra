@@ -30,7 +30,7 @@ const REPEAT_OPTIONS: { value: string; text: string }[] = [
 ];
 
 function jam(occurrence: Occurrence): string {
-  if (occurrence.all_day) return "";
+  if (occurrence.allDay) return "";
   const d = new Date(occurrence.startUtc);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
@@ -39,7 +39,7 @@ function rentangTeks(occurrence: Occurrence): string {
   const mulai = new Date(occurrence.startUtc);
   const selesai = new Date(occurrence.endUtc);
   const tanggal = mulai.toLocaleDateString("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
-  if (occurrence.all_day) return `${tanggal} · sepanjang hari`;
+  if (occurrence.allDay) return `${tanggal} · sepanjang hari`;
   const akhir = selesai.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
   return `${tanggal} · ${jam(occurrence)}–${akhir}`;
 }
@@ -85,7 +85,7 @@ export function Calendar({ backend }: { backend: Backend }) {
   }
 
   function formBaru(): FormState {
-    const tulis = calendars.find((c) => c.can_write) ?? calendars[0];
+    const tulis = calendars.find((c) => c.canWrite) ?? calendars[0];
     const mulai = new Date(selected.getFullYear(), selected.getMonth(), selected.getDate(), 9, 0);
     const selesai = new Date(mulai.getTime() + 60 * 60 * 1000);
     return {
@@ -111,7 +111,7 @@ export function Calendar({ backend }: { backend: Backend }) {
     setForm({
       id: occurrence.eventId,
       title: occurrence.title,
-      allDay: occurrence.all_day,
+      allDay: occurrence.allDay,
       startDate: toDateInput(mulai),
       startTime: toTimeInput(mulai),
       endDate: toDateInput(selesai),
@@ -216,7 +216,7 @@ export function Calendar({ backend }: { backend: Backend }) {
                     onClick={(e) => { e.stopPropagation(); setDetail(occurrence); setConfirm(false); setError(""); }}
                     onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); setDetail(occurrence); } }}>
                     <span className="cal-dot" style={{ background: occurrence.color ?? "var(--accent)" }} />
-                    {!occurrence.all_day && <span className="cal-chip-time">{jam(occurrence)}</span>}
+                    {!occurrence.allDay && <span className="cal-chip-time">{jam(occurrence)}</span>}
                     <span className="cal-chip-title">{occurrence.title}</span>
                   </span>
                 ))}
@@ -236,7 +236,7 @@ export function Calendar({ backend }: { backend: Backend }) {
             <span className="cal-dot" style={{ background: occurrence.color ?? "var(--accent)" }} />
             <span>
               <b>{occurrence.title}</b>
-              <small>{occurrence.all_day ? "Sepanjang hari" : `${jam(occurrence)} · ${new Date(occurrence.endUtc).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}`}</small>
+              <small>{occurrence.allDay ? "Sepanjang hari" : `${jam(occurrence)} · ${new Date(occurrence.endUtc).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}`}</small>
             </span>
           </button>
         ))}
@@ -336,7 +336,7 @@ export function Calendar({ backend }: { backend: Backend }) {
               <div className="field">
                 <label htmlFor="ev-cal">Kalender</label>
                 <select id="ev-cal" value={form.calendarId} onChange={(e) => setForm({ ...form, calendarId: e.target.value })}>
-                  {calendars.filter((c) => c.can_write).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  {calendars.filter((c) => c.canWrite).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                 </select>
               </div>
               <div className="field">

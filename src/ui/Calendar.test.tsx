@@ -58,9 +58,12 @@ describe("Calendar", () => {
       occurrence("Rapat tiga", hari, 11),
       occurrence("Rapat empat", hari, 13),
     ]);
-    expect(await screen.findByText("Rapat satu")).toBeTruthy();
+    expect((await screen.findAllByText("Rapat satu")).length).toBeGreaterThan(0);
     expect(screen.getByText("+1 lagi")).toBeTruthy();
-    expect(screen.queryByText("Rapat empat")).toBeNull();
+    // Kotak tanggal hanya memuat 3 chip. Panel agenda di kanan memang memuat semuanya.
+    const chip = Array.from(document.querySelectorAll(".cal-chip-title")).map((el) => el.textContent);
+    expect(chip).toEqual(["Rapat satu", "Rapat dua", "Rapat tiga"]);
+    expect(document.querySelectorAll(".cal-agenda-item")).toHaveLength(4);
   });
 
   it("tombol bulan berikutnya memuat rentang baru", async () => {
@@ -105,7 +108,7 @@ describe("Calendar", () => {
 
   it("hapus butuh dua klik", async () => {
     const backend = setup([occurrence("Rapat satu", new Date(), 9)]);
-    fireEvent.click(await screen.findByText("Rapat satu"));
+    fireEvent.click((await screen.findAllByText("Rapat satu"))[0]);
     fireEvent.click(screen.getByRole("button", { name: /Hapus$/ }));
     expect(backend.deleteEvent).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Ya, hapus" }));

@@ -21,7 +21,7 @@ function setup(folder: Folder = buatan, over: { onRename?: () => Promise<void>; 
 describe("FolderRow", () => {
   it("membuka folder saat baris diklik", () => {
     const props = setup();
-    fireEvent.click(screen.getByRole("button", { name: /Proyek/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Proyek/ }));
     expect(props.onOpen).toHaveBeenCalled();
   });
 

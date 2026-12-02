@@ -127,8 +127,6 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
     }).catch(() => {});
   }, [backend]);
 
-  const identitas = identities.find((i) => i.id === fromId) ?? identities[0] ?? null;
-
   /** Ganti blok tanda tangan saja, teks yang sudah diketik tidak disentuh. */
   function pasangTandaTangan(teks: string) {
     const el = editor.current;

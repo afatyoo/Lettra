@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { IconFolder, IconMoreHoriz } from "@tabler/icons-react";
+import { IconFolder, IconDots } from "@tabler/icons-react";
 import type { Folder } from "../data/backend";
 
 /**
@@ -82,7 +82,7 @@ export function FolderRow({ folder, active, onOpen, onRename, onDelete }: {
       {bisaUbah && (
         <button className="folder-more icon-btn" aria-label={`Menu ${folder.name}`}
           onClick={() => setMode(mode === "menu" ? "idle" : "menu")}>
-          <IconMoreHoriz size={15} />
+          <IconDots size={15} />
         </button>
       )}
       {bisaUbah && mode === "menu" && (

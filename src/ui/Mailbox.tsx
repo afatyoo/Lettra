@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  IconAddressBook, IconAlertOctagon, IconCalendar, IconArchive, IconArrowBackUp, IconArrowBackUpDouble, IconArrowForwardUp, IconBookmark, IconFileText,
-  IconFolder, IconInbox, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
+  IconAddressBook, IconAlertOctagon, IconCalendar, IconArchive, IconArrowBackUp, IconArrowBackUpDouble, IconArrowForwardUp, IconBookmark, IconFileText, IconInbox, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
   IconPaperclip, IconPlus, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
 } from "@tabler/icons-react";
 import type { Backend, Capabilities, Email, LabelDef, Opened, SavedSearch, Snapshot, Status, View } from "../data/backend";
@@ -16,7 +15,7 @@ import { clear as clearSelection, prune, range, selectAll, toggle, type Selectio
 import { shortcutAction } from "./shortcuts";
 import { LabelMenu } from "./LabelMenu";
 import { AdvancedSearch } from "./AdvancedSearch";
-import { chips as searchChips, formatSearch, parseSearch, type SearchFilter } from "./searchQuery";
+import { chips as searchChips, formatSearch, parseSearch } from "./searchQuery";
 import { readableTextColor } from "./labels";
 import { SettingsDialog } from "./SettingsDialog";
 import { groupLabel, longTime, shortTime } from "./format";
@@ -46,7 +45,7 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
   const [signature, setSignature] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
-  const [confirm, setConfirm] = useState<"destroy" | "logout" | null>(null);
+  const [confirm, setConfirm] = useState<"destroy" | "destroyBulk" | "logout" | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [limit, setLimit] = useState(500);
   const [section, setSection] = useState<"mail" | "contacts" | "calendar">("mail");

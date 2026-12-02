@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { folders as sampleFolders, labels as sampleLabels, messages as sampleMessages, type Label } from "./sample";
+import { folders as sampleFolders, messages as sampleMessages, type Label } from "./sample";
 
 export type Folder = { id: string; name: string; role: string | null; unread: number; total: number };
 
@@ -11,7 +11,7 @@ export type Email = {
 };
 
 export type Attachment = { blobId: string; name: string; mime: string; size: number; cid?: string };
-export type Opened = { html: string; text: string; links: string[]; hasRemote: boolean; attachments: Attachment[]; messageId: string; receiptRequested?: boolean };
+export type Opened = { html: string; text: string; links: string[]; hasRemote: boolean; attachments: Attachment[]; messageId: string; receiptRequested?: boolean; unsubscribe?: { url: string; oneClick: boolean } | null };
 export type Pending = { id: number; to: string; subject: string; error: string | null };
 export type View = { mailbox: string | null; starred?: boolean; label?: string };
 export type Snapshot = { folders: Folder[]; emails: Email[]; outbox: Pending[]; addresses: string[] };
@@ -31,7 +31,7 @@ export type SavedSearch = { id: string; name: string; query: string };
 export type Unsubscribe = { url: string; oneClick: boolean };
 export type SearchFilter = { text: string; from?: string; to?: string; subject?: string; hasAttachment?: boolean; unread?: boolean; flagged?: boolean; before?: string; after?: string; folder?: string; label?: string; minSizeKb?: number };
 export type Identity = { id: string; name: string; email: string; replyTo: string; textSignature: string };
-export type Outgoing = { to: string; cc: string; bcc: string; subject: string; html: string; text: string; inReplyTo: string | null; attachments: Upload[] };
+export type Outgoing = { to: string; cc: string; bcc: string; subject: string; html: string; text: string; inReplyTo: string | null; attachments: Upload[]; identityId?: string | null; holdSeconds?: number; requestReceipt?: boolean; priority?: string; replyTo?: string };
 export type Status = { offline: boolean; needLogin: boolean; message: string | null };
 export type Action = "flag" | "seen" | "move" | "destroy";
 
@@ -171,7 +171,7 @@ export function demoBackend(): Backend {
     { id: "k5", name: "Andi Pratama", emails: [{ value: "andi@contoh.test" }], phones: [], organization: "PT Lain", addressBookId: "b" },
   ];
 
-  let demoFolders: Folder[] = sampleFolders.map((f) => ({ ...f }));
+  let demoFolders: Folder[] = sampleFolders.map((f) => ({ ...f, total: 0 }));
   let demoLabels: LabelDef[] = [
     { id: "proyek", name: "Proyek", color: "#4f6bed" },
     { id: "penting", name: "Penting", color: "#d1435b" },

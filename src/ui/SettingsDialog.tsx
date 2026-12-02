@@ -38,7 +38,6 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
   const [identities, setIdentities] = useState<Identity[]>([]);
   const [identityId, setIdentityId] = useState("");
   const [identityName, setIdentityName] = useState("");
-  const [identitySig, setIdentitySig] = useState("");
   const [hold, setHold] = useState(0);
   const dialog = useRef<HTMLDivElement>(null);
 
@@ -54,6 +53,20 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
   useEffect(() => {
     if (section === "tentang" && !version) backend.version().then(setVersion).catch(() => setVersion("tidak diketahui"));
   }, [section, version, backend]);
+
+  useEffect(() => {
+    // Backend tiruan pada test lama belum punya identities(); panggil dengan aman.
+    const ambil = backend.identities;
+    if (!ambil) return;
+    ambil.call(backend).then((list) => {
+      setIdentities(list);
+      const first = list[0];
+      if (!first) return;
+      setIdentityId(first.id);
+      setIdentityName(first.name);
+      if (list.length > 1 && first.textSignature) setDraft(first.textSignature);
+    }).catch(() => {});
+  }, [backend]);
 
   useEffect(() => {
     // Backend tiruan pada test lama belum punya capabilities(); panggil dengan aman.
@@ -98,7 +111,7 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
     try {
       if (identities.length > 1) {
         const updated = await backend.identityUpdate(identityId, identityName, draft);
-        setIdentitySig(updated.textSignature);
+        setDraft(updated.textSignature);
       } else {
         await backend.setSetting("signature", draft);
       }
@@ -159,7 +172,6 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
                     if (!next) return;
                     setIdentityId(next.id);
                     setIdentityName(next.name);
-                    setIdentitySig(next.textSignature);
                     setDraft(next.textSignature);
                     setSaved(false);
                   }}>
