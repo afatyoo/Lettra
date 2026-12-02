@@ -1,6 +1,7 @@
 pub mod account;
 pub mod auth;
 mod commands;
+pub mod contacts;
 pub mod discovery;
 pub mod jmap;
 pub mod ops;
@@ -26,6 +27,10 @@ pub fn run() {
             commands::outbox_action,
             commands::load_older,
             commands::thread_emails,
+            commands::capabilities,
+            commands::contacts_list,
+            commands::contact_save,
+            commands::contact_delete,
             commands::save_draft,
             commands::discard_draft,
             commands::search,

@@ -89,6 +89,9 @@ const MIGRATIONS: &[&str] = &[
      CREATE TABLE IF NOT EXISTS bodies(email_id TEXT PRIMARY KEY, data TEXT NOT NULL);
      CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
      CREATE TABLE IF NOT EXISTS ops(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT NOT NULL, error TEXT);",
+    // 2: buku alamat, cache dari server (isi sebenarnya ada di server).
+    "CREATE TABLE IF NOT EXISTS contacts(id TEXT PRIMARY KEY, sort_name TEXT NOT NULL, data TEXT NOT NULL);
+     CREATE INDEX IF NOT EXISTS contacts_sort ON contacts(sort_name);",
 ];
 
 fn user_version(db: &Connection) -> Result<i64> {
@@ -238,6 +241,78 @@ impl Store {
     }
 
     /// Alamat yang pernah muncul di cache, untuk saran penerima.
+    pub fn replace_contacts(&mut self, list: &[crate::contacts::Contact]) -> Result<()> {
+        let tx = self.db.transaction().map_err(e)?;
+        tx.execute("DELETE FROM contacts", []).map_err(e)?;
+        for c in list {
+            let data = serde_json::to_string(c).map_err(e)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO contacts(id, sort_name, data) VALUES(?1, ?2, ?3)",
+                params![c.id, crate::contacts::sort_key(&c.name), data],
+            )
+            .map_err(e)?;
+        }
+        tx.commit().map_err(e)
+    }
+
+    pub fn upsert_contacts(&mut self, list: &[crate::contacts::Contact]) -> Result<()> {
+        let tx = self.db.transaction().map_err(e)?;
+        for c in list {
+            let data = serde_json::to_string(c).map_err(e)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO contacts(id, sort_name, data) VALUES(?1, ?2, ?3)",
+                params![c.id, crate::contacts::sort_key(&c.name), data],
+            )
+            .map_err(e)?;
+        }
+        tx.commit().map_err(e)
+    }
+
+    pub fn delete_contacts(&mut self, ids: &[String]) -> Result<()> {
+        let tx = self.db.transaction().map_err(e)?;
+        for id in ids {
+            tx.execute("DELETE FROM contacts WHERE id=?1", params![id]).map_err(e)?;
+        }
+        tx.commit().map_err(e)
+    }
+
+    pub fn clear_contacts(&mut self) -> Result<()> {
+        self.db.execute("DELETE FROM contacts", []).map_err(e)?;
+        Ok(())
+    }
+
+    /// Cari kontak berdasarkan nama, email, atau organisasi (tanpa beda huruf besar-kecil).
+    pub fn contacts(&self, query: Option<&str>) -> Result<Vec<crate::contacts::Contact>> {
+        let all: Vec<crate::contacts::Contact> = self.rows("SELECT data FROM contacts ORDER BY sort_name", [])?;
+        let Some(q) = query.map(str::trim).filter(|q| !q.is_empty()) else { return Ok(all) };
+        let q = q.to_lowercase();
+        Ok(all
+            .into_iter()
+            .filter(|c| {
+                c.name.to_lowercase().contains(&q)
+                    || c.organization.to_lowercase().contains(&q)
+                    || c.emails.iter().any(|e| e.value.to_lowercase().contains(&q))
+                    || c.phones.iter().any(|p| p.value.to_lowercase().contains(&q))
+            })
+            .collect())
+    }
+
+    /// Alamat email kontak, unik tanpa beda huruf, urut nama.
+    pub fn contact_emails(&self) -> Result<Vec<String>> {
+        let list: Vec<crate::contacts::Contact> = self.rows("SELECT data FROM contacts ORDER BY sort_name", [])?;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for c in list {
+            for e in c.emails {
+                let key = e.value.to_lowercase();
+                if !key.is_empty() && seen.insert(key) {
+                    out.push(e.value);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     pub fn addresses(&self) -> Result<Vec<String>> {
         let all: Vec<Email> = self.rows("SELECT data FROM emails ORDER BY received_at DESC LIMIT 2000", [])?;
         let mut out: Vec<String> = Vec::new();
@@ -427,5 +502,27 @@ mod tests {
         assert_eq!(version(&db), 1, "langkah 1 tersimpan");
         assert!(db.prepare("SELECT 1 FROM b").is_err(), "langkah 2 tidak setengah jalan");
         assert!(migrate(&mut db, &steps[..1]).is_ok());
+    }
+
+    #[test]
+    fn migrasi_kedua_menambah_tabel_kontak_tanpa_menghapus_antrean() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v1.db");
+        {
+            // Database yang baru menjalankan migrasi pertama.
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(OLD_SCHEMA).unwrap();
+            db.execute_batch("CREATE INDEX email_mailbox_m ON email_mailbox(mailbox_id);").unwrap();
+            db.pragma_update(None, "user_version", 1).unwrap();
+            db.execute("INSERT INTO ops(kind, payload) VALUES('send', '{\"subject\":\"tetap ada\"}')", []).unwrap();
+            db.execute("INSERT INTO meta VALUES('signature', 'Salam')", []).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(version(&s.db), MIGRATIONS.len() as i64);
+        assert_eq!(MIGRATIONS.len(), 2);
+        assert_eq!(s.ops().unwrap()[0].payload["subject"], "tetap ada");
+        assert_eq!(s.meta("signature").unwrap().as_deref(), Some("Salam"));
+        assert!(s.contacts(None).unwrap().is_empty());
+        assert!(dir.path().join("v1.db.bak-v1").exists(), "cadangan sebelum migrasi kedua");
     }
 }
