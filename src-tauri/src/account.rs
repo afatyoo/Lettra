@@ -61,17 +61,38 @@ pub fn restore(dir: &Path) -> Result<Option<Arc<Active>>, String> {
     Ok(Some(open(dir, account, None)?))
 }
 
-pub fn sign_out(dir: &Path, email: &str) -> Result<(), String> {
-    token_store::delete(email)?;
+fn remove_if_exists(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Hapus semua data lokal akun: berkas akun, database beserta berkas WAL dan SHM, dan cadangan
+/// migrasi (`<db>.bak-v<angka>`). Cadangan itu salinan utuh database (email dan isinya), jadi harus
+/// ikut hilang saat keluar. Berkas akun lain atau yang namanya hanya mirip tidak disentuh.
+pub fn remove_local_data(dir: &Path, email: &str) -> Result<(), String> {
     let db = db_file(dir, email);
     for f in [account_file(dir), db.clone(), db.with_extension("db-wal"), db.with_extension("db-shm")] {
-        match std::fs::remove_file(&f) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.to_string()),
+        remove_if_exists(&f)?;
+    }
+    let Some(nama) = db.file_name().and_then(|n| n.to_str()).map(str::to_string) else { return Ok(()) };
+    let awalan = format!("{nama}.bak-v");
+    let Ok(isi) = std::fs::read_dir(dir) else { return Ok(()) };
+    for entri in isi.flatten() {
+        let berkas = entri.file_name().to_string_lossy().to_string();
+        let angka = berkas.strip_prefix(&awalan).unwrap_or("");
+        if !angka.is_empty() && angka.chars().all(|c| c.is_ascii_digit()) {
+            remove_if_exists(&entri.path())?;
         }
     }
     Ok(())
+}
+
+pub fn sign_out(dir: &Path, email: &str) -> Result<(), String> {
+    token_store::delete(email)?;
+    remove_local_data(dir, email)
 }
 
 impl Active {
@@ -101,5 +122,45 @@ impl Active {
             }
             other => other,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn buat(dir: &Path, nama: &str) {
+        std::fs::write(dir.join(nama), b"x").unwrap();
+    }
+
+    #[test]
+    fn keluar_menghapus_semua_data_lokal_akun_itu_termasuk_cadangan_migrasi() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        for f in ["budi_contoh_test.db", "budi_contoh_test.db-wal", "budi_contoh_test.db-shm", "budi_contoh_test.db.bak-v0", "budi_contoh_test.db.bak-v1", "budi_contoh_test.db.bak-v12", "account.json"] {
+            buat(d, f);
+        }
+        remove_local_data(d, "budi@contoh.test").unwrap();
+        let sisa: Vec<String> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+        assert!(sisa.is_empty(), "masih ada: {sisa:?}");
+    }
+
+    #[test]
+    fn keluar_tidak_menyentuh_data_akun_lain_atau_berkas_yang_namanya_mirip() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        for f in ["budi_contoh_test.db", "budi_contoh_test.db.bak-v0", "sari_contoh_test.db", "sari_contoh_test.db.bak-v0", "budi_contoh_test.db.bak-v0.txt", "budi_contoh_test2.db", "budi_contoh_test.db.bak-vx"] {
+            buat(d, f);
+        }
+        remove_local_data(d, "budi@contoh.test").unwrap();
+        let mut sisa: Vec<String> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+        sisa.sort();
+        assert_eq!(sisa, ["budi_contoh_test.db.bak-v0.txt", "budi_contoh_test.db.bak-vx", "budi_contoh_test2.db", "sari_contoh_test.db", "sari_contoh_test.db.bak-v0"]);
+    }
+
+    #[test]
+    fn keluar_tanpa_data_lokal_tidak_error() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(remove_local_data(dir.path(), "tidak@ada.test").is_ok());
     }
 }
