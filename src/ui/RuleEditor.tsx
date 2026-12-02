@@ -82,8 +82,9 @@ export function RuleEditor({ rule, folders, labels, onSave, onClose }: {
                 onChange={(e) => {
                   const field = e.target.value;
                   if (field === "hasAttachment") { ubahKondisi(index, { field: "hasAttachment" }); return; }
-                  if (field === "sizeOver") { ubahKondisi(index, { field: "sizeOver", value: kondisi.value }); return; }
-                  ubahKondisi(index, { field: field as "from" | "to" | "subject", op: "contains", value: kondisi.value });
+                  const nilai = "value" in kondisi ? kondisi.value : "";
+                  if (field === "sizeOver") { ubahKondisi(index, { field: "sizeOver", value: nilai }); return; }
+                  ubahKondisi(index, { field: field as "from" | "to" | "subject", op: "contains", value: nilai });
                 }}>
                 {FIELDS.map((f) => <option key={f.value} value={f.value}>{f.text}</option>)}
               </select>

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { IconBell, IconDatabase, IconFilter, IconInfoCircle, IconPencil, IconPlane, IconSend, IconSettings, IconUser, IconX } from "@tabler/icons-react";
-import type { Backend, Capabilities, Folder, LabelDef, QuotaInfo, Rule, SieveState, Vacation } from "../data/backend";
+import type { Backend, Capabilities, Folder, Identity, LabelDef, QuotaInfo, Rule, SieveState, Vacation } from "../data/backend";
 import { RuleEditor } from "./RuleEditor";
 import { formatBytes } from "./format";
 
@@ -101,6 +101,21 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
       .then((v) => { setLibur(v); setLiburDraft(v); })
       .catch((e) => setLiburError(String(e)));
   }, [section, libur, backend]);
+
+  useEffect(() => {
+    // Aturan di server dimuat sekali saat tab dibuka, bersama folder dan label untuk editornya.
+    if (section !== "aturan" || sieve) return;
+    backend.sieveGet()
+      .then((s) => { setSieve(s); setSieveRules(s.rules); setSieveDirty(false); setSieveError(""); })
+      .catch((e) => setSieveError(String(e)));
+    backend.snapshot({ mailbox: null }, 1).then((s) => setSieveFolders(s.folders)).catch(() => {});
+    backend.labelList().then(setSieveLabels).catch(() => {});
+  }, [section, sieve, backend]);
+
+  useEffect(() => {
+    if (section !== "penyimpanan" || quotas) return;
+    backend.quota().then(setQuotas).catch((e) => setQuotaError(String(e)));
+  }, [section, quotas, backend]);
 
   /** Tanggal dari layar (YYYY-MM-DD) menjadi UTC sesuai kontrak server. */
   function keUtc(tanggal: string, akhirHari: boolean): string | null {
