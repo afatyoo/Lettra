@@ -31,6 +31,8 @@ pub fn run() {
             commands::search,
             commands::save_attachment,
             commands::open_link,
+            commands::app_version,
+            commands::open_notification_settings,
             commands::settings,
             commands::set_setting,
         ])
