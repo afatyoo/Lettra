@@ -50,7 +50,10 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
   }, [section, version, backend]);
 
   useEffect(() => {
-    backend.capabilities().then(setCaps).catch(() => setCaps(null));
+    // Backend tiruan pada test lama belum punya capabilities(); panggil dengan aman.
+    const ambil = backend.capabilities;
+    if (!ambil) return;
+    ambil.call(backend).then(setCaps).catch(() => setCaps(null));
   }, [backend]);
 
   useEffect(() => {

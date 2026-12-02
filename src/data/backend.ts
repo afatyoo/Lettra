@@ -150,10 +150,11 @@ export function demoBackend(): Backend {
     const selesai = new Date(to).getTime();
     const out: Occurrence[] = [];
     for (const ev of demoEvents) {
+      const hari = /P(\d+)D/.exec(ev.duration);
       const durasiMenit = (ev.duration.match(/(\d+)([HM])/g) ?? []).reduce((total, part) => {
         const jumlah = Number(part.replace(/[HM]/, ""));
         return total + (part.endsWith("H") ? jumlah * 60 : jumlah);
-      }, ev.duration.includes("D") ? Number(ev.duration.replace(/[^0-9]/g, "")) * 1440 : 0);
+      }, 0) + (hari ? Number(hari[1]) * 1440 : 0);
       const starts: string[] = [];
       const dasar = new Date(ev.start + "Z").getTime();
       const mingguan = (ev.rules as { frequency?: string; count?: number }[]).some((r) => r.frequency === "weekly");
