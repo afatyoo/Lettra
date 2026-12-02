@@ -15,6 +15,7 @@ pub mod ops;
 pub mod quota;
 pub mod recurrence;
 pub mod sieve;
+pub mod sieve_remote;
 pub mod safe_url;
 pub mod search;
 mod sanitize;
