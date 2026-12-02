@@ -129,11 +129,17 @@ pub fn link_pairs(clean_html: &str) -> Vec<LinkPair> {
 
 /// Alamat tautan di HTML yang sudah disanitasi, supaya bisa ditampilkan apa adanya.
 pub fn links(clean_html: &str) -> Vec<String> {
-    link_pairs(clean_html).into_iter().map(|p| p.href).collect()
+    let mut out: Vec<String> = Vec::new();
+    for pair in link_pairs(clean_html) {
+        if !out.contains(&pair.href) {
+            out.push(pair.href);
+        }
+    }
+    out
 }
 
-/// Jenis gambar yang boleh dirender langsung.
-pub fn image_mime_ok(mime: &str) -> bool {
+/// Jenis gambar yang boleh dipratinjau langsung (daftar tertutup, tanpa SVG).
+pub fn previewable_image_mime(mime: &str) -> bool {
     matches!(mime.to_ascii_lowercase().as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp")
 }
 
@@ -253,9 +259,9 @@ mod tests {
 
     #[test]
     fn jenis_gambar_yang_diizinkan() {
-        assert!(super::image_mime_ok("image/png"));
-        assert!(super::image_mime_ok("IMAGE/JPEG"));
-        assert!(!super::image_mime_ok("image/svg+xml"));
-        assert!(!super::image_mime_ok("text/html"));
+        assert!(super::previewable_image_mime("image/png"));
+        assert!(super::previewable_image_mime("IMAGE/JPEG"));
+        assert!(!super::previewable_image_mime("image/svg+xml"));
+        assert!(!super::previewable_image_mime("text/html"));
     }
 }

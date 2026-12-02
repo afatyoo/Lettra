@@ -11,7 +11,7 @@ export type Email = {
 };
 
 export type Attachment = { blobId: string; name: string; mime: string; size: number; cid?: string };
-export type Opened = { html: string; text: string; links: string[]; hasRemote: boolean; attachments: Attachment[]; messageId: string; receiptRequested?: boolean; unsubscribe?: { url: string; oneClick: boolean } | null };
+export type Opened = { html: string; text: string; links: string[]; hasRemote: boolean; attachments: Attachment[]; messageId: string; receiptRequested?: boolean; unsubscribe?: { url: string; oneClick: boolean } | null; linkPairs?: { text: string; href: string }[] };
 export type Pending = { id: number; to: string; subject: string; error: string | null };
 export type View = { mailbox: string | null; starred?: boolean; label?: string };
 export type Snapshot = { folders: Folder[]; emails: Email[]; outbox: Pending[]; addresses: string[] };

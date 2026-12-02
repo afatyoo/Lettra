@@ -24,10 +24,12 @@ describe("SettingsDialog", () => {
     setup();
     const dialog = screen.getByRole("dialog", { name: "Pengaturan" });
     expect(dialog.getAttribute("aria-modal")).toBe("true");
-    for (const name of ["Akun", "Tanda tangan", "Notifikasi", "Tentang"]) {
+    for (const name of ["Umum", "Akun", "Tanda tangan", "Notifikasi", "Tentang"]) {
       expect(screen.getByRole("tab", { name })).toBeTruthy();
     }
-    expect(screen.getByRole("tab", { name: "Akun" }).getAttribute("aria-selected")).toBe("true");
+    // Umum adalah tab pertama dan terbuka lebih dulu.
+    expect(screen.getAllByRole("tab")[0].textContent).toContain("Umum");
+    expect(screen.getByRole("tab", { name: "Umum" }).getAttribute("aria-selected")).toBe("true");
   });
 
   it("menutup dengan Esc, tombol tutup, dan klik di luar dialog", () => {
@@ -46,12 +48,14 @@ describe("SettingsDialog", () => {
 
   it("menampilkan akun dan server", () => {
     setup();
+    fireEvent.click(screen.getByRole("tab", { name: "Akun" }));
     expect(screen.getByText("budi@contoh.test")).toBeTruthy();
     expect(screen.getByText("https://mail.contoh.test")).toBeTruthy();
   });
 
   it("keluar butuh dua langkah", () => {
     const { onLogout } = setup();
+    fireEvent.click(screen.getByRole("tab", { name: "Akun" }));
     fireEvent.click(screen.getByRole("button", { name: "Keluar" }));
     expect(onLogout).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: /Ya, keluar/ }));

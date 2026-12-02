@@ -20,6 +20,8 @@ pub mod store;
 pub mod sync;
 pub mod vacation;
 
+use tauri::{Emitter, Manager};
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()

@@ -285,8 +285,10 @@ pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bo
     let html = sanitize::clean(&body.html, allow_remote);
     let html = sanitize::resolve_cid(&html, &body.inline);
     let has_remote = sanitize::clean(&body.html, true) != sanitize::clean(&body.html, false);
+    let links = sanitize::links(&html);
+    let link_pairs = sanitize::link_pairs(&html);
     Ok(Opened {
-        links: sanitize::links(&html),
+        links,
         has_remote,
         html,
         text: body.text,
@@ -294,7 +296,7 @@ pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bo
         message_id: body.message_id,
         receipt_requested: body.receipt_requested,
         unsubscribe: body.unsubscribe,
-        link_pairs: sanitize::link_pairs(&html),
+        link_pairs,
     })
 }
 
@@ -626,7 +628,7 @@ pub struct Preview {
 /// Jenis pratinjau yang diizinkan untuk sebuah lampiran.
 pub fn preview_kind(mime: &str, size: u64) -> &'static str {
     let m = mime.to_ascii_lowercase();
-    if sanitize::image_mime_ok(&m) {
+    if sanitize::previewable_image_mime(&m) {
         return if size <= 5 * 1024 * 1024 { "image" } else { "none" };
     }
     let teks = matches!(m.as_str(), "text/plain" | "text/csv" | "application/json");

@@ -105,10 +105,6 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded }: {
           ))}
         </div>
       )}
-
-          ))}
-        </div>
-      )}
       {note && <p className="note">{note}</p>}
       {content?.unsubscribe && (
         <p className="note">
