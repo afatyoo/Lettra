@@ -92,6 +92,9 @@ const MIGRATIONS: &[&str] = &[
     // 2: buku alamat, cache dari server (isi sebenarnya ada di server).
     "CREATE TABLE IF NOT EXISTS contacts(id TEXT PRIMARY KEY, sort_name TEXT NOT NULL, data TEXT NOT NULL);
      CREATE INDEX IF NOT EXISTS contacts_sort ON contacts(sort_name);",
+    // 3: kalender dan acara, cache dari server.
+    "CREATE TABLE IF NOT EXISTS calendars(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+     CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, data TEXT NOT NULL);",
 ];
 
 fn user_version(db: &Connection) -> Result<i64> {
@@ -241,6 +244,60 @@ impl Store {
     }
 
     /// Alamat yang pernah muncul di cache, untuk saran penerima.
+    pub fn replace_calendars(&mut self, list: &[crate::calendar::Calendar]) -> Result<()> {
+        let tx = self.db.transaction().map_err(e)?;
+        tx.execute("DELETE FROM calendars", []).map_err(e)?;
+        for c in list {
+            let data = serde_json::to_string(c).map_err(e)?;
+            tx.execute("INSERT OR REPLACE INTO calendars(id, data) VALUES(?1, ?2)", params![c.id, data]).map_err(e)?;
+        }
+        tx.commit().map_err(e)
+    }
+
+    pub fn calendars(&self) -> Result<Vec<crate::calendar::Calendar>> {
+        self.rows("SELECT data FROM calendars ORDER BY data", [])
+    }
+
+    pub fn replace_events(&mut self, list: &[crate::calendar::Event]) -> Result<()> {
+        let tx = self.db.transaction().map_err(e)?;
+        tx.execute("DELETE FROM events", []).map_err(e)?;
+        for ev in list {
+            let data = serde_json::to_string(ev).map_err(e)?;
+            tx.execute("INSERT OR REPLACE INTO events(id, data) VALUES(?1, ?2)", params![ev.id, data]).map_err(e)?;
+        }
+        tx.commit().map_err(e)
+    }
+
+    pub fn upsert_events(&mut self, list: &[crate::calendar::Event]) -> Result<()> {
+        let tx = self.db.transaction().map_err(e)?;
+        for ev in list {
+            let data = serde_json::to_string(ev).map_err(e)?;
+            tx.execute("INSERT OR REPLACE INTO events(id, data) VALUES(?1, ?2)", params![ev.id, data]).map_err(e)?;
+        }
+        tx.commit().map_err(e)
+    }
+
+    pub fn delete_events(&mut self, ids: &[String]) -> Result<()> {
+        let tx = self.db.transaction().map_err(e)?;
+        for id in ids {
+            tx.execute("DELETE FROM events WHERE id=?1", params![id]).map_err(e)?;
+        }
+        tx.commit().map_err(e)
+    }
+
+    pub fn clear_events(&mut self) -> Result<()> {
+        self.db.execute("DELETE FROM events", []).map_err(e)?;
+        Ok(())
+    }
+
+    pub fn event(&self, id: &str) -> Result<Option<crate::calendar::Event>> {
+        Ok(self.rows("SELECT data FROM events WHERE id=?1", [id])?.pop())
+    }
+
+    pub fn events(&self) -> Result<Vec<crate::calendar::Event>> {
+        self.rows("SELECT data FROM events", [])
+    }
+
     pub fn replace_contacts(&mut self, list: &[crate::contacts::Contact]) -> Result<()> {
         let tx = self.db.transaction().map_err(e)?;
         tx.execute("DELETE FROM contacts", []).map_err(e)?;

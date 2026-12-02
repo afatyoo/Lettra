@@ -1,9 +1,10 @@
 use crate::account::{self, Account, Active};
 use crate::jmap::Error;
 use crate::ops::{self, Outgoing};
+use crate::calendar::{Calendar, Event, EventInput, Occurrence};
 use crate::contacts::{Contact, ContactInput};
 use crate::store::{Attachment, Email, Mailbox};
-use crate::{auth, contacts, discovery, jmap, sanitize, sync};
+use crate::{auth, calendar, contacts, discovery, jmap, recurrence, sanitize, sync};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -90,17 +91,19 @@ async fn refresh(app: &AppHandle, a: &Active) {
         let fresh = sync::run(&s, &a.db).await?;
         // Kegagalan buku alamat tidak boleh menutupi hasil email.
         let contact_problem = contacts::sync(&s, &a.db).await.err().map(|e| e.to_string());
-        Ok::<_, Error>((problems, fresh, contact_problem))
+        let calendar_problem = calendar::sync(&s, &a.db).await.err().map(|e| e.to_string());
+        Ok::<_, Error>((problems, fresh, contact_problem, calendar_problem))
     }
     .await;
     match result {
-        Ok((problems, fresh, contact_problem)) => {
+        Ok((problems, fresh, contact_problem, calendar_problem)) => {
             notify(app, a, &fresh);
-            let mail_problem = problems.first().cloned();
-            let shown = match mail_problem {
-                Some(m) => Some(Error::Rejected(m)),
-                None => contact_problem.map(Error::Rejected),
-            };
+            let shown = problems
+                .first()
+                .cloned()
+                .or(contact_problem)
+                .or(calendar_problem)
+                .map(Error::Rejected);
             status(app, shown.as_ref());
         }
         Err(e) => status(app, Some(&e)),
@@ -410,6 +413,76 @@ pub fn open_link(app: AppHandle, url: String) -> Result<(), String> {
         return Err("Jenis tautan ini tidak dibuka".into());
     }
     app.opener().open_url(parsed.as_str(), None::<&str>).map_err(|e| e.to_string())
+}
+
+fn calendar_account(s: &jmap::Session) -> String {
+    s.account_for(jmap::CALENDARS).unwrap_or(&s.account_id).to_string()
+}
+
+#[tauri::command]
+pub fn calendars_list(state: State<'_, AppState>) -> Result<Vec<Calendar>, String> {
+    let a = active(&state)?;
+    a.db.lock().unwrap_or_else(|p| p.into_inner()).calendars()
+}
+
+/// Kemunculan acara pada rentang waktu tertentu, dari cache.
+#[tauri::command]
+pub fn calendar_range(state: State<'_, AppState>, from: String, to: String) -> Result<Vec<Occurrence>, String> {
+    let start = chrono::DateTime::parse_from_rfc3339(&from).map_err(|_| "Waktu mulai tidak valid")?.with_timezone(&chrono::Utc);
+    let end = chrono::DateTime::parse_from_rfc3339(&to).map_err(|_| "Waktu akhir tidak valid")?.with_timezone(&chrono::Utc);
+    if end <= start {
+        return Err("Rentang waktu tidak valid".into());
+    }
+    if end - start > chrono::Duration::days(400) {
+        return Err("Rentang paling lama 400 hari".into());
+    }
+    let a = active(&state)?;
+    let (calendars, events) = {
+        let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+        (db.calendars()?, db.events()?)
+    };
+    let mut out = Vec::new();
+    for event in &events {
+        let Some(cal) = calendars.iter().find(|c| c.id == event.calendar_id) else { continue };
+        if !cal.is_visible {
+            continue;
+        }
+        for mut occurrence in recurrence::expand(event, start, end) {
+            occurrence.color = cal.color.clone();
+            out.push(occurrence);
+        }
+    }
+    out.sort_by(|a, b| a.start_utc.cmp(&b.start_utc));
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn event_get(state: State<'_, AppState>, id: String) -> Result<Event, String> {
+    let a = active(&state)?;
+    a.db.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .event(&id)?
+        .ok_or_else(|| "Acara tidak ditemukan".to_string())
+}
+
+#[tauri::command]
+pub async fn event_save(app: AppHandle, state: State<'_, AppState>, input: EventInput) -> Result<Event, String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    let account = calendar_account(&s);
+    let event = calendar::save(&s, &a.db, &account, &input).await?;
+    let _ = app.emit("changed", ());
+    Ok(event)
+}
+
+#[tauri::command]
+pub async fn event_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    let account = calendar_account(&s);
+    calendar::delete(&s, &a.db, &account, &id).await?;
+    let _ = app.emit("changed", ());
+    Ok(())
 }
 
 #[derive(Serialize)]

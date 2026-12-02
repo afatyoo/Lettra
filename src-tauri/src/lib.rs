@@ -1,10 +1,12 @@
 pub mod account;
 pub mod auth;
+pub mod calendar;
 mod commands;
 pub mod contacts;
 pub mod discovery;
 pub mod jmap;
 pub mod ops;
+pub mod recurrence;
 mod sanitize;
 pub mod store;
 pub mod sync;
@@ -31,6 +33,11 @@ pub fn run() {
             commands::contacts_list,
             commands::contact_save,
             commands::contact_delete,
+            commands::calendars_list,
+            commands::calendar_range,
+            commands::event_get,
+            commands::event_save,
+            commands::event_delete,
             commands::save_draft,
             commands::discard_draft,
             commands::search,
