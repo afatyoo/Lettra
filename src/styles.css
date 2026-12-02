@@ -196,14 +196,6 @@ input, textarea { font: inherit; color: inherit; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* Pengaturan tanda tangan */
-.composer.settings { width: min(460px, calc(100% - 48px)); height: auto; max-height: calc(100% - 40px); }
-.settings-body { display: flex; flex-direction: column; gap: 8px; padding: 14px 18px; }
-.settings-body textarea {
-  width: 100%; min-height: 120px; resize: vertical; font: inherit; color: var(--text);
-  background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
-}
-.settings-body textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
-.settings-body .note { margin: 0; }
 
 /* Judul kelompok tanggal di daftar email */
 .card-wrap { display: flex; flex-direction: column; }
@@ -212,3 +204,24 @@ input, textarea { font: inherit; color: inherit; }
   text-transform: uppercase; color: var(--text-3);
 }
 .list-scroll > .card-wrap:first-child .date-head { padding-top: 4px; }
+
+/* Dialog pengaturan */
+.overlay { position: fixed; inset: 0; z-index: 30; background: rgba(0, 0, 0, 0.35); display: grid; place-items: center; padding: 24px; }
+.dialog { width: min(720px, 100%); height: min(480px, 100%); background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 24px 70px rgba(0, 0, 0, 0.28); display: grid; grid-template-columns: 200px 1fr; overflow: hidden; outline: 0; }
+.dialog-nav { background: var(--bg); border-right: 1px solid var(--border); padding: 18px 12px; display: flex; flex-direction: column; gap: 2px; }
+.dialog-nav h2 { margin: 0 6px 14px; font-size: 15px; }
+.dialog-main { position: relative; padding: 22px 28px; overflow-y: auto; }
+.dialog-main h3 { margin: 0 0 14px; font-size: 17px; }
+.dialog-close { position: absolute; top: 12px; right: 12px; }
+.dialog-main textarea { width: 100%; min-height: 130px; resize: vertical; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+.dialog-main textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.facts { display: grid; grid-template-columns: 90px 1fr; gap: 10px 12px; margin: 0 0 20px; }
+.facts dt { color: var(--text-3); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.btn-dark.inline, .btn-line.inline { width: auto; padding: 0 16px; }
+.btn-danger { height: 38px; padding: 0 16px; border-radius: 8px; background: var(--danger); color: #fff; font-weight: 600; }
+.confirm-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.confirm-row .note { flex: 1 0 100%; margin: 0; }
+.dialog-main .btn-line { width: auto; padding: 0 16px; }
+@media (max-width: 640px) { .dialog { grid-template-columns: 1fr; grid-template-rows: auto 1fr; } .dialog-nav { flex-direction: column; } }

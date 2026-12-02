@@ -7,6 +7,7 @@ import {
 import type { Backend, Email, Opened, Snapshot, Status, View } from "../data/backend";
 import { Composer, draftKey, emptyDraft, escapeHtml, type Draft } from "./Composer";
 import { Avatar, Reader } from "./Reader";
+import { SettingsDialog } from "./SettingsDialog";
 import { groupLabel, longTime, shortTime } from "./format";
 
 const ROLES: Record<string, { name: string; icon: typeof IconInbox; order: number }> = {
@@ -145,12 +146,6 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
       inReplyTo: content?.messageId || null,
     });
   }
-  function saveSignature() {
-    backend.setSetting("signature", signature)
-      .then(() => { setSettingsOpen(false); setNotice("Tanda tangan disimpan"); })
-      .catch(fail);
-  }
-
   function forward() {
     if (!selected) return;
     // Lampiran asli ikut diteruskan. Blob-nya sudah ada di akun yang sama,
@@ -347,22 +342,9 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
       </section>
 
       {settingsOpen && (
-        <div className="composer settings" role="dialog" aria-label="Pengaturan tanda tangan">
-          <div className="composer-head">
-            <b>Tanda tangan<small>ditempel otomatis</small></b>
-            <button className="icon-btn" aria-label="Tutup" onClick={() => setSettingsOpen(false)}><IconX size={16} /></button>
-          </div>
-          <div className="settings-body">
-            <textarea value={signature} onChange={(e) => setSignature(e.target.value)} rows={6}
-              aria-label="Isi tanda tangan" placeholder={"Nama lengkap\nJabatan · Kantor"} />
-            <p className="note">Paling banyak 500 karakter. Ditempel di email baru, balasan, dan teruskan.</p>
-          </div>
-          <div className="composer-foot">
-            <button className="send" onClick={saveSignature}>Simpan</button>
-            <span className="grow" />
-            <button className="icon-btn" aria-label="Kosongkan tanda tangan" title="Kosongkan" onClick={() => setSignature("")}><IconTrash size={16} /></button>
-          </div>
-        </div>
+        <SettingsDialog backend={backend} signature={signature} onClose={() => setSettingsOpen(false)}
+          onSignatureSaved={(v) => { setSignature(v); setNotice("Tanda tangan disimpan"); }}
+          onLogout={() => backend.logout().then(onLogout).catch(fail)} />
       )}
 
       {draft && <Composer key={draft.subject + draft.to + draft.inReplyTo} draft={draft} backend={backend} addresses={data.addresses} onClose={() => setDraft(null)} />}

@@ -231,7 +231,7 @@ pub async fn body(s: Option<&Session>, store: &Db, id: &str) -> Result<Body, Err
     // Gambar tertanam diunduh sekarang supaya membuka email tidak butuh koneksi lagi.
     const INLINE_MAX: u64 = 1_000_000;
     let parts: Vec<(String, String, String, String)> = b.attachments.iter()
-        .filter_map(|a| match (&a.cid, a.mime.starts_with("image/"), a.size <= INLINE_MAX) {
+        .filter_map(|a| match (&a.cid, crate::sanitize::image_mime_ok(&a.mime), a.size <= INLINE_MAX) {
             (Some(cid), true, true) => Some((cid.clone(), a.blob_id.clone(), a.mime.clone(), a.name.clone())),
             _ => None,
         })

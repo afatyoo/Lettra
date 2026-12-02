@@ -23,6 +23,7 @@ export type Action = "flag" | "seen" | "move" | "destroy";
 
 export interface Backend {
   account: string;
+  server?: string;
   live: boolean;
   labels: Label[];
   snapshot(view: View, limit?: number): Promise<Snapshot>;
@@ -42,11 +43,14 @@ export interface Backend {
   setSetting(key: string, value: string): Promise<void>;
   sync(): Promise<void>;
   logout(): Promise<void>;
+  version(): Promise<string>;
+  openNotificationSettings(): Promise<void>;
 }
 
-export function liveBackend(account: string): Backend {
+export function liveBackend(account: string, server?: string): Backend {
   return {
     account,
+    server,
     live: true,
     labels: [],
     snapshot: (v, limit) => invoke("snapshot", { mailbox: v.mailbox, starred: !!v.starred, limit: limit ?? null }),
@@ -69,6 +73,8 @@ export function liveBackend(account: string): Backend {
     setSetting: (key, value) => invoke("set_setting", { key, value }),
     sync: () => invoke("sync_now"),
     logout: () => invoke("logout"),
+    version: () => invoke("app_version"),
+    openNotificationSettings: () => invoke("open_notification_settings"),
   };
 }
 
@@ -131,5 +137,7 @@ export function demoBackend(): Backend {
     async setSetting(key, value) { if (value.trim()) settings[key] = value; else delete settings[key]; },
     async sync() {},
     async logout() {},
+    async version() { return "contoh"; },
+    async openNotificationSettings() { throw "Hanya tersedia di aplikasi Lettra."; },
   };
 }

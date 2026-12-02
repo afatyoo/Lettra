@@ -22,6 +22,7 @@ pub struct AppState {
 #[derive(Serialize, Clone)]
 pub struct AccountInfo {
     email: String,
+    server: String,
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -151,7 +152,7 @@ fn stop(state: &AppState) {
 
 fn start(app: &AppHandle, state: &AppState, a: Arc<Active>) -> AccountInfo {
     stop(state);
-    let info = AccountInfo { email: a.account.email.clone() };
+    let info = AccountInfo { email: a.account.email.clone(), server: a.account.server.to_string().trim_end_matches('/').to_string() };
     *lock(&state.active) = Some(a.clone());
     let mut tasks = lock(&state.tasks);
     tasks.push(tauri::async_runtime::spawn(timer_loop(app.clone(), a.clone())));
@@ -171,7 +172,7 @@ pub async fn login(app: AppHandle, state: State<'_, AppState>, email: String, se
 #[tauri::command]
 pub async fn restore(app: AppHandle, state: State<'_, AppState>) -> Result<Option<AccountInfo>, String> {
     if let Ok(a) = active(&state) {
-        return Ok(Some(AccountInfo { email: a.account.email.clone() }));
+        return Ok(Some(AccountInfo { email: a.account.email.clone(), server: a.account.server.to_string().trim_end_matches('/').to_string() }));
     }
     Ok(account::restore(&data_dir(&app)?)?.map(|a| start(&app, &state, a)))
 }
@@ -441,4 +442,22 @@ mod tests {
         assert_eq!(safe_name("a/b\\c.pdf"), "abc.pdf");
         assert_eq!(safe_name(".."), "lampiran");
     }
+}
+
+#[tauri::command]
+pub fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// Membuka halaman notifikasi di pengaturan sistem. Alamat ini tetap, bukan dari UI.
+#[tauri::command]
+pub fn open_notification_settings(app: AppHandle) -> Result<(), String> {
+    let target = if cfg!(target_os = "macos") {
+        "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+    } else if cfg!(target_os = "windows") {
+        "ms-settings:notifications"
+    } else {
+        return Err("Buka pengaturan notifikasi dari sistem operasi Anda.".into());
+    };
+    app.opener().open_url(target, None::<&str>).map_err(|e| e.to_string())
 }

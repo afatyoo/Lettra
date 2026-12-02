@@ -73,32 +73,78 @@ pub struct Op {
     pub error: Option<String>,
 }
 
+/// Daftar migrasi. Nomor versi database (`PRAGMA user_version`) adalah jumlah langkah yang sudah dijalankan.
+///
+/// Aturan menambah migrasi:
+/// * Tambahkan langkah baru di AKHIR daftar. Jangan mengubah atau menghapus langkah yang sudah dirilis.
+/// * Satu langkah berjalan dalam satu transaksi, jadi gagal berarti dibatalkan seluruhnya.
+/// * Jangan menghapus tabel `ops` dan `meta` (antrean kirim, tanda tangan). Isinya tidak ada di server.
+/// * Kalau data cache berubah bentuk, hapus `emailState` di `meta` supaya sync berikutnya mengambil ulang.
+const MIGRATIONS: &[&str] = &[
+    // 1: skema awal. IF NOT EXISTS supaya database dari versi sebelum ada nomor versi ikut diterima.
+    "CREATE TABLE IF NOT EXISTS mailboxes(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+     CREATE TABLE IF NOT EXISTS emails(id TEXT PRIMARY KEY, received_at TEXT NOT NULL, data TEXT NOT NULL);
+     CREATE TABLE IF NOT EXISTS email_mailbox(email_id TEXT NOT NULL, mailbox_id TEXT NOT NULL, PRIMARY KEY(email_id, mailbox_id));
+     CREATE INDEX IF NOT EXISTS email_mailbox_m ON email_mailbox(mailbox_id);
+     CREATE TABLE IF NOT EXISTS bodies(email_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+     CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+     CREATE TABLE IF NOT EXISTS ops(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT NOT NULL, error TEXT);",
+];
+
+fn user_version(db: &Connection) -> Result<i64> {
+    db.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(e)
+}
+
+fn has_tables(db: &Connection) -> Result<bool> {
+    db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0).map_err(e)
+}
+
+fn migrate(db: &mut Connection, steps: &[&str]) -> Result<()> {
+    let current = user_version(db)?;
+    if current > steps.len() as i64 {
+        return Err(format!(
+            "Database ini dibuat oleh Lettra yang lebih baru (versi {current}, aplikasi ini mengenal sampai {}). Perbarui Lettra.",
+            steps.len()
+        ));
+    }
+    for (i, sql) in steps.iter().enumerate().skip(current as usize) {
+        let tx = db.transaction().map_err(e)?;
+        tx.execute_batch(sql).map_err(|err| format!("Migrasi database {} gagal: {err}", i + 1))?;
+        tx.execute_batch(&format!("PRAGMA user_version = {}", i + 1)).map_err(e)?;
+        tx.commit().map_err(e)?;
+    }
+    Ok(())
+}
+
 pub struct Store {
     db: Connection,
 }
 
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
-        Self::init(Connection::open(path).map_err(e)?)
+        let mut db = Connection::open(path).map_err(e)?;
+        let current = user_version(&db)?;
+        // Cache bisa dibangun ulang, tetapi antrean kirim dan pengaturan tidak. Simpan cadangan
+        // sebelum skema berubah supaya update aplikasi tidak bisa menghilangkan email yang belum terkirim.
+        if current < MIGRATIONS.len() as i64 && has_tables(&db)? {
+            db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").map_err(e)?;
+            let mut backup = path.as_os_str().to_owned();
+            backup.push(format!(".bak-v{current}"));
+            std::fs::copy(path, &backup).map_err(|err| format!("Gagal membuat cadangan database: {err}"))?;
+        }
+        Self::init(&mut db)?;
+        Ok(Store { db })
     }
 
     pub fn memory() -> Result<Store> {
-        Self::init(Connection::open_in_memory().map_err(e)?)
+        let mut db = Connection::open_in_memory().map_err(e)?;
+        Self::init(&mut db)?;
+        Ok(Store { db })
     }
 
-    fn init(db: Connection) -> Result<Store> {
-        db.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             CREATE TABLE IF NOT EXISTS mailboxes(id TEXT PRIMARY KEY, data TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS emails(id TEXT PRIMARY KEY, received_at TEXT NOT NULL, data TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS email_mailbox(email_id TEXT NOT NULL, mailbox_id TEXT NOT NULL, PRIMARY KEY(email_id, mailbox_id));
-             CREATE INDEX IF NOT EXISTS email_mailbox_m ON email_mailbox(mailbox_id);
-             CREATE TABLE IF NOT EXISTS bodies(email_id TEXT PRIMARY KEY, data TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS ops(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT NOT NULL, error TEXT);",
-        )
-        .map_err(e)?;
-        Ok(Store { db })
+    fn init(db: &mut Connection) -> Result<()> {
+        db.execute_batch("PRAGMA journal_mode=WAL;").map_err(e)?;
+        migrate(db, MIGRATIONS)
     }
 
     pub fn replace_mailboxes(&mut self, list: &[Mailbox]) -> Result<()> {
@@ -313,5 +359,73 @@ mod tests {
         m.to = "Budi <budi@x.test>, c@x.test".into();
         s.upsert_emails(&[m]).unwrap();
         assert_eq!(s.addresses().unwrap(), ["a@x.test", "budi@x.test", "c@x.test"]);
+    }
+
+    const OLD_SCHEMA: &str = "CREATE TABLE mailboxes(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE emails(id TEXT PRIMARY KEY, received_at TEXT NOT NULL, data TEXT NOT NULL);
+        CREATE TABLE email_mailbox(email_id TEXT NOT NULL, mailbox_id TEXT NOT NULL, PRIMARY KEY(email_id, mailbox_id));
+        CREATE TABLE bodies(email_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE ops(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT NOT NULL, error TEXT);";
+
+    fn version(db: &Connection) -> i64 {
+        db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn database_baru_langsung_di_versi_terbaru() {
+        let s = Store::memory().unwrap();
+        assert_eq!(version(&s.db), MIGRATIONS.len() as i64);
+    }
+
+    #[test]
+    fn database_lama_tanpa_versi_dipertahankan_isinya() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lama.db");
+        {
+            // Database dari aplikasi sebelum ada nomor versi.
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(OLD_SCHEMA).unwrap();
+            db.execute("INSERT INTO ops(kind, payload) VALUES('send', '{\"subject\":\"belum terkirim\"}')", []).unwrap();
+            db.execute("INSERT INTO meta VALUES('signature', 'Salam')", []).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.ops().unwrap()[0].payload["subject"], "belum terkirim");
+        assert_eq!(s.meta("signature").unwrap().as_deref(), Some("Salam"));
+        assert_eq!(version(&s.db), MIGRATIONS.len() as i64);
+        assert!(dir.path().join("lama.db.bak-v0").exists(), "cadangan sebelum migrasi");
+    }
+
+    #[test]
+    fn membuka_dua_kali_tidak_membuat_cadangan_baru() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.db");
+        drop(Store::open(&path).unwrap());
+        drop(Store::open(&path).unwrap());
+        assert!(std::fs::read_dir(dir.path()).unwrap().all(|f| !f.unwrap().file_name().to_string_lossy().contains(".bak")));
+    }
+
+    #[test]
+    fn database_dari_versi_lebih_baru_ditolak_tanpa_diubah() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("baru.db");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);").unwrap();
+            db.pragma_update(None, "user_version", 99).unwrap();
+        }
+        let err = Store::open(&path).err().unwrap();
+        assert!(err.contains("lebih baru"), "{err}");
+        assert_eq!(version(&Connection::open(&path).unwrap()), 99);
+    }
+
+    #[test]
+    fn migrasi_yang_gagal_dibatalkan_seluruhnya() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let steps = ["CREATE TABLE a(x); INSERT INTO a VALUES(1);", "CREATE TABLE b(x); INSERT INTO tidak_ada VALUES(1);"];
+        assert!(migrate(&mut db, &steps).is_err());
+        assert_eq!(version(&db), 1, "langkah 1 tersimpan");
+        assert!(db.prepare("SELECT 1 FROM b").is_err(), "langkah 2 tidak setengah jalan");
+        assert!(migrate(&mut db, &steps[..1]).is_ok());
     }
 }

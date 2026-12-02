@@ -5,7 +5,7 @@ import { demoBackend, liveBackend, type Backend } from "./data/backend";
 import { Login } from "./ui/Login";
 import { Mailbox } from "./ui/Mailbox";
 
-type AccountInfo = { email: string };
+type AccountInfo = { email: string; server: string };
 
 export default function App() {
   const [backend, setBackend] = useState<Backend | null>(null);
@@ -15,7 +15,7 @@ export default function App() {
   useEffect(() => {
     if (!isTauri()) return;
     invoke<AccountInfo | null>("restore")
-      .then((a) => a && setBackend(liveBackend(a.email)))
+      .then((a) => a && setBackend(liveBackend(a.email, a.server)))
       .catch((e) => setError(String(e)))
       .finally(() => setChecking(false));
   }, []);
@@ -31,7 +31,7 @@ export default function App() {
             throw "Login hanya bisa dari aplikasi Lettra. Jalankan pnpm tauri dev, atau pakai data contoh di browser.";
           }
           const a = await invoke<AccountInfo>("login", { email, server });
-          setBackend(liveBackend(a.email));
+          setBackend(liveBackend(a.email, a.server));
         }}
       />
     );
