@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { LABEL_COLORS, readableTextColor } from "./labels";
 import type { LabelDef } from "../data/backend";
 
@@ -13,6 +13,14 @@ export function LabelMenu({ labels, selected, onToggle, onCreate, onClose }: {
   const [color, setColor] = useState(LABEL_COLORS[0]);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   async function simpan() {
     if (!name.trim()) { setError("Nama label harus diisi"); return; }

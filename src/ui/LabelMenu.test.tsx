@@ -39,4 +39,11 @@ describe("LabelMenu", () => {
     fireEvent.click(screen.getByText("Simpan"));
     await waitFor(() => expect(onCreate).toHaveBeenCalledWith("Klien A", "#2f9e6e"));
   });
+
+  it("menutup saat Esc ditekan", () => {
+    const onClose = vi.fn();
+    render(<LabelMenu labels={labels} selected={[]} onToggle={() => {}} onCreate={async () => {}} onClose={onClose} />);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

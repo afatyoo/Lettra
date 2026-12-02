@@ -260,6 +260,7 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
         setSelection(selectAll(rows.map((g) => g[0].id)));
         return;
       }
+      if (e.key === "Escape" && shortcutsOpen) { setShortcutsOpen(false); return; }
       if (typing || mod || draft || menu || shortcutsOpen || folderMenu) return;
       if (e.key === "Escape") { setSelection(clearSelection()); setConfirm(null); return; }
       if (k === "g") { pendingG.current = Date.now(); return; }

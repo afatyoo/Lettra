@@ -41,4 +41,11 @@ describe("AdvancedSearch", () => {
     expect(screen.getByLabelText("Kata")).toHaveProperty("value", "rapat");
     expect((screen.getByLabelText("Belum dibaca") as HTMLInputElement).checked).toBe(true);
   });
+
+  it("menutup saat Esc ditekan", () => {
+    const onClose = vi.fn();
+    render(<AdvancedSearch initial={{ text: "" }} folders={folders} labels={labels} onApply={() => {}} onClose={onClose} />);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Folder, LabelDef } from "../data/backend";
 import { formatSearch, type SearchFilter } from "./searchQuery";
 
@@ -10,6 +10,14 @@ export function AdvancedSearch({ initial, folders, labels, onApply, onClose }: {
   onClose: () => void;
 }) {
   const [f, setF] = useState<SearchFilter>(initial);
+
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   const ubah = (patch: Partial<SearchFilter>) => setF((old) => ({ ...old, ...patch }));
 
