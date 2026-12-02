@@ -17,6 +17,7 @@ import { LabelMenu } from "./LabelMenu";
 import { AdvancedSearch } from "./AdvancedSearch";
 import { chips as searchChips, formatSearch, parseSearch } from "./searchQuery";
 import { readableTextColor } from "./labels";
+import { draftFromMailto } from "./drafts";
 import { SettingsDialog } from "./SettingsDialog";
 import { groupLabel, longTime, shortTime } from "./format";
 
@@ -81,6 +82,19 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
   useEffect(() => {
     backend.capabilities().then(setCaps).catch(() => {});
   }, [backend]);
+  useEffect(() => {
+    const bawa = backend.subscribeDesktop;
+    if (!bawa) return;
+    return bawa.call(backend, {
+      onMailto: (draft) => { const d = draftFromMailto(draft); setDraft({ ...emptyDraft, ...d }); },
+      onNew: () => compose(),
+      onOpenEmail: (id) => {
+        const mail = data.emails.find((m) => m.id === id);
+        if (mail) { setSection("mail"); setSelectedId(id); }
+      },
+    });
+  }, [backend, data.emails]);
+
   useEffect(() => {
     backend.labelList().then(setLabelDefs).catch(() => {});
     backend.savedSearches().then(setSaved).catch(() => {});

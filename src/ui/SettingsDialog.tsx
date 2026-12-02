@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { IconBell, IconInfoCircle, IconPencil, IconPlane, IconSend, IconUser, IconX } from "@tabler/icons-react";
+import { IconBell, IconInfoCircle, IconPencil, IconPlane, IconSend, IconSettings, IconUser, IconX } from "@tabler/icons-react";
 import type { Backend, Capabilities, Identity, Vacation } from "../data/backend";
 
-type Section = "akun" | "tanda-tangan" | "mengirim" | "libur" | "privasi" | "notifikasi" | "tentang";
+type Section = "umum" | "akun" | "tanda-tangan" | "mengirim" | "libur" | "privasi" | "notifikasi" | "tentang";
 
 const SECTIONS: { id: Section; label: string; icon: typeof IconUser }[] = [
+  { id: "umum", label: "Umum", icon: IconSettings },
   { id: "akun", label: "Akun", icon: IconUser },
   { id: "tanda-tangan", label: "Tanda tangan", icon: IconPencil },
   { id: "mengirim", label: "Mengirim", icon: IconSend },
@@ -24,7 +25,7 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
   onLogout: () => void;
   onClose: () => void;
 }) {
-  const [section, setSection] = useState<Section>("akun");
+  const [section, setSection] = useState<Section>("umum");
   const [draft, setDraft] = useState(signature);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
@@ -41,6 +42,8 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
   const [identityName, setIdentityName] = useState("");
   const [hold, setHold] = useState(0);
   const [trusted, setTrusted] = useState<string[]>([]);
+  const [umum, setUmum] = useState<Record<string, string>>({});
+  const [autostart, setAutostart] = useState(false);
   const dialog = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -141,6 +144,60 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
 
         <div className="dialog-main">
           <button className="icon-btn dialog-close" aria-label="Tutup" onClick={onClose}><IconX size={16} /></button>
+
+          {section === "umum" && (
+            <section role="tabpanel" aria-label="Umum">
+              <h3>Umum</h3>
+              {([
+                ["theme", "Tema", [["system", "Ikuti sistem"], ["light", "Terang"], ["dark", "Gelap"]]],
+                ["density", "Kepadatan", [["comfortable", "Nyaman"], ["compact", "Rapat"]]],
+                ["syncMinutes", "Sinkronisasi", [["1", "Tiap 1 menit"], ["5", "Tiap 5 menit"], ["15", "Tiap 15 menit"], ["30", "Tiap 30 menit"], ["0", "Manual saja"]]],
+              ] as [string, string, string[][]][]).map(([key, label, opsi]) => (
+                <div className="field" key={key}>
+                  <label htmlFor={`umum-${key}`}>{label}</label>
+                  <select id={`umum-${key}`} value={umum[key] ?? opsi[0][0]} onChange={async (e) => {
+                    const value = e.target.value;
+                    setUmum((old) => ({ ...old, [key]: value }));
+                    setError(""); setSaved(false);
+                    try {
+                      await backend.setSetting(key, value);
+                      if (key === "theme") (await import("./theme")).applyTheme(value);
+                      if (key === "density") (await import("./theme")).applyDensity(value);
+                      setSaved(true);
+                    } catch (err) { setError(String(err)); }
+                  }}>
+                    {opsi.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+                  </select>
+                </div>
+              ))}
+              {([
+                ["notifications", "Notifikasi email baru"],
+                ["notifyInboxOnly", "Hanya Kotak Masuk"],
+                ["hideOnClose", "Sembunyikan ke tray saat jendela ditutup"],
+              ] as [string, string][]).map(([key, label]) => (
+                <label className="cal-check" key={key}>
+                  <input type="checkbox" checked={(umum[key] ?? "on") !== "off"} aria-label={label}
+                    onChange={async (e) => {
+                      const value = e.target.checked ? "on" : "off";
+                      setUmum((old) => ({ ...old, [key]: value }));
+                      try { await backend.setSetting(key, value); setSaved(true); } catch (err) { setError(String(err)); }
+                    }} />
+                  {label}
+                </label>
+              ))}
+              <label className="cal-check">
+                <input type="checkbox" checked={autostart} aria-label="Mulai saat login"
+                  onChange={async (e) => {
+                    setAutostart(e.target.checked);
+                    try { await backend.autostartSet(e.target.checked); setSaved(true); } catch (err) { setError(String(err)); }
+                  }} />
+                Mulai saat login
+              </label>
+              <p className="note">Untuk menjadikan Lettra aplikasi email bawaan, atur di Pengaturan Sistem.</p>
+              {error && <p className="error" role="alert">{error}</p>}
+              {saved && <span className="note" role="status">Tersimpan</span>}
+            </section>
+          )}
 
           {section === "akun" && (
             <section role="tabpanel" aria-label="Akun">

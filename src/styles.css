@@ -379,3 +379,10 @@ input, textarea { font: inherit; color: inherit; }
   .print-only h1 { font-size: 18px; }
   .print-only pre { white-space: pre-wrap; font: 12px/1.5 system-ui, sans-serif; }
 }
+
+/* Tema dan kepadatan */
+:root[data-density="compact"] .card { padding-top: 8px; padding-bottom: 8px; }
+:root[data-density="compact"] .card-preview { display: none; }
+:root[data-density="compact"] .nav-item { min-height: 30px; }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }

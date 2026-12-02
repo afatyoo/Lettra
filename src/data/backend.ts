@@ -26,6 +26,7 @@ export type CalendarEvent = { id: string; uid?: string; calendarId: string; titl
 export type Vacation = { enabled: boolean; fromDate: string | null; toDate: string | null; subject: string; textBody: string };
 export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean };
 export type DraftPayload = { id: string | null; to: string; cc: string; bcc: string; subject: string; html: string; text: string; attachments: Upload[] };
+export type MailtoDraft = { to: string; cc: string; bcc: string; subject: string; body: string };
 export type LinkPair = { text: string; href: string };
 export type HeaderLine = { name: string; value: string };
 export type EmailSource = { headers: HeaderLine[]; text: string; truncated: boolean };
@@ -92,6 +93,9 @@ export interface Backend {
   attachmentPreview(emailId: string, blobId: string): Promise<Preview>;
   trustedSenders(): Promise<string[]>;
   trustSender(email: string, trusted: boolean): Promise<string[]>;
+  autostartGet(): Promise<boolean>;
+  autostartSet(enabled: boolean): Promise<void>;
+  subscribeDesktop(handlers: { onMailto: (d: MailtoDraft) => void; onNew: () => void; onOpenEmail: (id: string) => void }): () => void;
   search(query: string): Promise<Email[]>;
   saveAttachment(emailId: string, blobId: string): Promise<string>;
   openLink(url: string): Promise<void>;
@@ -159,6 +163,16 @@ export function liveBackend(account: string, server?: string): Backend {
     attachmentPreview: (emailId, blobId) => invoke("attachment_preview", { emailId, blobId }),
     trustedSenders: () => invoke("trusted_senders"),
     trustSender: (email, trusted) => invoke("trust_sender", { email, trusted }),
+    autostartGet: () => invoke("autostart_get"),
+    autostartSet: (enabled) => invoke("autostart_set", { enabled }),
+    subscribeDesktop({ onMailto, onNew, onOpenEmail }) {
+      const offs = [
+        listen<MailtoDraft>("compose-mailto", (e) => onMailto(e.payload)),
+        listen("compose-new", () => onNew()),
+        listen<string>("open-email", (e) => onOpenEmail(e.payload)),
+      ];
+      return () => offs.forEach((p) => p.then((off) => off()));
+    },
     search: (query) => invoke("search", { query }),
     saveAttachment: (emailId, blobId) => invoke("save_attachment", { emailId, blobId }),
     openLink: (url) => invoke("open_link", { url }),
@@ -392,6 +406,9 @@ export function demoBackend(): Backend {
     async attachmentPreview() { return { kind: "none", mime: "application/octet-stream", data: "" }; },
     async trustedSenders() { return []; },
     async trustSender() { return []; },
+    async autostartGet() { return false; },
+    async autostartSet() {},
+    subscribeDesktop() { return () => {}; },
     async identities() { return demoIdentities; },
     async identityUpdate(id, name, textSignature) {
       demoIdentities = demoIdentities.map((i) => (i.id === id ? { ...i, name, textSignature } : i));
