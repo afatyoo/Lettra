@@ -19,6 +19,10 @@ export type Upload = { name: string; mime: string; data: string; blobId?: string
 export type Labeled = { value: string; label?: string | null };
 export type Contact = { id: string; uid?: string; name: string; emails: Labeled[]; phones: Labeled[]; organization: string; addressBookId: string };
 export type ContactInput = { id?: string | null; name: string; emails: Labeled[]; phones: Labeled[]; organization: string };
+export type Calendar = { id: string; name: string; color: string | null; isDefault: boolean; isVisible: boolean; canWrite: boolean };
+export type Occurrence = { eventId: string; calendarId: string; title: string; startUtc: string; endUtc: string; allDay: boolean; color: string | null; recurring: boolean; localStart: string };
+export type EventInput = { id?: string | null; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; repeat: string; repeatCount: number | null };
+export type CalendarEvent = { id: string; uid?: string; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; rules: unknown[]; excluded: string[]; overrides: unknown };
 export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean };
 export type DraftPayload = { id: string | null; to: string; cc: string; bcc: string; subject: string; html: string; text: string; attachments: Upload[] };
 export type Outgoing = { to: string; cc: string; bcc: string; subject: string; html: string; text: string; inReplyTo: string | null; attachments: Upload[] };
@@ -44,6 +48,11 @@ export interface Backend {
   contacts(query?: string): Promise<Contact[]>;
   saveContact(input: ContactInput): Promise<Contact>;
   deleteContact(id: string): Promise<void>;
+  calendars(): Promise<Calendar[]>;
+  calendarRange(from: string, to: string): Promise<Occurrence[]>;
+  getEvent(id: string): Promise<CalendarEvent>;
+  saveEvent(input: EventInput): Promise<CalendarEvent>;
+  deleteEvent(id: string): Promise<void>;
   search(query: string): Promise<Email[]>;
   saveAttachment(emailId: string, blobId: string): Promise<string>;
   openLink(url: string): Promise<void>;
@@ -78,6 +87,11 @@ export function liveBackend(account: string, server?: string): Backend {
     contacts: (query) => invoke("contacts_list", { query: query ?? null }),
     saveContact: (input) => invoke("contact_save", { input }),
     deleteContact: (id) => invoke("contact_delete", { id }),
+    calendars: () => invoke("calendars_list"),
+    calendarRange: (from, to) => invoke("calendar_range", { from, to }),
+    getEvent: (id) => invoke("event_get", { id }),
+    saveEvent: (input) => invoke("event_save", { input }),
+    deleteEvent: (id) => invoke("event_delete", { id }),
     search: (query) => invoke("search", { query }),
     saveAttachment: (emailId, blobId) => invoke("save_attachment", { emailId, blobId }),
     openLink: (url) => invoke("open_link", { url }),
@@ -106,6 +120,47 @@ export function demoBackend(): Backend {
     { id: "k4", name: "Tim IT", emails: [{ value: "it@contoh.test", label: "work" }], phones: [], organization: "Kantor", addressBookId: "b" },
     { id: "k5", name: "Andi Pratama", emails: [{ value: "andi@contoh.test" }], phones: [], organization: "PT Lain", addressBookId: "b" },
   ];
+
+  const demoCalendars: Calendar[] = [
+    { id: "cal1", name: "Pribadi", color: "#4f6bed", isDefault: true, isVisible: true, canWrite: true },
+  ];
+  // Acara contoh: satu berulang mingguan, supaya demo browser tidak kosong.
+  let demoEvents: CalendarEvent[] = [
+    { id: "ev1", calendarId: "cal1", title: "Rapat mingguan", description: "Bahas rilis", location: "Ruang 2", start: "2026-12-01T09:00:00", timeZone: "Asia/Jakarta", duration: "PT1H", allDay: false, rules: [{ frequency: "weekly", count: 4 }], excluded: [], overrides: null },
+    { id: "ev2", calendarId: "cal1", title: "Makan siang", description: "", location: "", start: "2026-12-03T12:00:00", timeZone: "Asia/Jakarta", duration: "PT1H", allDay: false, rules: [], excluded: [], overrides: null },
+    { id: "ev3", calendarId: "cal1", title: "Cuti bersama", description: "", location: "", start: "2026-12-24T00:00:00", timeZone: "Asia/Jakarta", duration: "P1D", allDay: true, rules: [], excluded: [], overrides: null },
+    { id: "ev4", calendarId: "cal1", title: "Review bulanan", description: "", location: "", start: "2026-12-28T14:00:00", timeZone: "Asia/Jakarta", duration: "PT90M", allDay: false, rules: [], excluded: [], overrides: null },
+  ];
+
+  const expandDemo = (from: string, to: string): Occurrence[] => {
+    const mulai = new Date(from).getTime();
+    const selesai = new Date(to).getTime();
+    const out: Occurrence[] = [];
+    for (const ev of demoEvents) {
+      const durasiMenit = (ev.duration.match(/(\d+)([HM])/g) ?? []).reduce((total, part) => {
+        const jumlah = Number(part.replace(/[HM]/, ""));
+        return total + (part.endsWith("H") ? jumlah * 60 : jumlah);
+      }, ev.duration.includes("D") ? Number(ev.duration.replace(/[^0-9]/g, "")) * 1440 : 0);
+      const starts: string[] = [];
+      const dasar = new Date(ev.start + "Z").getTime();
+      const mingguan = (ev.rules as { frequency?: string; count?: number }[]).some((r) => r.frequency === "weekly");
+      const batas = mingguan ? 12 : 1;
+      for (let i = 0; i < batas; i += 1) {
+        const waktu = dasar + (mingguan ? i * 7 * 86400000 : 0);
+        if (waktu + durasiMenit * 60000 < mulai) continue;
+        if (waktu > selesai) break;
+        starts.push(new Date(waktu).toISOString());
+      }
+      for (const startIso of starts) {
+        const endIso = new Date(new Date(startIso).getTime() + durasiMenit * 60000).toISOString();
+        out.push({
+          eventId: ev.id, calendarId: ev.calendarId, title: ev.title, startUtc: startIso, endUtc: endIso,
+          allDay: ev.allDay, color: demoCalendars[0].color, recurring: mingguan, localStart: ev.start,
+        });
+      }
+    }
+    return out.sort((a, b) => a.startUtc.localeCompare(b.startUtc));
+  };
 
   const searchContacts = (query?: string) => {
     const q = (query ?? "").trim().toLowerCase();
@@ -164,6 +219,26 @@ export function demoBackend(): Backend {
       return saved;
     },
     async deleteContact(id) { contacts = contacts.filter((c) => c.id !== id); changed(); },
+    async calendars() { return demoCalendars; },
+    async calendarRange(from, to) { return expandDemo(from, to); },
+    async getEvent(id) {
+      const ev = demoEvents.find((e) => e.id === id);
+      if (!ev) throw "Acara tidak ditemukan";
+      return ev;
+    },
+    async saveEvent(input) {
+      const id = input.id ?? `ev${demoEvents.length + 1}`;
+      const saved: CalendarEvent = {
+        id, calendarId: input.calendarId, title: input.title, description: input.description, location: input.location,
+        start: input.start, timeZone: input.timeZone, duration: input.duration, allDay: input.allDay,
+        rules: input.repeat === "none" ? [] : [{ frequency: input.repeat, count: input.repeatCount }],
+        excluded: [], overrides: null,
+      };
+      demoEvents = demoEvents.some((e) => e.id === id) ? demoEvents.map((e) => (e.id === id ? saved : e)) : [...demoEvents, saved];
+      changed();
+      return saved;
+    },
+    async deleteEvent(id) { demoEvents = demoEvents.filter((e) => e.id !== id); changed(); },
     async search(q) {
       const s = q.toLowerCase();
       return emails.filter((m) => `${m.fromName} ${m.subject} ${m.preview}`.toLowerCase().includes(s));

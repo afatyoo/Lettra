@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  IconAddressBook, IconAlertOctagon, IconArchive, IconArrowBackUp, IconArrowBackUpDouble, IconArrowForwardUp, IconBookmark, IconFileText,
+  IconAddressBook, IconAlertOctagon, IconCalendar, IconArchive, IconArrowBackUp, IconArrowBackUpDouble, IconArrowForwardUp, IconBookmark, IconFileText,
   IconFolder, IconInbox, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
   IconPaperclip, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
 } from "@tabler/icons-react";
@@ -8,6 +8,7 @@ import type { Backend, Capabilities, Email, Opened, Snapshot, Status, View } fro
 import { Composer, draftKey, emptyDraft, escapeHtml, type Draft } from "./Composer";
 import { Avatar, Reader } from "./Reader";
 import { Contacts } from "./Contacts";
+import { Calendar } from "./Calendar";
 import { SettingsDialog } from "./SettingsDialog";
 import { groupLabel, longTime, shortTime } from "./format";
 
@@ -39,7 +40,7 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
   const [confirm, setConfirm] = useState<"destroy" | "logout" | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [limit, setLimit] = useState(500);
-  const [section, setSection] = useState<"mail" | "contacts">("mail");
+  const [section, setSection] = useState<"mail" | "contacts" | "calendar">("mail");
   const [caps, setCaps] = useState<Capabilities | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -214,6 +215,11 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
             <IconAddressBook size={17} /> <span>Kontak</span>
           </button>
         )}
+        {caps?.calendars && (
+          <button className={`nav-item ${section === "calendar" ? "active" : ""}`} title="Kalender" onClick={() => { setSection("calendar"); setNotice(""); }}>
+            <IconCalendar size={17} /> <span>Kalender</span>
+          </button>
+        )}
 
         {folders.some((f) => !f.role || !ROLES[f.role]) && <div className="section">Folder</div>}
         {folders.filter((f) => !f.role || !ROLES[f.role]).map((f) => (
@@ -257,6 +263,8 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
 
       {section === "contacts" ? (
         <Contacts backend={backend} onCompose={(email) => { setSection("mail"); setDraft({ ...emptyDraft, to: email, html: signatureHtml() }); }} />
+      ) : section === "calendar" ? (
+        <Calendar backend={backend} />
       ) : (
         <>
           <section className="list" aria-label="Daftar email">
