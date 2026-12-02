@@ -74,6 +74,12 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded }: {
           backend.emailSource(email.id).then((src) => { setSource(src); setNote(""); }).catch((e) => setNote(String(e)));
         }}>Lihat sumber</button>
         <button className="link" onClick={() => {
+          setNote("Memblokir pengirim…");
+          backend.sieveBlockSender(email.fromEmail)
+            .then(() => setNote(`Pengirim ${email.fromEmail} diblokir.`))
+            .catch((e) => setNote(String(e)));
+        }}>Blokir pengirim</button>
+        <button className="link" onClick={() => {
           setNote("Menyimpan .eml…");
           backend.saveEml(email.id).then((p) => setNote(`Disimpan di ${p}`)).catch((e) => setNote(String(e)));
         }}>Simpan .eml</button>

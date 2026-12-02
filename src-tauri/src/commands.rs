@@ -7,6 +7,8 @@ use crate::store::{Attachment, Email, Mailbox};
 use crate::bulk;
 use crate::identity::Identity;
 use crate::labels::{LabelDef, SavedSearch, Unsubscribe};
+use crate::quota::QuotaInfo;
+use crate::sieve::Rule;
 use crate::search::SearchFilter;
 use crate::vacation::Vacation;
 use crate::{auth, calendar, contacts, discovery, folders, identity, jmap, labels, recurrence, sanitize, search, sync, vacation};
@@ -849,6 +851,196 @@ pub fn trust_sender(state: State<'_, AppState>, email: String, trusted: bool) ->
     Ok(list)
 }
 
+const SIEVE_NAME: &str = "lettra-aturan";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SieveState {
+    rules: Vec<Rule>,
+    editable: bool,
+    other_active: Option<String>,
+    raw: Option<String>,
+}
+
+fn folder_names(a: &Active) -> Vec<String> {
+    a.db.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .mailboxes()
+        .map(|list| list.into_iter().map(|m| m.name).collect())
+        .unwrap_or_default()
+}
+
+fn junk_folder_name(a: &Active) -> Option<String> {
+    a.db.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .mailbox_by_role("junk")
+        .ok()
+        .flatten()
+        .map(|m| m.name)
+}
+
+async fn sieve_scripts(s: &jmap::Session) -> Result<Vec<Value>, String> {
+    let r = s.call("SieveScript/get", json!({ "ids": Value::Null })).await?;
+    Ok(r["list"].as_array().cloned().unwrap_or_default())
+}
+
+async fn sieve_text(s: &jmap::Session, blob_id: &str) -> Result<String, String> {
+    let bytes = s.download(blob_id, "aturan.sieve", "application/sieve").await?;
+    Ok(String::from_utf8_lossy(&bytes).to_string())
+}
+
+#[tauri::command]
+pub async fn sieve_get(state: State<'_, AppState>) -> Result<SieveState, String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    if !s.supports(jmap::SIEVE) {
+        return Err("Server tidak mendukung aturan di server.".into());
+    }
+    let scripts = sieve_scripts(&s).await?;
+    let other_active = scripts
+        .iter()
+        .find(|x| x["isActive"].as_bool() == Some(true) && x["name"].as_str() != Some(SIEVE_NAME))
+        .and_then(|x| x["name"].as_str())
+        .map(str::to_string);
+    let milik = scripts.iter().find(|x| x["name"].as_str() == Some(SIEVE_NAME));
+    let Some(script) = milik else {
+        return Ok(SieveState { rules: Vec::new(), editable: true, other_active, raw: None });
+    };
+    let blob = script["blobId"].as_str().unwrap_or_default();
+    let teks = if blob.is_empty() { String::new() } else { sieve_text(&s, blob).await? };
+    match sieve::parse_header(&teks) {
+        Some(rules) => Ok(SieveState { rules, editable: true, other_active, raw: None }),
+        None => Ok(SieveState {
+            rules: Vec::new(),
+            editable: false,
+            other_active,
+            raw: Some(teks.chars().take(20_000).collect()),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn sieve_save(state: State<'_, AppState>, rules: Vec<Rule>, replace_active: bool) -> Result<(), String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    if !s.supports(jmap::SIEVE) {
+        return Err("Server tidak mendukung aturan di server.".into());
+    }
+    sieve::validate_rules(&rules, &folder_names(&a))?;
+    let skrip = sieve::generate(&rules);
+    let blob = s.upload(skrip.into_bytes(), "application/sieve").await?;
+    let cek = s.call("SieveScript/validate", json!({ "blobId": blob })).await?;
+    if cek["error"].is_object() || cek["error"].is_string() {
+        let pesan = cek["error"]["description"].as_str().or_else(|| cek["error"].as_str()).unwrap_or("Skrip ditolak server");
+        return Err(pesan.to_string());
+    }
+    let scripts = sieve_scripts(&s).await?;
+    let aktif_lain = scripts
+        .iter()
+        .find(|x| x["isActive"].as_bool() == Some(true) && x["name"].as_str() != Some(SIEVE_NAME))
+        .and_then(|x| x["name"].as_str())
+        .map(str::to_string);
+    if let Some(nama) = &aktif_lain {
+        if !replace_active {
+            return Err(format!("OTHER_ACTIVE:{nama}"));
+        }
+    }
+    match scripts.iter().find(|x| x["name"].as_str() == Some(SIEVE_NAME)) {
+        Some(script) => {
+            let id = script["id"].as_str().unwrap_or_default().to_string();
+            let mut patch = json!({ "blobId": blob });
+            if replace_active {
+                patch["isActive"] = json!(true);
+            }
+            let r = s.call("SieveScript/set", json!({ "update": { id.clone(): patch } })).await?;
+            if !r["notUpdated"].as_object().map(|m| m.is_empty()).unwrap_or(true) {
+                return Err("Server menolak menyimpan skrip".into());
+            }
+            if replace_active {
+                s.call("SieveScript/set", json!({ "onSuccessActivateScript": id })).await?;
+            }
+        }
+        None => {
+            let mut arg = json!({
+                "create": { "s1": { "name": SIEVE_NAME, "blobId": blob } },
+            });
+            if replace_active || aktif_lain.is_none() {
+                arg["onSuccessActivateScript"] = json!("#s1");
+            }
+            let r = s.call("SieveScript/set", arg).await?;
+            if !r["notCreated"].as_object().map(|m| m.is_empty()).unwrap_or(true) {
+                let detail = r["notCreated"]["s1"]["description"].as_str().unwrap_or("Server menolak membuat skrip");
+                return Err(detail.to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn sieve_block_sender(app: AppHandle, state: State<'_, AppState>, email: String) -> Result<(), String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    if !s.supports(jmap::SIEVE) {
+        return Err("Server tidak mendukung aturan di server.".into());
+    }
+    let scripts = sieve_scripts(&s).await?;
+    let rules = match scripts.iter().find(|x| x["name"].as_str() == Some(SIEVE_NAME)) {
+        Some(script) => {
+            let blob = script["blobId"].as_str().unwrap_or_default();
+            let teks = if blob.is_empty() { String::new() } else { sieve_text(&s, blob).await? };
+            sieve::parse_header(&teks).ok_or("Aturan di server dibuat di tempat lain. Buka Pengaturan, Aturan.")?
+        }
+        None => Vec::new(),
+    };
+    let alamat = email.trim().to_string();
+    if sieve::sudah_diblokir(&rules, &alamat) {
+        return Ok(());
+    }
+    let mut baru = rules;
+    baru.push(sieve::block_rule(&alamat, junk_folder_name(&a).as_deref()));
+    sieve::validate_rules(&baru, &folder_names(&a))?;
+    // Simpan tanpa menonaktifkan skrip lain.
+    let skrip = sieve::generate(&baru);
+    let blob = s.upload(skrip.into_bytes(), "application/sieve").await?;
+    let cek = s.call("SieveScript/validate", json!({ "blobId": blob })).await?;
+    if cek["error"].is_object() || cek["error"].is_string() {
+        let pesan = cek["error"]["description"].as_str().or_else(|| cek["error"].as_str()).unwrap_or("Skrip ditolak server");
+        return Err(pesan.to_string());
+    }
+    let aktif_lain = scripts
+        .iter()
+        .find(|x| x["isActive"].as_bool() == Some(true) && x["name"].as_str() != Some(SIEVE_NAME))
+        .and_then(|x| x["name"].as_str())
+        .map(str::to_string);
+    match scripts.iter().find(|x| x["name"].as_str() == Some(SIEVE_NAME)) {
+        Some(script) => {
+            let id = script["id"].as_str().unwrap_or_default().to_string();
+            s.call("SieveScript/set", json!({ "update": { id: { "blobId": blob } } })).await?;
+        }
+        None => {
+            let mut arg = json!({ "create": { "s1": { "name": SIEVE_NAME, "blobId": blob } } });
+            if aktif_lain.is_none() {
+                arg["onSuccessActivateScript"] = json!("#s1");
+            }
+            s.call("SieveScript/set", arg).await?;
+        }
+    }
+    let _ = app.emit("changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn quota(state: State<'_, AppState>) -> Result<Vec<QuotaInfo>, String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    if !s.supports(jmap::QUOTA) {
+        return Ok(Vec::new());
+    }
+    let r = s.call("Quota/get", json!({ "ids": Value::Null })).await?;
+    Ok(quota::parse_quota(&r))
+}
+
 fn labels_of(a: &Active) -> Vec<LabelDef> {
     let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
     db.meta("labels")
@@ -1260,6 +1452,7 @@ pub struct Capabilities {
     contacts: bool,
     calendars: bool,
     vacation: bool,
+    sieve: bool,
 }
 
 fn cached_caps(a: &Active) -> Option<Capabilities> {
@@ -1270,6 +1463,7 @@ fn cached_caps(a: &Active) -> Option<Capabilities> {
         contacts: v["contacts"].as_bool().unwrap_or(false),
         calendars: v["calendars"].as_bool().unwrap_or(false),
         vacation: v["vacation"].as_bool().unwrap_or(false),
+        sieve: v["sieve"].as_bool().unwrap_or(false),
     })
 }
 
@@ -1282,10 +1476,17 @@ pub async fn capabilities(state: State<'_, AppState>) -> Result<Capabilities, St
             contacts: s.supports(jmap::CONTACTS),
             calendars: s.supports(jmap::CALENDARS),
             vacation: s.supports(jmap::VACATION),
+            sieve: s.supports(jmap::SIEVE),
         },
-        Err(_) => return Ok(cached_caps(&a).unwrap_or(Capabilities { contacts: false, calendars: false, vacation: false })),
+        Err(_) => return Ok(cached_caps(&a).unwrap_or(Capabilities { contacts: false, calendars: false, vacation: false, sieve: false })),
     };
-    let raw = json!({ "contacts": caps.contacts, "calendars": caps.calendars, "vacation": caps.vacation }).to_string();
+    let raw = json!({
+        "contacts": caps.contacts,
+        "calendars": caps.calendars,
+        "vacation": caps.vacation,
+        "sieve": caps.sieve,
+    })
+    .to_string();
     a.db.lock().unwrap_or_else(|p| p.into_inner()).set_meta("capabilities", &raw)?;
     Ok(caps)
 }

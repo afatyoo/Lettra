@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { avatarColor, groupLabel, initials, longTime, shortTime } from "./format";
+import { avatarColor, formatBytes, groupLabel, initials, longTime, shortTime } from "./format";
 
 describe("initials", () => {
   it("memakai huruf pertama dua kata", () => {
@@ -82,5 +82,15 @@ describe("waktu", () => {
 
   it("longTime memuat tahun", () => {
     expect(longTime(new Date(2026, 11, 1, 20, 30, 0).toISOString())).toContain("2026");
+  });
+});
+
+describe("formatBytes", () => {
+  it("memakai satuan yang masuk akal", () => {
+    expect(formatBytes(0)).toBe("0 B");
+    expect(formatBytes(512)).toBe("512 B");
+    expect(formatBytes(1024)).toBe("1.0 KB");
+    expect(formatBytes(1536)).toBe("1.5 KB");
+    expect(formatBytes(1503238553)).toBe("1.4 GB");
   });
 });

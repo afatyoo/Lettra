@@ -24,7 +24,20 @@ export type Occurrence = { eventId: string; calendarId: string; title: string; s
 export type EventInput = { id?: string | null; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; repeat: string; repeatCount: number | null };
 export type CalendarEvent = { id: string; uid?: string; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; rules: unknown[]; excluded: string[]; overrides: unknown };
 export type Vacation = { enabled: boolean; fromDate: string | null; toDate: string | null; subject: string; textBody: string };
-export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean };
+export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean; sieve?: boolean };
+export type RuleCondition =
+  | { field: "from" | "to" | "subject"; op: "contains" | "is" | "startsWith" | "endsWith"; value: string }
+  | { field: "hasAttachment" }
+  | { field: "sizeOver"; value: string };
+export type RuleAction =
+  | { kind: "moveTo"; folder: string }
+  | { kind: "markRead" }
+  | { kind: "flag" }
+  | { kind: "label"; slug: string }
+  | { kind: "discard" };
+export type Rule = { id: string; name: string; enabled: boolean; matchAll: boolean; conditions: RuleCondition[]; actions: RuleAction[]; stop: boolean };
+export type SieveState = { rules: Rule[]; editable: boolean; otherActive: string | null; raw: string | null };
+export type QuotaInfo = { used: number; limit: number | null; name: string };
 export type DraftPayload = { id: string | null; to: string; cc: string; bcc: string; subject: string; html: string; text: string; attachments: Upload[] };
 export type MailtoDraft = { to: string; cc: string; bcc: string; subject: string; body: string };
 export type LinkPair = { text: string; href: string };
@@ -95,6 +108,10 @@ export interface Backend {
   trustSender(email: string, trusted: boolean): Promise<string[]>;
   autostartGet(): Promise<boolean>;
   autostartSet(enabled: boolean): Promise<void>;
+  sieveGet(): Promise<SieveState>;
+  sieveSave(rules: Rule[], replaceActive: boolean): Promise<void>;
+  sieveBlockSender(email: string): Promise<void>;
+  quota(): Promise<QuotaInfo[]>;
   subscribeDesktop(handlers: { onMailto: (d: MailtoDraft) => void; onNew: () => void; onOpenEmail: (target: { id: string; mailboxId: string }) => void }): () => void;
   search(query: string): Promise<Email[]>;
   saveAttachment(emailId: string, blobId: string): Promise<string>;
@@ -165,6 +182,10 @@ export function liveBackend(account: string, server?: string): Backend {
     trustSender: (email, trusted) => invoke("trust_sender", { email, trusted }),
     autostartGet: () => invoke("autostart_get"),
     autostartSet: (enabled) => invoke("autostart_set", { enabled }),
+    sieveGet: () => invoke("sieve_get"),
+    sieveSave: (rules, replaceActive) => invoke("sieve_save", { rules, replaceActive }),
+    sieveBlockSender: (email) => invoke("sieve_block_sender", { email }),
+    quota: () => invoke("quota"),
     subscribeDesktop({ onMailto, onNew, onOpenEmail }) {
       // Draft mailto diambil dari antrean Rust, termasuk yang datang sebelum UI siap.
       const ambil = () => {
@@ -215,6 +236,9 @@ export function demoBackend(): Backend {
     { id: "penting", name: "Penting", color: "#d1435b" },
   ];
   let demoSaved: SavedSearch[] = [];
+  let demoRules: Rule[] = [
+    { id: "r1", name: "Dari bos", enabled: true, matchAll: true, conditions: [{ field: "from", op: "contains", value: "bos@contoh.test" }], actions: [{ kind: "flag" }], stop: false },
+  ];
   let demoIdentities: Identity[] = [
     { id: "id1", name: "Uji Lettra", email: "uji@lettra.test", replyTo: "", textSignature: "Salam" },
     { id: "id2", name: "Tim IT", email: "it@lettra.test", replyTo: "", textSignature: "" },
@@ -413,6 +437,15 @@ export function demoBackend(): Backend {
     async attachmentPreview() { return { kind: "none", mime: "application/octet-stream", data: "" }; },
     async trustedSenders() { return []; },
     async trustSender() { return []; },
+    async sieveGet() { return { rules: demoRules, editable: true, otherActive: null, raw: null }; },
+    async sieveSave(rules) { demoRules = rules; },
+    async sieveBlockSender(email) {
+      demoRules = [...demoRules, {
+        id: `blokir-${demoRules.length + 1}`, name: `Blokir ${email}`, enabled: true, matchAll: true,
+        conditions: [{ field: "from", op: "is", value: email }], actions: [{ kind: "moveTo", folder: "Junk" }], stop: false,
+      }];
+    },
+    async quota() { return [{ used: 734003200, limit: 2147483648, name: "Akun" }]; },
     async autostartGet() { return false; },
     async autostartSet() {},
     subscribeDesktop() { return () => {}; },
