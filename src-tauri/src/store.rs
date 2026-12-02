@@ -38,6 +38,9 @@ pub struct Email {
     pub flagged: bool,
     pub has_attachment: bool,
     pub mailbox_ids: Vec<String>,
+    /// Keyword JMAP, termasuk label `$label-<slug>`.
+    #[serde(default)]
+    pub keywords: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -66,6 +69,9 @@ pub struct Body {
     /// Pengirim meminta tanda baca (header Disposition-Notification-To).
     #[serde(default)]
     pub receipt_requested: bool,
+    /// Tautan berhenti berlangganan dari header List-Unsubscribe.
+    #[serde(default)]
+    pub unsubscribe: Option<crate::labels::Unsubscribe>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -98,6 +104,8 @@ const MIGRATIONS: &[&str] = &[
     // 3: kalender dan acara, cache dari server.
     "CREATE TABLE IF NOT EXISTS calendars(id TEXT PRIMARY KEY, data TEXT NOT NULL);
      CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, data TEXT NOT NULL);",
+    // 4: email sekarang menyimpan keyword; state sync dibuang supaya diambil ulang.
+    "DELETE FROM meta WHERE key = 'emailState';",
 ];
 
 fn user_version(db: &Connection) -> Result<i64> {
@@ -217,6 +225,26 @@ impl Store {
     }
 
     /// Semua email dalam satu percakapan, lintas folder, urut lama ke baru.
+    pub fn emails_with_keyword(&self, slug: &str, limit: usize) -> Result<Vec<Email>> {
+        let key = format!("$label-{slug}");
+        let all: Vec<Email> = self.rows("SELECT data FROM emails ORDER BY received_at DESC", [])?;
+        Ok(all.into_iter().filter(|e| e.keywords.iter().any(|k| k == &key)).take(limit).collect())
+    }
+
+    /// Ubah satu keyword pada email di cache.
+    pub fn set_keyword(&self, id: &str, keyword: &str, value: bool) -> Result<()> {
+        let key = keyword.to_string();
+        let mut email = self.email(id)?.ok_or("Email tidak ada di cache")?;
+        let ada = email.keywords.iter().any(|k| k == &key);
+        if value && !ada {
+            email.keywords.push(key.clone());
+        }
+        if !value && ada {
+            email.keywords.retain(|k| k != &key);
+        }
+        self.upsert_emails(&[email]).map_err(e)
+    }
+
     pub fn emails_in_thread(&self, thread_id: &str) -> Result<Vec<Email>> {
         self.rows(
             "SELECT data FROM emails WHERE json_extract(data, '$.threadId')=?1 ORDER BY received_at ASC LIMIT 200",

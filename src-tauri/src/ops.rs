@@ -121,6 +121,31 @@ pub fn parse_addresses(s: &str) -> Result<Vec<Value>, String> {
 pub fn apply_local(store: &mut Store, kind: &str, p: &Value) -> Result<(), String> {
     let id = p["id"].as_str().unwrap_or_default().to_string();
     match kind {
+        "label" => {
+            let slug = p["label"].as_str().unwrap_or_default();
+            let value = p["value"].as_bool().unwrap_or(false);
+            return store.set_keyword(&id, &format!("$label-{slug}"), value);
+        }
+        "junk" => {
+            let spam = p["value"].as_bool().unwrap_or(true);
+            store.set_keyword(&id, "$junk", spam)?;
+            return store.set_keyword(&id, "$notjunk", !spam);
+        }
+        "label" => {
+            let slug = op.payload["label"].as_str().unwrap_or_default();
+            let value = op.payload["value"].as_bool().unwrap_or(false);
+            let patch = json!({ format!("keywords/$label-{slug}"): if value { json!(true) } else { Value::Null } });
+            s.call("Email/set", json!({ "update": { id: patch } })).await?;
+        }
+        "junk" => {
+            let spam = op.payload["value"].as_bool().unwrap_or(true);
+            let patch = if spam {
+                json!({ "keywords/$junk": true, "keywords/$notjunk": Value::Null })
+            } else {
+                json!({ "keywords/$notjunk": true, "keywords/$junk": Value::Null })
+            };
+            s.call("Email/set", json!({ "update": { id: patch } })).await?;
+        }
         "flag" | "seen" | "move" => {
             let Some(mut m) = store.email(&id)? else { return Ok(()) };
             let on = p["value"] == json!(true);
@@ -403,6 +428,21 @@ pub async fn undo_held(s: &Session, store: &Db) -> Result<String, Error> {
 async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
     let id = op.payload["id"].as_str().unwrap_or_default();
     match op.kind.as_str() {
+        "label" => {
+            let slug = op.payload["label"].as_str().unwrap_or_default();
+            let value = op.payload["value"].as_bool().unwrap_or(false);
+            let patch = json!({ format!("keywords/$label-{slug}"): if value { json!(true) } else { Value::Null } });
+            s.call("Email/set", json!({ "update": { id: patch } })).await?;
+        }
+        "junk" => {
+            let spam = op.payload["value"].as_bool().unwrap_or(true);
+            let patch = if spam {
+                json!({ "keywords/$junk": true, "keywords/$notjunk": Value::Null })
+            } else {
+                json!({ "keywords/$notjunk": true, "keywords/$junk": Value::Null })
+            };
+            s.call("Email/set", json!({ "update": { id: patch } })).await?;
+        }
         "flag" | "seen" | "move" => {
             let r = s.call("Email/set", json!({ "update": { id: patch(&op.kind, &op.payload) } })).await?;
             rejected(&r, "notUpdated", id)

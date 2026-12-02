@@ -1,0 +1,146 @@
+//! Filter pencarian lanjutan menjadi bentuk JMAP.
+
+use crate::store::Mailbox;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchFilter {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub has_attachment: bool,
+    #[serde(default)]
+    pub unread: bool,
+    #[serde(default)]
+    pub flagged: bool,
+    #[serde(default)]
+    pub before: Option<String>,
+    #[serde(default)]
+    pub after: Option<String>,
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub min_size_kb: Option<u64>,
+}
+
+fn date_utc(date: &str) -> String {
+    format!("{}T00:00:00Z", date.trim())
+}
+
+/// Bentuk filter JMAP untuk `Email/query`.
+pub fn build_filter(f: &SearchFilter, mailboxes: &[Mailbox]) -> Result<Value, String> {
+    let mut conditions: Vec<Value> = Vec::new();
+    let text = f.text.trim();
+    if !text.is_empty() {
+        conditions.push(json!({ "text": text }));
+    }
+    for (key, value) in [("from", &f.from), ("to", &f.to), ("subject", &f.subject)] {
+        if let Some(v) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            conditions.push(json!({ key: v }));
+        }
+    }
+    if let Some(folder) = f.folder.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        let found = mailboxes
+            .iter()
+            .find(|m| m.role.as_deref() == Some(folder) || m.name.eq_ignore_ascii_case(folder))
+            .ok_or_else(|| format!("Folder tidak ditemukan: {folder}"))?;
+        conditions.push(json!({ "inMailbox": found.id }));
+    }
+    if let Some(label) = f.label.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        conditions.push(json!({ "hasKeyword": format!("$label-{label}") }));
+    }
+    if f.has_attachment {
+        conditions.push(json!({ "hasAttachment": true }));
+    }
+    if f.unread {
+        conditions.push(json!({ "notKeyword": "$seen" }));
+    }
+    if f.flagged {
+        conditions.push(json!({ "hasKeyword": "$flagged" }));
+    }
+    if let Some(after) = f.after.as_deref().filter(|v| !v.is_empty()) {
+        conditions.push(json!({ "after": date_utc(after) }));
+    }
+    if let Some(before) = f.before.as_deref().filter(|v| !v.is_empty()) {
+        conditions.push(json!({ "before": date_utc(before) }));
+    }
+    if let Some(size) = f.min_size_kb.filter(|s| *s > 0) {
+        conditions.push(json!({ "minSize": size * 1024 }));
+    }
+    if conditions.is_empty() {
+        return Err("Isi kata kunci atau pilih satu filter".into());
+    }
+    if conditions.len() == 1 {
+        return Ok(conditions.remove(0));
+    }
+    Ok(json!({ "operator": "AND", "conditions": conditions }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Mailbox;
+
+    fn boxes() -> Vec<Mailbox> {
+        vec![
+            Mailbox { id: "inbox".into(), name: "Kotak Masuk".into(), role: Some("inbox".into()), unread: 0, total: 0, sort: 0 },
+            Mailbox { id: "sent1".into(), name: "Sent Items".into(), role: Some("sent".into()), unread: 0, total: 0, sort: 1 },
+        ]
+    }
+
+    #[test]
+    fn filter_kosong_ditolak() {
+        assert!(build_filter(&SearchFilter::default(), &boxes()).is_err());
+    }
+
+    #[test]
+    fn satu_kondisi_tanpa_operator() {
+        let f = SearchFilter { text: "rapat".into(), ..Default::default() };
+        assert_eq!(build_filter(&f, &boxes()).unwrap(), json!({ "text": "rapat" }));
+    }
+
+    #[test]
+    fn beberapa_kondisi_digabung_and() {
+        let f = SearchFilter { text: "rapat".into(), unread: true, has_attachment: true, ..Default::default() };
+        let v = build_filter(&f, &boxes()).unwrap();
+        assert_eq!(v["operator"], "AND");
+        assert_eq!(v["conditions"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn folder_menurut_role_atau_nama() {
+        let by_role = SearchFilter { folder: Some("sent".into()), ..Default::default() };
+        assert_eq!(build_filter(&by_role, &boxes()).unwrap(), json!({ "inMailbox": "sent1" }));
+        let by_name = SearchFilter { folder: Some("sent items".into()), ..Default::default() };
+        assert_eq!(build_filter(&by_name, &boxes()).unwrap(), json!({ "inMailbox": "sent1" }));
+        let hilang = SearchFilter { folder: Some("arsip".into()), ..Default::default() };
+        assert!(build_filter(&hilang, &boxes()).is_err());
+    }
+
+    #[test]
+    fn tanggal_dan_label_dan_ukuran() {
+        let f = SearchFilter {
+            after: Some("2026-11-01".into()),
+            before: Some("2026-12-01".into()),
+            label: Some("proyek".into()),
+            min_size_kb: Some(2),
+            ..Default::default()
+        };
+        let v = build_filter(&f, &boxes()).unwrap();
+        let text = v.to_string();
+        assert!(text.contains("2026-11-01T00:00:00Z"), "{text}");
+        assert!(text.contains("2026-12-01T00:00:00Z"), "{text}");
+        assert!(text.contains("$label-proyek"), "{text}");
+        assert!(text.contains("2048"), "{text}");
+    }
+}

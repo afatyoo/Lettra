@@ -212,6 +212,14 @@ pub fn parse_body(v: &Value) -> Body {
         cid: a["cid"].as_str().map(crate::sanitize::cid_key).filter(|c| !c.is_empty()),
     }).collect();
     let receipt = v["header:Disposition-Notification-To:asText"].as_str().unwrap_or_default();
+    let post = v["header:List-Unsubscribe-Post:asText"].as_str().unwrap_or_default();
+    let urls: Vec<String> = v["header:List-Unsubscribe:asURLs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|u| u.as_str().map(str::to_string))
+        .collect();
+    let unsubscribe = crate::labels::pick_unsubscribe(&urls, post);
     Body {
         html,
         text: plain,
@@ -219,6 +227,7 @@ pub fn parse_body(v: &Value) -> Body {
         message_id: text(&v["messageId"][0]),
         inline: Default::default(),
         receipt_requested: !receipt.trim().is_empty(),
+        unsubscribe,
     }
 }
 
@@ -230,7 +239,11 @@ pub async fn body(s: Option<&Session>, store: &Db, id: &str) -> Result<Body, Err
     let s = s.ok_or_else(|| Error::Offline("isi email belum pernah diunduh".into()))?;
     let r = s.call("Email/get", json!({
         "ids": [id],
-        "properties": ["textBody", "htmlBody", "attachments", "bodyValues", "messageId", "header:Disposition-Notification-To:asText"],
+        "properties": [
+            "textBody", "htmlBody", "attachments", "bodyValues", "messageId",
+            "header:Disposition-Notification-To:asText",
+            "header:List-Unsubscribe:asURLs", "header:List-Unsubscribe-Post:asText",
+        ],
         "fetchHTMLBodyValues": true, "fetchTextBodyValues": true,
         "maxBodyValueBytes": 2_000_000,
     })).await?;

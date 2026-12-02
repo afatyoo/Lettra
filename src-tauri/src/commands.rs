@@ -6,8 +6,10 @@ use crate::contacts::{Contact, ContactInput};
 use crate::store::{Attachment, Email, Mailbox};
 use crate::bulk;
 use crate::identity::Identity;
+use crate::labels::{LabelDef, SavedSearch, Unsubscribe};
+use crate::search::SearchFilter;
 use crate::vacation::Vacation;
-use crate::{auth, calendar, contacts, discovery, folders, identity, jmap, ops, recurrence, sanitize, sync, vacation};
+use crate::{auth, calendar, contacts, discovery, folders, identity, jmap, labels, ops, recurrence, sanitize, search, sync, vacation};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -64,6 +66,7 @@ pub struct Opened {
     attachments: Vec<Attachment>,
     message_id: String,
     receipt_requested: bool,
+    unsubscribe: Option<Unsubscribe>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -263,6 +266,7 @@ pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bo
         attachments: body.attachments,
         message_id: body.message_id,
         receipt_requested: body.receipt_requested,
+        unsubscribe: body.unsubscribe,
     })
 }
 
@@ -554,6 +558,205 @@ pub async fn send_receipt(app: AppHandle, state: State<'_, AppState>, email_id: 
     sync::run(&s, &a.db).await?;
     let _ = app.emit("changed", ());
     Ok(())
+}
+
+fn labels_of(a: &Active) -> Vec<LabelDef> {
+    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    db.meta("labels")
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<LabelDef>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn write_labels(a: &Active, list: &[LabelDef]) -> Result<(), String> {
+    let raw = serde_json::to_string(list).map_err(|e| e.to_string())?;
+    a.db.lock().unwrap_or_else(|p| p.into_inner()).set_meta("labels", &raw)
+}
+
+#[tauri::command]
+pub fn labels(state: State<'_, AppState>) -> Result<Vec<LabelDef>, String> {
+    let a = active(&state)?;
+    Ok(labels_of(&a))
+}
+
+#[tauri::command]
+pub fn label_save(state: State<'_, AppState>, name: String, color: String) -> Result<LabelDef, String> {
+    let a = active(&state)?;
+    labels::validate_label(&name, &color)?;
+    let mut list = labels_of(&a);
+    if list.len() >= labels::max_labels() {
+        return Err(format!("Paling banyak {} label", labels::max_labels()));
+    }
+    let slug = labels::unique_slug(&name, &list)?;
+    let def = LabelDef { id: slug, name: name.trim().to_string(), color };
+    list.push(def.clone());
+    write_labels(&a, &list)?;
+    Ok(def)
+}
+
+#[tauri::command]
+pub fn label_rename(state: State<'_, AppState>, slug: String, name: String, color: Option<String>) -> Result<LabelDef, String> {
+    let a = active(&state)?;
+    let mut list = labels_of(&a);
+    let existing = list.iter().find(|l| l.id == slug).cloned().ok_or("Label tidak ada")?;
+    let warna = color.unwrap_or(existing.color);
+    labels::validate_label(&name, &warna)?;
+    let updated = LabelDef { id: existing.id, name: name.trim().to_string(), color: warna };
+    for item in list.iter_mut() {
+        if item.id == slug {
+            *item = updated.clone();
+        }
+    }
+    write_labels(&a, &list)?;
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn label_delete(app: AppHandle, state: State<'_, AppState>, slug: String) -> Result<(), String> {
+    let a = active(&state)?;
+    let mut list = labels_of(&a);
+    list.retain(|l| l.id != slug);
+    write_labels(&a, &list)?;
+    // Bersihkan keyword di server, lalu di cache.
+    {
+        let s = a.session().await?;
+        let key = format!("$label-{slug}");
+        let r = s.call("Email/query", json!({ "filter": { "hasKeyword": key }, "limit": 1000 })).await?;
+        for chunk in bulk::chunk_ids(&bulk_ids(&r["ids"]), bulk::CHUNK) {
+            let mut update = serde_json::Map::new();
+            for id in &chunk {
+                update.insert(id.clone(), json!({ format!("keywords/{key}"): Value::Null }));
+            }
+            if !update.is_empty() {
+                s.call("Email/set", json!({ "update": update })).await.ok();
+            }
+        }
+    }
+    let a2 = active(&state)?;
+    let cached: Vec<Email> = a2.db.lock().unwrap_or_else(|p| p.into_inner()).emails_with_keyword(&slug, 5000)?;
+    for mail in cached {
+        let _ = a2.db.lock().unwrap_or_else(|p| p.into_inner()).set_keyword(&mail.id, &format!("$label-{slug}"), false);
+    }
+    let _ = app.emit("changed", ());
+    Ok(())
+}
+
+fn bulk_ids(v: &Value) -> Vec<String> {
+    v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect()
+}
+
+#[tauri::command]
+pub fn label_apply(app: AppHandle, state: State<'_, AppState>, ids: Vec<String>, slug: String, value: bool) -> Result<(), String> {
+    if ids.is_empty() {
+        return Err("Tidak ada email yang dipilih".into());
+    }
+    let a = active(&state)?;
+    {
+        let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+        for id in &ids {
+            let payload = json!({ "id": id, "label": slug, "value": value });
+            ops::apply_local(&mut db, "label", &payload)?;
+            db.push_op("label", &payload)?;
+        }
+    }
+    let _ = app.emit("changed", ());
+    kick(app, a);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn search_advanced(app: AppHandle, state: State<'_, AppState>, filter: SearchFilter) -> Result<Vec<Email>, String> {
+    let a = active(&state)?;
+    let mailboxes = { a.db.lock().unwrap_or_else(|p| p.into_inner()).mailboxes()? };
+    let jmap_filter = search::build_filter(&filter, &mailboxes)?;
+    let s = a.session().await?;
+    let r = s.call("Email/query", json!({ "filter": jmap_filter, "limit": 300 })).await?;
+    let ids = bulk_ids(&r["ids"]);
+    let found = sync::search(&s, &a.db, &ids).await?;
+    let _ = app.emit("changed", ());
+    Ok(found)
+}
+
+fn saved_of(a: &Active) -> Vec<SavedSearch> {
+    a.db.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .meta("savedSearches")
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<SavedSearch>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn write_saved(a: &Active, list: &[SavedSearch]) -> Result<(), String> {
+    let raw = serde_json::to_string(list).map_err(|e| e.to_string())?;
+    a.db.lock().unwrap_or_else(|p| p.into_inner()).set_meta("savedSearches", &raw)
+}
+
+#[tauri::command]
+pub fn saved_searches(state: State<'_, AppState>) -> Result<Vec<SavedSearch>, String> {
+    let a = active(&state)?;
+    Ok(saved_of(&a))
+}
+
+#[tauri::command]
+pub fn saved_search_save(state: State<'_, AppState>, name: String, query: String) -> Result<SavedSearch, String> {
+    let nama = name.trim();
+    if nama.is_empty() || nama.chars().count() > 40 {
+        return Err("Nama pencarian 1 sampai 40 karakter".into());
+    }
+    if query.trim().is_empty() {
+        return Err("Isi pencarian masih kosong".into());
+    }
+    let a = active(&state)?;
+    let mut list = saved_of(&a);
+    if list.len() >= 20 {
+        return Err("Paling banyak 20 pencarian tersimpan".into());
+    }
+    let item = SavedSearch { id: format!("s{}", list.len() + 1), name: nama.to_string(), query: query.trim().to_string() };
+    list.push(item.clone());
+    write_saved(&a, &list)?;
+    Ok(item)
+}
+
+#[tauri::command]
+pub fn saved_search_delete(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let a = active(&state)?;
+    let mut list = saved_of(&a);
+    list.retain(|s| s.id != id);
+    write_saved(&a, &list)
+}
+
+/// Berhenti berlangganan sekali klik lewat POST List-Unsubscribe=One-Click.
+#[tauri::command]
+pub async fn unsubscribe(url: String, one_click: bool) -> Result<(), String> {
+    let parsed = url::Url::parse(&url).map_err(|_| "Alamat berhenti berlangganan tidak valid")?;
+    match parsed.scheme() {
+        "https" => {
+            if !one_click {
+                return Err("Tautan ini harus dibuka di browser".into());
+            }
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .map_err(|e| e.to_string())?;
+            let r = client
+                .post(parsed.as_str())
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body("List-Unsubscribe=One-Click")
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if r.status().is_success() {
+                Ok(())
+            } else {
+                Err(format!("Server menjawab HTTP {}", r.status()))
+            }
+        }
+        "mailto" => Err("Tautan berhenti berlangganan lewat email".into()),
+        _ => Err("Jenis tautan ini tidak didukung".into()),
+    }
 }
 
 fn vacation_account(s: &jmap::Session) -> String {

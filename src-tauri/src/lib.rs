@@ -8,8 +8,10 @@ pub mod discovery;
 pub mod folders;
 pub mod identity;
 pub mod jmap;
+pub mod labels;
 pub mod ops;
 pub mod recurrence;
+pub mod search;
 mod sanitize;
 pub mod store;
 pub mod sync;
@@ -54,6 +56,16 @@ pub fn run() {
             commands::identity_update,
             commands::undo_send,
             commands::send_receipt,
+            commands::labels,
+            commands::label_save,
+            commands::label_rename,
+            commands::label_delete,
+            commands::label_apply,
+            commands::search_advanced,
+            commands::saved_searches,
+            commands::saved_search_save,
+            commands::saved_search_delete,
+            commands::unsubscribe,
             commands::save_draft,
             commands::discard_draft,
             commands::search,
