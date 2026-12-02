@@ -274,10 +274,6 @@ fn string_list(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect()
 }
 
-fn moved_ids(v: &Value) -> Vec<String> {
-    v.as_object().into_iter().flatten().filter(|(_, val)| !val.is_null()).map(|(id, _)| id.clone()).collect()
-}
-
 fn server_error(v: &Value, key: &str) -> String {
     let entry = v.get(key).cloned().unwrap_or(Value::Null);
     let kind = entry["type"].as_str().unwrap_or("error");
@@ -407,10 +403,7 @@ pub async fn save(s: &Session, store: &Db, account: &str, input: &EventInput) ->
             let r = s
                 .call("CalendarEvent/set", json!({ "accountId": account, "create": { "e": event } }))
                 .await?;
-            moved_ids(&r["created"])
-                .first()
-                .cloned()
-                .ok_or_else(|| Error::Rejected(server_error(&r["notCreated"], "e")))?
+            crate::jmap::created_id(&r, "e").ok_or_else(|| Error::Rejected(server_error(&r["notCreated"], "e")))?
         }
     };
     let mut list = fetch(s, account, &[id]).await?;

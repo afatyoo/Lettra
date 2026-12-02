@@ -228,9 +228,16 @@ impl Session {
 
 }
 
+/// Id yang diberikan server untuk objek yang baru dibuat. Jawaban `set` berbentuk
+/// `created: {"<kunci dari klien>": {"id": "<id server>", ...}}`: kunci bukan id.
+pub fn created_id(response: &Value, key: &str) -> Option<String> {
+    response["created"][key]["id"].as_str().map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{build_using, CALENDARS, CONTACTS, CORE, MAIL, SUBMISSION, VACATION};
+    use super::{build_using, created_id, CALENDARS, CONTACTS, CORE, MAIL, SUBMISSION, VACATION};
+    use serde_json::json;
 
     fn caps(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -254,5 +261,14 @@ mod tests {
         let b = build_using(&caps(&[CONTACTS, VACATION, SUBMISSION, CORE, MAIL]));
         assert_eq!(a, b);
         assert_eq!(a, vec![CORE, MAIL, SUBMISSION, CONTACTS, VACATION]);
+    }
+
+    #[test]
+    fn id_objek_baru_diambil_dari_isi_bukan_dari_kunci() {
+        let r = json!({ "accountId": "c", "created": { "c": { "id": "b", "uid": "urn:uuid:1" } } });
+        assert_eq!(created_id(&r, "c").as_deref(), Some("b"));
+        assert_eq!(created_id(&r, "x"), None);
+        let ditolak = json!({ "notCreated": { "c": { "type": "invalidProperties" } } });
+        assert_eq!(created_id(&ditolak, "c"), None);
     }
 }

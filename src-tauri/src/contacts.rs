@@ -225,16 +225,6 @@ pub fn validate(input: &ContactInput) -> Result<(), String> {
     Ok(())
 }
 
-/// Daftar id dari jawaban JMAP, mis. `created: {...}` menjadi id-nya saja.
-fn moved_ids(v: &Value) -> Vec<String> {
-    v.as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(_, val)| !val.is_null())
-        .map(|(id, _)| id.clone())
-        .collect()
-}
-
 fn string_list(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect()
 }
@@ -370,12 +360,7 @@ pub async fn save(s: &Session, store: &Db, account: &str, input: &ContactInput) 
             };
             let card = build_create(input, &book);
             let r = s.call("ContactCard/set", json!({ "accountId": account, "create": { "c": card } })).await?;
-            let created = moved_ids(&r["created"]);
-            let first = created
-                .first()
-                .cloned()
-                .ok_or_else(|| Error::Rejected(server_error(&r["notCreated"], "c")))?;
-            first
+            crate::jmap::created_id(&r, "c").ok_or_else(|| Error::Rejected(server_error(&r["notCreated"], "c")))?
         }
     };
     let mut list = fetch(s, account, &[id]).await?;
