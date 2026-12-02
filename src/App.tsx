@@ -4,6 +4,7 @@ import "./styles.css";
 import { demoBackend, liveBackend, type Backend } from "./data/backend";
 import { Login } from "./ui/Login";
 import { Mailbox } from "./ui/Mailbox";
+import { applyDensity, applyTheme } from "./ui/theme";
 
 type AccountInfo = { email: string; server: string };
 
@@ -19,6 +20,16 @@ export default function App() {
       .catch((e) => setError(String(e)))
       .finally(() => setChecking(false));
   }, []);
+
+  useEffect(() => {
+    if (!backend) return;
+    backend.settings()
+      .then((s) => {
+        applyTheme(s.theme ?? "system");
+        applyDensity(s.density ?? "comfortable");
+      })
+      .catch(() => {});
+  }, [backend]);
 
   if (checking) return <div className="login">Membuka…</div>;
   if (!backend) {

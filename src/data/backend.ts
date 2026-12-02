@@ -11,7 +11,7 @@ export type Email = {
 };
 
 export type Attachment = { blobId: string; name: string; mime: string; size: number; cid?: string };
-export type Opened = { html: string; text: string; links: string[]; hasRemote: boolean; attachments: Attachment[]; messageId: string; receiptRequested?: boolean; unsubscribe?: { url: string; oneClick: boolean } | null };
+export type Opened = { html: string; text: string; links: string[]; hasRemote: boolean; attachments: Attachment[]; messageId: string; receiptRequested?: boolean; unsubscribe?: { url: string; oneClick: boolean } | null; linkPairs?: { text: string; href: string }[] };
 export type Pending = { id: number; to: string; subject: string; error: string | null };
 export type View = { mailbox: string | null; starred?: boolean; label?: string };
 export type Snapshot = { folders: Folder[]; emails: Email[]; outbox: Pending[]; addresses: string[] };
@@ -26,6 +26,12 @@ export type CalendarEvent = { id: string; uid?: string; calendarId: string; titl
 export type Vacation = { enabled: boolean; fromDate: string | null; toDate: string | null; subject: string; textBody: string };
 export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean };
 export type DraftPayload = { id: string | null; to: string; cc: string; bcc: string; subject: string; html: string; text: string; attachments: Upload[] };
+export type MailtoDraft = { to: string; cc: string; bcc: string; subject: string; body: string };
+export type LinkPair = { text: string; href: string };
+export type HeaderLine = { name: string; value: string };
+export type EmailSource = { headers: HeaderLine[]; text: string; truncated: boolean };
+export type SaveAll = { folder: string; count: number };
+export type Preview = { kind: "image" | "text" | "none"; mime: string; data: string };
 export type LabelDef = { id: string; name: string; color: string };
 export type SavedSearch = { id: string; name: string; query: string };
 export type Unsubscribe = { url: string; oneClick: boolean };
@@ -81,6 +87,15 @@ export interface Backend {
   saveSearch(name: string, query: string): Promise<SavedSearch>;
   deleteSearch(id: string): Promise<void>;
   unsubscribe(url: string, oneClick: boolean): Promise<void>;
+  saveEml(emailId: string): Promise<string>;
+  emailSource(emailId: string): Promise<EmailSource>;
+  saveAllAttachments(emailId: string): Promise<SaveAll>;
+  attachmentPreview(emailId: string, blobId: string): Promise<Preview>;
+  trustedSenders(): Promise<string[]>;
+  trustSender(email: string, trusted: boolean): Promise<string[]>;
+  autostartGet(): Promise<boolean>;
+  autostartSet(enabled: boolean): Promise<void>;
+  subscribeDesktop(handlers: { onMailto: (d: MailtoDraft) => void; onNew: () => void; onOpenEmail: (target: { id: string; mailboxId: string }) => void }): () => void;
   search(query: string): Promise<Email[]>;
   saveAttachment(emailId: string, blobId: string): Promise<string>;
   openLink(url: string): Promise<void>;
@@ -142,6 +157,29 @@ export function liveBackend(account: string, server?: string): Backend {
     saveSearch: (name, query) => invoke("saved_search_save", { name, query }),
     deleteSearch: (id) => invoke("saved_search_delete", { id }),
     unsubscribe: (url, oneClick) => invoke("unsubscribe", { url, oneClick }),
+    saveEml: (emailId) => invoke("save_eml", { emailId }),
+    emailSource: (emailId) => invoke("email_source", { emailId }),
+    saveAllAttachments: (emailId) => invoke("save_all_attachments", { emailId }),
+    attachmentPreview: (emailId, blobId) => invoke("attachment_preview", { emailId, blobId }),
+    trustedSenders: () => invoke("trusted_senders"),
+    trustSender: (email, trusted) => invoke("trust_sender", { email, trusted }),
+    autostartGet: () => invoke("autostart_get"),
+    autostartSet: (enabled) => invoke("autostart_set", { enabled }),
+    subscribeDesktop({ onMailto, onNew, onOpenEmail }) {
+      // Draft mailto diambil dari antrean Rust, termasuk yang datang sebelum UI siap.
+      const ambil = () => {
+        invoke<MailtoDraft[]>("take_pending_mailto")
+          .then((list) => list.forEach((draft) => onMailto(draft)))
+          .catch(() => {});
+      };
+      const offs = [
+        listen("mailto-pending", ambil),
+        listen("compose-new", () => onNew()),
+        listen<{ id: string; mailboxId: string }>("open-email", (e) => onOpenEmail(e.payload)),
+      ];
+      ambil();
+      return () => offs.forEach((p) => p.then((off) => off()));
+    },
     search: (query) => invoke("search", { query }),
     saveAttachment: (emailId, blobId) => invoke("save_attachment", { emailId, blobId }),
     openLink: (url) => invoke("open_link", { url }),
@@ -366,6 +404,18 @@ export function demoBackend(): Backend {
     },
     async deleteSearch(id) { demoSaved = demoSaved.filter((s) => s.id !== id); },
     async unsubscribe() { throw "Mode contoh: tidak bisa berhenti berlangganan."; },
+    async saveEml() { throw "Mode contoh: tidak ada berkas."; },
+    async emailSource(id) {
+      const m = find(id);
+      return { headers: [{ name: "Subject", value: m?.subject ?? "" }], text: m?.preview ?? "", truncated: false };
+    },
+    async saveAllAttachments() { throw "Mode contoh: tidak ada berkas."; },
+    async attachmentPreview() { return { kind: "none", mime: "application/octet-stream", data: "" }; },
+    async trustedSenders() { return []; },
+    async trustSender() { return []; },
+    async autostartGet() { return false; },
+    async autostartSet() {},
+    subscribeDesktop() { return () => {}; },
     async identities() { return demoIdentities; },
     async identityUpdate(id, name, textSignature) {
       demoIdentities = demoIdentities.map((i) => (i.id === id ? { ...i, name, textSignature } : i));

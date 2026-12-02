@@ -20,8 +20,10 @@
   -webkit-font-smoothing: antialiased;
 }
 
+/* Palet gelap. Tiga tempat ini harus sama persis (dijaga oleh src/ui/palette.test.ts):
+   mode gelap sistem (kecuali pengguna memilih Terang), pilihan Gelap manual, dan sebaliknya palet terang di :root. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --ink: #f1f2f4;
     --bg: #111214;
     --surface: #18191c;
@@ -36,6 +38,40 @@
     --danger: #ef6b80;
     --on-ink: #111214;
   }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #f1f2f4;
+  --bg: #111214;
+  --surface: #18191c;
+  --hover: #202125;
+  --selected: #25272b;
+  --border: #2a2c31;
+  --text: #eceef1;
+  --text-2: #a4a9b2;
+  --text-3: #6f747d;
+  --accent: #8197ff;
+  --star: #f1f2f4;
+  --danger: #ef6b80;
+  --on-ink: #111214;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --ink: #16181d;
+  --bg: #f3f4f6;
+  --surface: #ffffff;
+  --hover: #f4f5f7;
+  --selected: #eef0f3;
+  --border: #e8e9ec;
+  --text: #16181d;
+  --text-2: #5f6570;
+  --text-3: #9aa0a9;
+  --accent: #4f6bed;
+  --star: #16181d;
+  --danger: #d1435b;
+  --on-ink: #ffffff;
 }
 
 * { box-sizing: border-box; }
@@ -353,3 +389,57 @@ input, textarea { font: inherit; color: inherit; }
 .search-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 14px 0; }
 .search-chip { display: inline-flex; align-items: center; gap: 4px; background: var(--bg); border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; font-size: 11px; }
 .saved-search { display: flex; align-items: center; gap: 4px; }
+
+/* Membaca */
+.reader-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 6px 2px; font-size: 12px; }
+.reader-actions .link { display: inline-flex; align-items: center; gap: 4px; }
+.attachment { display: flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 12px; padding: 4px 8px; }
+.attachment-main { display: flex; align-items: center; gap: 10px; background: none; border: 0; color: var(--text); cursor: pointer; font: inherit; padding: 4px; }
+.attachment-main span { display: flex; flex-direction: column; text-align: left; }
+.attachment-main small { color: var(--text-3); }
+.link-row { display: flex; flex-direction: column; gap: 2px; padding: 2px 0; }
+.link-row .link { display: inline-flex; align-items: center; gap: 4px; text-align: left; }
+.warn-reasons { color: var(--danger); font-size: 11px; }
+.preview { width: min(760px, 100%); }
+.preview-image { max-width: 100%; max-height: 60vh; object-fit: contain; align-self: center; }
+.preview-text, .source-text { max-height: 50vh; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px; font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; }
+.source { width: min(820px, 100%); }
+.source-headers { width: 100%; border-collapse: collapse; font-size: 12px; }
+.source-headers th { text-align: left; color: var(--text-3); font-weight: 600; padding: 3px 8px 3px 0; vertical-align: top; white-space: nowrap; }
+.source-headers td { padding: 3px 0; word-break: break-word; }
+.print-only { display: none; }
+@media print {
+  body * { visibility: hidden; }
+  .print-only, .print-only * { visibility: visible; display: block; }
+  .print-only { position: absolute; inset: 0; padding: 24px; color: #000; }
+  .print-only h1 { font-size: 18px; }
+  .print-only pre { white-space: pre-wrap; font: 12px/1.5 system-ui, sans-serif; }
+}
+
+/* Tema dan kepadatan */
+:root[data-density="compact"] .card { padding-top: 8px; padding-bottom: 8px; }
+:root[data-density="compact"] .card-preview { display: none; }
+:root[data-density="compact"] .nav-item { min-height: 30px; }
+
+/* Baris pengaturan di dialog Pengaturan. Terpisah dari .field milik jendela Tulis, yang
+   tingginya tetap 40px dan lebar labelnya 48px. */
+.setting-row { display: flex; align-items: center; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--border); min-width: 0; }
+.setting-row > label { flex: 0 0 150px; color: var(--text-2); }
+.setting-row > select, .setting-row > input { flex: 1; min-width: 0; max-width: 360px; }
+.setting-row > input:not([type="checkbox"]) { height: 34px; padding: 0 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; color: var(--text); font: inherit; }
+.setting-row > input:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.setting-row.stack { flex-direction: column; align-items: stretch; gap: 6px; border-bottom: 0; }
+.setting-row.stack > label { flex: none; }
+.setting-row.stack > textarea { width: 100%; min-height: 110px; max-width: none; }
+.dialog-main .cal-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 24px; }
+.dialog-main .cal-row .setting-row > label { flex-basis: 60px; }
+.dialog-main .cal-check { display: flex; align-items: center; gap: 10px; padding: 4px 0 8px; }
+
+/* Form acara dan form kontak meminjam .field milik jendela Tulis, yang labelnya hanya 48px.
+   Di sini labelnya lebih panjang ("Deskripsi", "Organisasi"). */
+.cal-dialog .field > label, .contact-form .field > label { flex: 0 0 76px; width: auto; white-space: nowrap; }
+.cal-dialog .field > input, .cal-dialog .field > select, .cal-dialog .field > textarea,
+.contact-form .field > input, .contact-form .field > select { min-width: 0; }
+
+/* Kontak dan Kalender menggantikan daftar dan panel baca, jadi membentang di kolom 2 sampai akhir. */
+.contacts, .calendar { grid-column: 2 / -1; }

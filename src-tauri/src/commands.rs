@@ -24,6 +24,65 @@ use tauri_plugin_opener::OpenerExt;
 pub struct AppState {
     active: Mutex<Option<Arc<Active>>>,
     tasks: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
+    /// Tautan mailto yang datang sebelum UI siap.
+    pending_mailto: Mutex<Vec<crate::mailto::MailtoDraft>>,
+}
+
+impl AppState {
+    pub fn push_mailto(&self, draft: crate::mailto::MailtoDraft) {
+        let mut list = self.pending_mailto.lock().unwrap_or_else(|p| p.into_inner());
+        crate::mailto::push_pending(&mut list, draft);
+    }
+}
+
+#[tauri::command]
+pub fn take_pending_mailto(state: State<'_, AppState>) -> Vec<crate::mailto::MailtoDraft> {
+    let mut list = state.pending_mailto.lock().unwrap_or_else(|p| p.into_inner());
+    std::mem::take(&mut *list)
+}
+
+/// Jumlah email belum dibaca di Kotak Masuk menurut cache.
+pub fn inbox_unread(a: &Active) -> u64 {
+    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    db.mailbox_by_role("inbox").ok().flatten().map(|m| m.unread).unwrap_or(0)
+}
+
+/// Apakah jendela harus disembunyikan saat ditutup (setelan akun aktif).
+pub fn hide_on_close(state: &AppState) -> bool {
+    let aktif = state.active.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let Some(a) = aktif else { return false };
+    let nilai = a.db.lock().unwrap_or_else(|p| p.into_inner()).meta("hideOnClose").ok().flatten();
+    crate::desktop::should_hide(nilai.as_deref())
+}
+
+/// Ambil email yang baru dinotifikasi bila masih dalam 120 detik, sekaligus menghapus catatannya.
+pub fn take_recent_notification(state: &AppState) -> Option<(String, String)> {
+    let aktif = state.active.lock().unwrap_or_else(|p| p.into_inner()).clone()?;
+    let (record, email) = {
+        let db = a_db(&aktif);
+        let record = db.meta("lastNotifiedEmail").ok().flatten();
+        if record.is_some() {
+            let _ = db.remove_meta("lastNotifiedEmail");
+        }
+        let id = record
+            .as_deref()
+            .and_then(|r| crate::desktop::recent_notification(r, chrono::Utc::now()));
+        let email = id.as_deref().and_then(|id| db.email(id).ok().flatten());
+        (record, email)
+    };
+    let _ = record;
+    let email = email?;
+    let mailbox = email.mailbox_ids.first().cloned().unwrap_or_default();
+    Some((email.id, mailbox))
+}
+
+fn a_db(a: &Active) -> std::sync::MutexGuard<'_, crate::store::Store> {
+    a.db.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Perbarui tray setiap kali cache berubah.
+fn sync_tray(app: &AppHandle, a: &Active) {
+    crate::desktop::update_tray(app, inbox_unread(a));
 }
 
 #[derive(Serialize, Clone)]
@@ -67,6 +126,7 @@ pub struct Opened {
     message_id: String,
     receipt_requested: bool,
     unsubscribe: Option<Unsubscribe>,
+    link_pairs: Vec<sanitize::LinkPair>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -117,19 +177,43 @@ async fn refresh(app: &AppHandle, a: &Active) {
         }
         Err(e) => status(app, Some(&e)),
     }
+    sync_tray(app, a);
     let _ = app.emit("changed", ());
 }
 
 fn notify(app: &AppHandle, a: &Active, fresh: &[Email]) {
-    let inbox = a.db.lock().unwrap_or_else(|p| p.into_inner()).mailbox_by_role("inbox").ok().flatten();
-    let Some(inbox) = inbox else { return };
-    let new: Vec<&Email> = fresh.iter().filter(|m| m.unread && m.mailbox_ids.contains(&inbox.id)).collect();
-    let (title, body) = match new.as_slice() {
-        [] => return,
-        [one] => (one.from_name.clone(), one.subject.clone()),
-        many => ("Lettra".to_string(), format!("{} email baru", many.len())),
+    if !setting_on(a, "notifications", true) {
+        return;
+    }
+    let inbox_only = setting_on(a, "notifyInboxOnly", true);
+    let (inbox, sparse) = {
+        let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+        let inbox = db.mailbox_by_role("inbox").ok().flatten().map(|m| m.id).unwrap_or_default();
+        let mut sparse: Vec<String> = Vec::new();
+        for role in ["trash", "junk", "sent", "drafts"] {
+            if let Ok(Some(m)) = db.mailbox_by_role(role) {
+                sparse.push(m.id);
+            }
+        }
+        (inbox, sparse)
+    };
+    let fresh_json: Vec<Value> = fresh
+        .iter()
+        .map(|m| json!({ "id": m.id, "unread": m.unread, "mailboxIds": m.mailbox_ids }))
+        .collect();
+    let refs: Vec<&str> = sparse.iter().map(String::as_str).collect();
+    let layak = crate::desktop::notify_filter(&fresh_json, inbox_only, &inbox, &refs);
+    let Some(first_id) = layak.first() else { return };
+    let (title, body) = match layak.len() {
+        1 => {
+            let mail = fresh.iter().find(|m| &m.id == first_id);
+            (mail.map(|m| m.from_name.clone()).unwrap_or_else(|| "Lettra".into()), mail.map(|m| m.subject.clone()).unwrap_or_default())
+        }
+        n => ("Lettra".to_string(), format!("{n} email baru")),
     };
     let _ = app.notification().builder().title(title).body(body).show();
+    let record = json!({ "id": first_id, "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true) });
+    let _ = a.db.lock().unwrap_or_else(|p| p.into_inner()).set_meta("lastNotifiedEmail", &record.to_string());
 }
 
 fn kick(app: &AppHandle, a: Arc<Active>) {
@@ -159,7 +243,10 @@ async fn push_loop(app: AppHandle, a: Arc<Active>) {
 async fn timer_loop(app: AppHandle, a: Arc<Active>) {
     loop {
         refresh(&app, &a).await;
-        tokio::time::sleep(Duration::from_secs(300)).await;
+        // 0 = hanya manual; tetap bangun tiap menit supaya setelan baru terbaca.
+        let menit = sync_minutes(&a);
+        let detik = if menit == 0 { 60 } else { menit * 60 };
+        tokio::time::sleep(Duration::from_secs(detik)).await;
     }
 }
 
@@ -201,7 +288,9 @@ pub async fn restore(app: AppHandle, state: State<'_, AppState>) -> Result<Optio
 pub async fn logout(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let a = active(&state)?;
     stop(&state);
-    account::sign_out(&data_dir(&app)?, &a.account.email)
+    let hasil = account::sign_out(&data_dir(&app)?, &a.account.email);
+    crate::desktop::update_tray(&app, 0);
+    hasil
 }
 
 #[tauri::command]
@@ -258,8 +347,10 @@ pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bo
     let html = sanitize::clean(&body.html, allow_remote);
     let html = sanitize::resolve_cid(&html, &body.inline);
     let has_remote = sanitize::clean(&body.html, true) != sanitize::clean(&body.html, false);
+    let links = sanitize::links(&html);
+    let link_pairs = sanitize::link_pairs(&html);
     Ok(Opened {
-        links: sanitize::links(&html),
+        links,
         has_remote,
         html,
         text: body.text,
@@ -267,6 +358,7 @@ pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bo
         message_id: body.message_id,
         receipt_requested: body.receipt_requested,
         unsubscribe: body.unsubscribe,
+        link_pairs,
     })
 }
 
@@ -404,6 +496,17 @@ fn safe_name(name: &str) -> String {
     if cleaned.is_empty() { "lampiran".into() } else { cleaned }
 }
 
+/// Nama berkas yang belum dipakai di folder itu, mis. `laporan.pdf`, `1-laporan.pdf`.
+fn unique_download_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let mut path = dir.join(name);
+    let mut n = 1;
+    while path.exists() {
+        path = dir.join(format!("{n}-{name}"));
+        n += 1;
+    }
+    path
+}
+
 /// Simpan ke folder Unduhan lalu tunjukkan di Finder atau Explorer. Berkas tidak dijalankan.
 #[tauri::command]
 pub async fn save_attachment(app: AppHandle, state: State<'_, AppState>, email_id: String, blob_id: String) -> Result<String, String> {
@@ -412,13 +515,7 @@ pub async fn save_attachment(app: AppHandle, state: State<'_, AppState>, email_i
     let att = body.attachments.into_iter().find(|x| x.blob_id == blob_id).ok_or("Lampiran tidak ditemukan")?;
     let data = a.session().await?.download(&att.blob_id, &safe_name(&att.name), &att.mime).await?;
     let dir = app.path().download_dir().map_err(|e| e.to_string())?;
-    let name = safe_name(&att.name);
-    let mut path = dir.join(&name);
-    let mut n = 1;
-    while path.exists() {
-        path = dir.join(format!("{n}-{name}"));
-        n += 1;
-    }
+    let path = unique_download_path(&dir, &safe_name(&att.name));
     std::fs::write(&path, data).map_err(|e| e.to_string())?;
     let _ = app.opener().reveal_item_in_dir(&path);
     Ok(path.display().to_string())
@@ -541,23 +638,215 @@ pub async fn undo_send(app: AppHandle, state: State<'_, AppState>) -> Result<Str
 pub async fn send_receipt(app: AppHandle, state: State<'_, AppState>, email_id: String) -> Result<(), String> {
     let a = active(&state)?;
     let s = a.session().await?;
-    let identity = identity::cached(&a.db)
-        .into_iter()
-        .next()
-        .ok_or_else(|| "Identitas pengirim belum ada".to_string())?;
-    let mdn = json!({
-        "forEmailId": email_id,
-        "subject": "Tanda baca",
-        "textBody": "Email Anda sudah dibaca.",
-    });
-    s.call("MDN/send", json!({ "identityId": identity.id, "send": { "m1": mdn } })).await?;
-    let r = s.call("Email/set", json!({ "update": { email_id.clone(): { "keywords/$mdnsent": true } } })).await?;
-    if !r["notUpdated"].as_object().map(|m| m.is_empty()).unwrap_or(true) {
-        return Err("Tanda baca terkirim, tapi penanda $mdnsent gagal disimpan".into());
-    }
+    ops::send_mdn(&s, &a.db, &email_id).await?;
     sync::run(&s, &a.db).await?;
     let _ = app.emit("changed", ());
     Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeaderLine {
+    name: String,
+    value: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailSource {
+    headers: Vec<HeaderLine>,
+    text: String,
+    truncated: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveAll {
+    folder: String,
+    count: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preview {
+    kind: String,
+    mime: String,
+    data: String,
+}
+
+/// Jenis pratinjau yang diizinkan untuk sebuah lampiran.
+pub fn preview_kind(mime: &str, size: u64) -> &'static str {
+    let m = mime.to_ascii_lowercase();
+    if sanitize::previewable_image_mime(&m) {
+        return if size <= 5 * 1024 * 1024 { "image" } else { "none" };
+    }
+    let teks = matches!(m.as_str(), "text/plain" | "text/csv" | "application/json");
+    if teks && size <= 200 * 1024 {
+        "text"
+    } else {
+        "none"
+    }
+}
+
+async fn email_blob_id(a: &Active, id: &str) -> Result<String, String> {
+    let s = a.session().await?;
+    let r = s.call("Email/get", json!({ "ids": [id], "properties": ["blobId"] })).await?;
+    r["list"]
+        .get(0)
+        .and_then(|v| v["blobId"].as_str())
+        .map(str::to_string)
+        .ok_or_else(|| "Email tidak ditemukan di server".to_string())
+}
+
+fn subject_of(a: &Active, id: &str) -> String {
+    a.db.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .email(id)
+        .ok()
+        .flatten()
+        .map(|m| m.subject)
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn save_eml(app: AppHandle, state: State<'_, AppState>, email_id: String) -> Result<String, String> {
+    let a = active(&state)?;
+    let blob = email_blob_id(&a, &email_id).await?;
+    let data = a.session().await?.download(&blob, "mail.eml", "message/rfc822").await?;
+    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    let subject = subject_of(&a, &email_id);
+    let base = if subject.trim().is_empty() { "email".to_string() } else { safe_name(&subject) };
+    let path = unique_download_path(&dir, &format!("{base}.eml"));
+    std::fs::write(&path, data).map_err(|e| e.to_string())?;
+    let _ = app.opener().reveal_item_in_dir(&path);
+    Ok(path.display().to_string())
+}
+
+#[tauri::command]
+pub async fn email_source(state: State<'_, AppState>, email_id: String) -> Result<EmailSource, String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    let r = s
+        .call("Email/get", json!({ "ids": [email_id.clone()], "properties": ["headers"] }))
+        .await?;
+    let headers: Vec<HeaderLine> = r["list"]
+        .get(0)
+        .and_then(|v| v["headers"].as_array())
+        .into_iter()
+        .flatten()
+        .map(|h| HeaderLine {
+            name: h["name"].as_str().unwrap_or_default().to_string(),
+            value: h["value"].as_str().unwrap_or_default().trim_start().to_string(),
+        })
+        .collect();
+    let blob = email_blob_id(&a, &email_id).await?;
+    let raw = s.download(&blob, "mail.eml", "message/rfc822").await?;
+    let truncated = raw.len() > 200_000;
+    let slice = if truncated { &raw[..200_000] } else { &raw[..] };
+    Ok(EmailSource { headers, text: String::from_utf8_lossy(slice).to_string(), truncated })
+}
+
+#[tauri::command]
+pub async fn save_all_attachments(app: AppHandle, state: State<'_, AppState>, email_id: String) -> Result<SaveAll, String> {
+    let a = active(&state)?;
+    let body = a.db.lock().unwrap_or_else(|p| p.into_inner()).body(&email_id)?.ok_or("Email belum dibuka")?;
+    let list: Vec<_> = body.attachments.into_iter().filter(|x| x.cid.is_none()).collect();
+    if list.is_empty() {
+        return Err("Email ini tidak punya lampiran".into());
+    }
+    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    let subject = subject_of(&a, &email_id);
+    let base = if subject.trim().is_empty() { "email".to_string() } else { safe_name(&subject) };
+    let mut folder = dir.join(&base);
+    let mut n = 1;
+    while folder.exists() {
+        folder = dir.join(format!("{n}-{base}"));
+        n += 1;
+    }
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let s = a.session().await?;
+    let mut count = 0usize;
+    let mut dilewati = 0usize;
+    for att in list {
+        if att.size > 100 * 1024 * 1024 {
+            dilewati += 1;
+            continue;
+        }
+        let data = match s.download(&att.blob_id, &safe_name(&att.name), &att.mime).await {
+            Ok(d) => d,
+            Err(_) => { dilewati += 1; continue }
+        };
+        let path = unique_download_path(&folder, &safe_name(&att.name));
+        if std::fs::write(&path, data).is_ok() {
+            count += 1;
+        } else {
+            dilewati += 1;
+        }
+    }
+    if count == 0 {
+        return Err(format!("Tidak ada lampiran yang tersimpan ({dilewati} dilewati)"));
+    }
+    let _ = app.opener().reveal_item_in_dir(&folder);
+    Ok(SaveAll { folder: folder.display().to_string(), count })
+}
+
+#[tauri::command]
+pub async fn attachment_preview(state: State<'_, AppState>, email_id: String, blob_id: String) -> Result<Preview, String> {
+    let a = active(&state)?;
+    let body = a.db.lock().unwrap_or_else(|p| p.into_inner()).body(&email_id)?.ok_or("Email belum dibuka")?;
+    let att = body.attachments.into_iter().find(|x| x.blob_id == blob_id).ok_or("Lampiran tidak ditemukan")?;
+    let kind = preview_kind(&att.mime, att.size);
+    if kind == "none" {
+        return Ok(Preview { kind: kind.into(), mime: att.mime, data: String::new() });
+    }
+    let data = a.session().await?.download(&att.blob_id, &safe_name(&att.name), &att.mime).await?;
+    let isi = if kind == "image" {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        format!("data:{};base64,{}", att.mime, STANDARD.encode(&data))
+    } else {
+        String::from_utf8_lossy(&data).to_string()
+    };
+    Ok(Preview { kind: kind.into(), mime: att.mime, data: isi })
+}
+
+fn trusted_of(a: &Active) -> Vec<String> {
+    a.db.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .meta("trustedSenders")
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn trusted_senders(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let a = active(&state)?;
+    Ok(trusted_of(&a))
+}
+
+#[tauri::command]
+pub fn trust_sender(state: State<'_, AppState>, email: String, trusted: bool) -> Result<Vec<String>, String> {
+    let alamat = email.trim().to_lowercase();
+    let valid = alamat.split_once('@').is_some_and(|(u, d)| !u.is_empty() && !d.is_empty() && !alamat.contains(char::is_whitespace));
+    if !valid {
+        return Err("Alamat email tidak valid".into());
+    }
+    let a = active(&state)?;
+    let mut list = trusted_of(&a);
+    if trusted {
+        if !list.contains(&alamat) {
+            if list.len() >= 500 {
+                return Err("Daftar pengirim tepercaya sudah penuh".into());
+            }
+            list.push(alamat);
+        }
+    } else {
+        list.retain(|x| x != &alamat);
+    }
+    let raw = serde_json::to_string(&list).map_err(|e| e.to_string())?;
+    a.db.lock().unwrap_or_else(|p| p.into_inner()).set_meta("trustedSenders", &raw)?;
+    Ok(list)
 }
 
 fn labels_of(a: &Active) -> Vec<LabelDef> {
@@ -761,6 +1050,37 @@ pub async fn unsubscribe(url: String, one_click: bool) -> Result<(), String> {
         }
         "mailto" => Err("Tautan berhenti berlangganan lewat email".into()),
         _ => Err("Jenis tautan ini tidak didukung".into()),
+    }
+}
+
+#[tauri::command]
+pub fn autostart_get(app: AppHandle) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch().is_enabled().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn autostart_set(app: AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let manager = app.autolaunch();
+    if enabled { manager.enable() } else { manager.disable() }.map_err(|e| e.to_string())
+}
+
+/// Jumlah menit antar sinkronisasi berkala (0 = hanya manual).
+pub fn sync_minutes(a: &Active) -> u64 {
+    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    db.meta("syncMinutes")
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(5)
+}
+
+fn setting_on(a: &Active, key: &str, default: bool) -> bool {
+    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    match db.meta(key).ok().flatten() {
+        Some(v) => v != "off",
+        None => default,
     }
 }
 
@@ -1019,8 +1339,13 @@ pub fn settings(state: State<'_, AppState>) -> Result<BTreeMap<String, String>, 
 
 #[tauri::command]
 pub fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Result<(), String> {
-    if !SETTING_KEYS.contains(&key.as_str()) {
-        return Err("Setelan tidak dikenal".into());
+    match crate::desktop::validate_setting(&key, &value)? {
+        true => {}
+        false => {
+            if !SETTING_KEYS.contains(&key.as_str()) {
+                return Err("Setelan tidak dikenal".into());
+            }
+        }
     }
     if value.chars().count() > SETTING_MAX {
         return Err(format!("Setelan paling banyak {SETTING_MAX} karakter"));

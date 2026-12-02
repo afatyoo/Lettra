@@ -25,4 +25,34 @@ describe("Mailbox, pintasan keyboard", () => {
     fireEvent.keyDown(document.body, { key: "j" });
     await waitFor(() => expect(document.querySelector(".card.selected")).not.toBeNull());
   });
+
+  it("compose-new dari tray membuka jendela tulis", async () => {
+    const backend = demoBackend();
+    const tangkap: { onNew?: () => void } = {};
+    const asli = backend.subscribeDesktop;
+    backend.subscribeDesktop = (h) => {
+      tangkap.onNew = h.onNew;
+      return asli ? asli.call(backend, h) : () => {};
+    };
+    render(<Mailbox backend={backend} onLogout={() => {}} />);
+    await screen.findByText("Penawaran proyek migrasi email");
+    tangkap.onNew?.();
+    expect(await screen.findByRole("dialog", { name: "Email baru" })).toBeTruthy();
+  });
+
+  it("mailto dari OS mengisi alamat, subjek, dan isi", async () => {
+    const backend = demoBackend();
+    const tangkap: { onMailto?: (d: { to: string; cc: string; bcc: string; subject: string; body: string }) => void } = {};
+    const asli = backend.subscribeDesktop;
+    backend.subscribeDesktop = (h) => {
+      tangkap.onMailto = h.onMailto;
+      return asli ? asli.call(backend, h) : () => {};
+    };
+    render(<Mailbox backend={backend} onLogout={() => {}} />);
+    await screen.findByText("Penawaran proyek migrasi email");
+    tangkap.onMailto?.({ to: "a@b.test", cc: "", bcc: "", subject: "Halo", body: "baris satu\nbaris dua" });
+    const dialog = await screen.findByRole("dialog", { name: "Email baru" });
+    await waitFor(() => expect(dialog.querySelector(".editor")?.innerHTML).toContain("baris satu<br>baris dua"));
+    expect((screen.getByLabelText("Kepada") as HTMLInputElement).value).toBe("a@b.test");
+  });
 });

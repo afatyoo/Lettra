@@ -1,0 +1,239 @@
+//! Integrasi desktop: tooltip tray dan pembaca setelan.
+
+use serde_json::Value;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager};
+
+/// Angka pada badge tray; di atas 99 memakai "99+".
+pub fn badge_text(unread: u64) -> Option<String> {
+    if unread == 0 {
+        None
+    } else if unread > 99 {
+        Some("99+".to_string())
+    } else {
+        Some(unread.to_string())
+    }
+}
+
+/// Jendela disembunyikan ke tray hanya kalau setelannya `on`.
+pub fn should_hide(setting: Option<&str>) -> bool {
+    matches!(setting, Some(v) if v == "on")
+}
+
+/// Email yang baru saja dinotifikasi, kalau masih dalam 120 detik terakhir.
+pub fn recent_notification(record_json: &str, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
+    let v: Value = serde_json::from_str(record_json).ok()?;
+    let id = v["id"].as_str()?.to_string();
+    if id.is_empty() {
+        return None;
+    }
+    let at = v["at"].as_str()?;
+    let waktu = chrono::DateTime::parse_from_rfc3339(at).ok()?.with_timezone(&chrono::Utc);
+    let umur = now.signed_duration_since(waktu);
+    if umur.num_seconds() < -5 {
+        return None;
+    }
+    if umur.num_seconds() > 120 {
+        return None;
+    }
+    Some(id)
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn toggle_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let terlihat = window.is_visible().unwrap_or(false);
+        if terlihat {
+            let _ = window.hide();
+        } else {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }
+}
+
+/// Ikon tray dengan menu Buka Lettra, Email baru, dan Keluar.
+pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Buka Lettra", true, None::<&str>)?;
+    let baru = MenuItem::with_id(app, "new", "Email baru", true, None::<&str>)?;
+    let pisah = PredefinedMenuItem::separator(app)?;
+    let keluar = MenuItem::with_id(app, "quit", "Keluar", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &baru, &pisah, &keluar])?;
+
+    let mut builder = TrayIconBuilder::with_id("main")
+        .tooltip(tray_tooltip(0))
+        .menu(&menu)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => show_main(app),
+            "new" => {
+                show_main(app);
+                let _ = app.emit("compose-new", ());
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    if cfg!(target_os = "macos") {
+        builder = builder.show_menu_on_left_click(true);
+    } else {
+        builder = builder.show_menu_on_left_click(false).on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                toggle_main(tray.app_handle());
+            }
+        });
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
+/// Perbarui tooltip, judul (macOS), dan badge jumlah belum dibaca.
+pub fn update_tray(app: &AppHandle, unread: u64) {
+    if let Some(tray) = app.tray_by_id("main") {
+        let _ = tray.set_tooltip(Some(tray_tooltip(unread)));
+        #[cfg(target_os = "macos")]
+        {
+            let judul = badge_text(unread).unwrap_or_default();
+            let _ = tray.set_title(Some(judul));
+        }
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let badge = if unread > 0 { Some(unread as i64) } else { None };
+        let _ = window.set_badge_count(badge);
+    }
+}
+
+/// Terima tautan `mailto:` dari OS, simpan sebagai draft tertunda, lalu beri tahu UI.
+pub fn deliver_mailto(app: &AppHandle, url: &str) {
+    match crate::mailto::parse_mailto(url) {
+        Ok(draft) => {
+            let state = app.state::<crate::commands::AppState>();
+            state.push_mailto(draft);
+            show_main(app);
+            let _ = app.emit("mailto-pending", ());
+        }
+        Err(e) => eprintln!("mailto diabaikan: {e}"),
+    }
+}
+
+/// Teks tooltip tray dalam bahasa Indonesia.
+pub fn tray_tooltip(unread: u64) -> String {
+    if unread == 0 {
+        "Lettra, tidak ada email baru".to_string()
+    } else {
+        format!("Lettra, {unread} belum dibaca")
+    }
+}
+
+/// Periksa setelan yang ditulis UI. `Ok(false)` berarti kunci tidak dikenal.
+pub fn validate_setting(key: &str, value: &str) -> Result<bool, String> {
+    let daftar: &[&str] = match key {
+        "theme" => &["system", "light", "dark"],
+        "density" => &["comfortable", "compact"],
+        "syncMinutes" => &["0", "1", "5", "15", "30"],
+        "notifications" | "notifyInboxOnly" | "hideOnClose" => &["on", "off"],
+        "signature" | "holdSeconds" => return Ok(false),
+        _ => return Ok(false),
+    };
+    if daftar.contains(&value) {
+        Ok(true)
+    } else {
+        Err(format!("Nilai setelan {key} tidak dikenal: {value}"))
+    }
+}
+
+/// Pilih email baru yang layak memunculkan notifikasi.
+pub fn notify_filter(fresh: &[Value], inbox_only: bool, inbox_id: &str, sparse: &[&str]) -> Vec<String> {
+    fresh
+        .iter()
+        .filter(|m| m["unread"].as_bool() == Some(true))
+        .filter(|m| {
+            let ids: Vec<&str> = m["mailboxIds"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).collect();
+            if inbox_only {
+                return ids.contains(&inbox_id);
+            }
+            ids.iter().any(|id| !sparse.contains(id))
+        })
+        .filter_map(|m| m["id"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn tooltip_tray() {
+        assert_eq!(tray_tooltip(0), "Lettra, tidak ada email baru");
+        assert_eq!(tray_tooltip(1), "Lettra, 1 belum dibaca");
+        assert_eq!(tray_tooltip(1234), "Lettra, 1234 belum dibaca");
+    }
+
+    #[test]
+    fn validasi_setelan() {
+        assert_eq!(validate_setting("theme", "dark"), Ok(true));
+        assert_eq!(validate_setting("density", "compact"), Ok(true));
+        assert_eq!(validate_setting("syncMinutes", "0"), Ok(true));
+        assert_eq!(validate_setting("notifications", "off"), Ok(true));
+        assert!(validate_setting("theme", "ungu").is_err());
+        assert!(validate_setting("syncMinutes", "7").is_err());
+        assert_eq!(validate_setting("signature", "Salam"), Ok(false));
+        assert_eq!(validate_setting("lain", "x"), Ok(false));
+    }
+
+    #[test]
+    fn filter_notifikasi() {
+        let fresh = vec![
+            json!({ "id": "a", "unread": true, "mailboxIds": ["inbox"] }),
+            json!({ "id": "b", "unread": true, "mailboxIds": ["arsip"] }),
+            json!({ "id": "c", "unread": false, "mailboxIds": ["inbox"] }),
+            json!({ "id": "d", "unread": true, "mailboxIds": ["sampah"] }),
+        ];
+        assert_eq!(notify_filter(&fresh, true, "inbox", &["sampah"]), ["a"]);
+        assert_eq!(notify_filter(&fresh, false, "inbox", &["sampah", "arsip"]), ["a"]);
+        assert_eq!(notify_filter(&fresh, false, "inbox", &["sampah"]), ["a", "b"]);
+    }
+
+    #[test]
+    fn badge_di_atas_sembilan_puluh_sembilan() {
+        assert_eq!(badge_text(0), None);
+        assert_eq!(badge_text(1).as_deref(), Some("1"));
+        assert_eq!(badge_text(99).as_deref(), Some("99"));
+        assert_eq!(badge_text(100).as_deref(), Some("99+"));
+        assert_eq!(badge_text(1234).as_deref(), Some("99+"));
+    }
+
+    #[test]
+    fn sembunyikan_hanya_untuk_on() {
+        assert!(should_hide(Some("on")));
+        assert!(!should_hide(Some("off")));
+        assert!(!should_hide(Some("ON")));
+        assert!(!should_hide(Some("")));
+        assert!(!should_hide(None));
+    }
+
+    #[test]
+    fn notifikasi_terbaru() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-02T10:00:00Z").unwrap().with_timezone(&chrono::Utc);
+        let rekam = |at: &str| format!(r#"{{"id":"e1","at":"{at}"}}"#);
+        assert_eq!(recent_notification(&rekam("2026-12-02T09:59:00Z"), now).as_deref(), Some("e1"));
+        assert_eq!(recent_notification(&rekam("2026-12-02T09:58:00Z"), now).as_deref(), Some("e1"));
+        assert_eq!(recent_notification(&rekam("2026-12-02T09:57:59Z"), now), None);
+        assert_eq!(recent_notification(&rekam("2026-12-02T10:00:03Z"), now).as_deref(), Some("e1"));
+        assert_eq!(recent_notification(&rekam("2026-12-02T10:00:10Z"), now), None);
+        assert_eq!(recent_notification("bukan json", now), None);
+        assert_eq!(recent_notification(r#"{"at":"2026-12-02T09:59:00Z"}"#, now), None);
+        assert_eq!(recent_notification(r#"{"id":"e1","at":"kemarin"}"#, now), None);
+        assert_eq!(recent_notification("", now), None);
+    }
+}

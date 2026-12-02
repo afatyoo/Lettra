@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { IconBell, IconInfoCircle, IconPencil, IconPlane, IconSend, IconUser, IconX } from "@tabler/icons-react";
+import { IconBell, IconInfoCircle, IconPencil, IconPlane, IconSend, IconSettings, IconUser, IconX } from "@tabler/icons-react";
 import type { Backend, Capabilities, Identity, Vacation } from "../data/backend";
 
-type Section = "akun" | "tanda-tangan" | "mengirim" | "libur" | "notifikasi" | "tentang";
+type Section = "umum" | "akun" | "tanda-tangan" | "mengirim" | "libur" | "privasi" | "notifikasi" | "tentang";
 
 const SECTIONS: { id: Section; label: string; icon: typeof IconUser }[] = [
+  { id: "umum", label: "Umum", icon: IconSettings },
   { id: "akun", label: "Akun", icon: IconUser },
   { id: "tanda-tangan", label: "Tanda tangan", icon: IconPencil },
   { id: "mengirim", label: "Mengirim", icon: IconSend },
+  { id: "privasi", label: "Privasi", icon: IconUser },
   { id: "libur", label: "Balasan otomatis", icon: IconPlane },
   { id: "notifikasi", label: "Notifikasi", icon: IconBell },
   { id: "tentang", label: "Tentang", icon: IconInfoCircle },
@@ -23,7 +25,7 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
   onLogout: () => void;
   onClose: () => void;
 }) {
-  const [section, setSection] = useState<Section>("akun");
+  const [section, setSection] = useState<Section>("umum");
   const [draft, setDraft] = useState(signature);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
@@ -39,6 +41,9 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
   const [identityId, setIdentityId] = useState("");
   const [identityName, setIdentityName] = useState("");
   const [hold, setHold] = useState(0);
+  const [trusted, setTrusted] = useState<string[]>([]);
+  const [umum, setUmum] = useState<Record<string, string>>({});
+  const [autostart, setAutostart] = useState(false);
   const dialog = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -140,6 +145,60 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
         <div className="dialog-main">
           <button className="icon-btn dialog-close" aria-label="Tutup" onClick={onClose}><IconX size={16} /></button>
 
+          {section === "umum" && (
+            <section role="tabpanel" aria-label="Umum">
+              <h3>Umum</h3>
+              {([
+                ["theme", "Tema", [["system", "Ikuti sistem"], ["light", "Terang"], ["dark", "Gelap"]]],
+                ["density", "Kepadatan", [["comfortable", "Nyaman"], ["compact", "Rapat"]]],
+                ["syncMinutes", "Sinkronisasi", [["1", "Tiap 1 menit"], ["5", "Tiap 5 menit"], ["15", "Tiap 15 menit"], ["30", "Tiap 30 menit"], ["0", "Manual saja"]]],
+              ] as [string, string, string[][]][]).map(([key, label, opsi]) => (
+                <div className="setting-row" key={key}>
+                  <label htmlFor={`umum-${key}`}>{label}</label>
+                  <select id={`umum-${key}`} value={umum[key] ?? opsi[0][0]} onChange={async (e) => {
+                    const value = e.target.value;
+                    setUmum((old) => ({ ...old, [key]: value }));
+                    setError(""); setSaved(false);
+                    try {
+                      await backend.setSetting(key, value);
+                      if (key === "theme") (await import("./theme")).applyTheme(value);
+                      if (key === "density") (await import("./theme")).applyDensity(value);
+                      setSaved(true);
+                    } catch (err) { setError(String(err)); }
+                  }}>
+                    {opsi.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+                  </select>
+                </div>
+              ))}
+              {([
+                ["notifications", "Notifikasi email baru"],
+                ["notifyInboxOnly", "Hanya Kotak Masuk"],
+                ["hideOnClose", "Sembunyikan ke tray saat jendela ditutup"],
+              ] as [string, string][]).map(([key, label]) => (
+                <label className="cal-check" key={key}>
+                  <input type="checkbox" checked={(umum[key] ?? "on") !== "off"} aria-label={label}
+                    onChange={async (e) => {
+                      const value = e.target.checked ? "on" : "off";
+                      setUmum((old) => ({ ...old, [key]: value }));
+                      try { await backend.setSetting(key, value); setSaved(true); } catch (err) { setError(String(err)); }
+                    }} />
+                  {label}
+                </label>
+              ))}
+              <label className="cal-check">
+                <input type="checkbox" checked={autostart} aria-label="Mulai saat login"
+                  onChange={async (e) => {
+                    setAutostart(e.target.checked);
+                    try { await backend.autostartSet(e.target.checked); setSaved(true); } catch (err) { setError(String(err)); }
+                  }} />
+                Mulai saat login
+              </label>
+              <p className="note">Untuk menjadikan Lettra aplikasi email bawaan, atur di Pengaturan Sistem.</p>
+              {error && <p className="error" role="alert">{error}</p>}
+              {saved && <span className="note" role="status">Tersimpan</span>}
+            </section>
+          )}
+
           {section === "akun" && (
             <section role="tabpanel" aria-label="Akun">
               <h3>Akun</h3>
@@ -165,7 +224,7 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
             <section role="tabpanel" aria-label="Tanda tangan">
               <h3>Tanda tangan</h3>
               {identities.length > 1 && (
-                <div className="field">
+                <div className="setting-row">
                   <label htmlFor="sig-identity">Identitas</label>
                   <select id="sig-identity" value={identityId} onChange={(e) => {
                     const next = identities.find((i) => i.id === e.target.value);
@@ -180,7 +239,7 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
                 </div>
               )}
               {identities.length > 1 && (
-                <div className="field">
+                <div className="setting-row">
                   <label htmlFor="sig-name">Nama pengirim</label>
                   <input id="sig-name" value={identityName} onChange={(e) => { setIdentityName(e.target.value); setSaved(false); }} />
                 </div>
@@ -202,7 +261,7 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
             <section role="tabpanel" aria-label="Mengirim">
               <h3>Mengirim</h3>
               <p className="note">Tunda kirim memberi waktu untuk membatalkan pengiriman. Pengaturan ini dipakai sebagai nilai awal di jendela tulis.</p>
-              <div className="field">
+              <div className="setting-row">
                 <label htmlFor="hold-seconds">Tunda kirim bawaan</label>
                 <select id="hold-seconds" value={hold} onChange={async (e) => {
                   const detik = Number(e.target.value);
@@ -223,6 +282,23 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
             </section>
           )}
 
+          {section === "privasi" && (
+            <section role="tabpanel" aria-label="Privasi">
+              <h3>Privasi</h3>
+              <p className="note">Gambar dari pengirim ini ditampilkan otomatis.</p>
+              {trusted.length === 0 && <p className="note">Belum ada pengirim tepercaya.</p>}
+              {trusted.map((alamat) => (
+                <div key={alamat} className="contact-item">
+                  <span>{alamat}</span>
+                  <button className="link" onClick={() => {
+                    backend.trustSender(alamat, false).then(setTrusted).catch((e) => setError(String(e)));
+                  }}>Hapus</button>
+                </div>
+              ))}
+              {error && <p className="error" role="alert">{error}</p>}
+            </section>
+          )}
+
           {section === "libur" && (
             <section role="tabpanel" aria-label="Balasan otomatis">
               <h3>Balasan otomatis</h3>
@@ -236,24 +312,24 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
                       onChange={(e) => { setLiburDraft({ ...liburDraft, enabled: e.target.checked }); setLiburSaved(false); }} />
                     Aktifkan
                   </label>
-                  <div className="field">
+                  <div className="setting-row">
                     <label htmlFor="libur-subject">Subjek</label>
                     <input id="libur-subject" value={liburDraft.subject} maxLength={200}
                       onChange={(e) => { setLiburDraft({ ...liburDraft, subject: e.target.value }); setLiburSaved(false); }} />
                   </div>
-                  <div className="field">
+                  <div className="setting-row stack">
                     <label htmlFor="libur-body">Isi pesan</label>
                     <textarea id="libur-body" rows={5} maxLength={5000} value={liburDraft.textBody}
                       onChange={(e) => { setLiburDraft({ ...liburDraft, textBody: e.target.value }); setLiburSaved(false); }} />
                   </div>
                   <p className="note">{liburDraft.textBody.length}/5000 karakter</p>
                   <div className="cal-row">
-                    <div className="field">
+                    <div className="setting-row">
                       <label htmlFor="libur-from">Mulai</label>
                       <input id="libur-from" type="date" value={(liburDraft.fromDate ?? "").slice(0, 10)}
                         onChange={(e) => { setLiburDraft({ ...liburDraft, fromDate: keUtc(e.target.value, false) }); setLiburSaved(false); }} />
                     </div>
-                    <div className="field">
+                    <div className="setting-row">
                       <label htmlFor="libur-to">Selesai</label>
                       <input id="libur-to" type="date" value={(liburDraft.toDate ?? "").slice(0, 10)}
                         onChange={(e) => { setLiburDraft({ ...liburDraft, toDate: keUtc(e.target.value, true) }); setLiburSaved(false); }} />

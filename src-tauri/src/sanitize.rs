@@ -74,18 +74,73 @@ pub fn resolve_cid(html: &str, inline: &std::collections::BTreeMap<String, Strin
 }
 
 /// Alamat tautan di HTML yang sudah disanitasi, supaya bisa ditampilkan apa adanya.
-pub fn links(clean_html: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub struct LinkPair {
+    pub text: String,
+    pub href: String,
+}
+
+fn decode_entities(value: &str) -> String {
+    value
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+fn strip_tags(value: &str) -> String {
+    let mut out = String::new();
+    let mut dalam = false;
+    for c in value.chars() {
+        match c {
+            '<' => dalam = true,
+            '>' => dalam = false,
+            _ if !dalam => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Pasangan teks dan alamat tautan, untuk menilai tautan mencurigakan.
+pub fn link_pairs(clean_html: &str) -> Vec<LinkPair> {
+    let mut out: Vec<LinkPair> = Vec::new();
     for tag in clean_html.split("<a ").skip(1) {
         let attrs = tag.split('>').next().unwrap_or("");
         let Some(rest) = attrs.split("href=\"").nth(1) else { continue };
-        let url = rest.split('"').next().unwrap_or("").replace("&quot;", "\"").replace("&amp;", "&");
-        if !url.is_empty() && !out.contains(&url) {
-            out.push(url);
+        let href = decode_entities(rest.split('"').next().unwrap_or(""));
+        if href.is_empty() {
+            continue;
+        }
+        let body = tag.split_once('>').map(|(_, b)| b).unwrap_or("");
+        let text: String = decode_entities(&strip_tags(body.split("</a>").next().unwrap_or("")))
+            .trim()
+            .chars()
+            .take(200)
+            .collect();
+        if !out.iter().any(|p| p.text == text && p.href == href) {
+            out.push(LinkPair { text, href });
         }
     }
     out.truncate(30);
     out
+}
+
+/// Alamat tautan di HTML yang sudah disanitasi, supaya bisa ditampilkan apa adanya.
+pub fn links(clean_html: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for pair in link_pairs(clean_html) {
+        if !out.contains(&pair.href) {
+            out.push(pair.href);
+        }
+    }
+    out
+}
+
+/// Jenis gambar yang boleh dipratinjau langsung (daftar tertutup, tanpa SVG).
+pub fn previewable_image_mime(mime: &str) -> bool {
+    matches!(mime.to_ascii_lowercase().as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp")
 }
 
 #[cfg(test)]
@@ -176,5 +231,37 @@ mod tests {
         inline.insert("a@x".to_string(), "data:image/png\" onerror=\"alert(1);base64,AAAA".to_string());
         let out = resolve_cid(&clean(r#"<img src="cid:a@x">"#, false), &inline);
         assert!(!out.contains("onerror"), "{out}");
+    }
+
+    #[test]
+    fn pasangan_tautan_membersihkan_tag_dan_entitas() {
+        let html = clean(r#"<a href="https://a.test/?x=1&amp;y=2"><b>Hal</b> aman &amp; nyaman</a>"#, false);
+        let pairs = super::link_pairs(&html);
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].text, "Hal aman & nyaman");
+        assert_eq!(pairs[0].href, "https://a.test/?x=1&y=2");
+    }
+
+    #[test]
+    fn pasangan_tautan_unik_dan_maksimal_tiga_puluh() {
+        let html = clean(r#"<a href="https://a.test">satu</a><a href="https://a.test">satu</a>"#, false);
+        assert_eq!(super::link_pairs(&html).len(), 1);
+        let banyak: String = (0..40).map(|i| format!(r#"<a href="https://a.test/{i}">tautan</a>"#)).collect();
+        assert_eq!(super::link_pairs(&clean(&banyak, false)).len(), 30);
+    }
+
+    #[test]
+    fn pasangan_tautan_teks_kosong_tetap_dicatat() {
+        let html = clean(r#"<a href="https://a.test"></a>"#, false);
+        let pairs = super::link_pairs(&html);
+        assert_eq!(pairs[0].text, "");
+    }
+
+    #[test]
+    fn jenis_gambar_yang_diizinkan() {
+        assert!(super::previewable_image_mime("image/png"));
+        assert!(super::previewable_image_mime("IMAGE/JPEG"));
+        assert!(!super::previewable_image_mime("image/svg+xml"));
+        assert!(!super::previewable_image_mime("text/html"));
     }
 }
