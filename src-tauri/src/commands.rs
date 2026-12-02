@@ -736,9 +736,14 @@ pub async fn unsubscribe(url: String, one_click: bool) -> Result<(), String> {
             if !one_click {
                 return Err("Tautan ini harus dibuka di browser".into());
             }
+            // Alamat berasal dari header email dan dikendalikan pengirim: tolak yang mengarah ke
+            // jaringan lokal, lalu sematkan koneksi ke alamat yang sudah diperiksa.
+            let host = crate::safe_url::check_unsubscribe_url(&parsed)?;
+            let addrs = crate::safe_url::resolve_public(&host).await?;
             let client = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(std::time::Duration::from_secs(10))
+                .resolve_to_addrs(&host, &addrs)
                 .build()
                 .map_err(|e| e.to_string())?;
             let r = client

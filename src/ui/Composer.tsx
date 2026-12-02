@@ -133,7 +133,7 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
     if (!el) return;
     const blok = el.querySelector("[data-signature]");
     if (!teks.trim()) { blok?.remove(); body.current = el.innerHTML; return; }
-    const html = `<div data-signature style="color:#6b7280">--<br>${teks.trim().replace(/\n/g, "<br>")}</div>`;
+    const html = `<div data-signature style="color:#6b7280">--<br>${escapeHtml(teks.trim()).replace(/\n/g, "<br>")}</div>`;
     if (blok) blok.outerHTML = html;
     else el.insertAdjacentHTML("beforeend", `<p><br></p>${html}`);
     body.current = el.innerHTML;

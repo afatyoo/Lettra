@@ -11,6 +11,7 @@ pub mod jmap;
 pub mod labels;
 pub mod ops;
 pub mod recurrence;
+pub mod safe_url;
 pub mod search;
 mod sanitize;
 pub mod store;
