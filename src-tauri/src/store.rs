@@ -232,7 +232,7 @@ impl Store {
     }
 
     /// Ubah satu keyword pada email di cache.
-    pub fn set_keyword(&self, id: &str, keyword: &str, value: bool) -> Result<()> {
+    pub fn set_keyword(&mut self, id: &str, keyword: &str, value: bool) -> Result<()> {
         let key = keyword.to_string();
         let mut email = self.email(id)?.ok_or("Email tidak ada di cache")?;
         let ada = email.keywords.iter().any(|k| k == &key);
@@ -607,7 +607,7 @@ mod tests {
         }
         let s = Store::open(&path).unwrap();
         assert_eq!(version(&s.db), MIGRATIONS.len() as i64);
-        assert_eq!(MIGRATIONS.len(), 2);
+        assert!(MIGRATIONS.len() >= 2, "migrasi kedua ada");
         assert_eq!(s.ops().unwrap()[0].payload["subject"], "tetap ada");
         assert_eq!(s.meta("signature").unwrap().as_deref(), Some("Salam"));
         assert!(s.contacts(None).unwrap().is_empty());

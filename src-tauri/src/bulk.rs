@@ -80,7 +80,7 @@ mod tests {
     }
 
     fn email(id: &str) -> Email {
-        Email { id: id.into(), received_at: "2026-12-01T00:00:00Z".into(), mailbox_ids: vec!["inbox".into()], ..Default::default() }
+        Email { id: id.into(), received_at: "2026-12-01T00:00:00Z".into(), mailbox_ids: vec!["inbox".into()], unread: true, ..Default::default() }
     }
 
     #[test]

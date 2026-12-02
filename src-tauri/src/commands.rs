@@ -9,7 +9,7 @@ use crate::identity::Identity;
 use crate::labels::{LabelDef, SavedSearch, Unsubscribe};
 use crate::search::SearchFilter;
 use crate::vacation::Vacation;
-use crate::{auth, calendar, contacts, discovery, folders, identity, jmap, labels, ops, recurrence, sanitize, search, sync, vacation};
+use crate::{auth, calendar, contacts, discovery, folders, identity, jmap, labels, recurrence, sanitize, search, sync, vacation};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -442,7 +442,7 @@ pub fn action_bulk(app: AppHandle, state: State<'_, AppState>, kind: String, ids
         bulk::apply_bulk_local(&mut db, &kind, &ids, value, mailbox.as_deref())?;
     }
     let _ = app.emit("changed", ());
-    kick(app, a);
+    kick(&app, a);
     Ok(())
 }
 
@@ -661,7 +661,7 @@ pub fn label_apply(app: AppHandle, state: State<'_, AppState>, ids: Vec<String>,
         }
     }
     let _ = app.emit("changed", ());
-    kick(app, a);
+    kick(&app, a);
     Ok(())
 }
 
@@ -673,7 +673,7 @@ pub async fn search_advanced(app: AppHandle, state: State<'_, AppState>, filter:
     let s = a.session().await?;
     let r = s.call("Email/query", json!({ "filter": jmap_filter, "limit": 300 })).await?;
     let ids = bulk_ids(&r["ids"]);
-    let found = sync::search(&s, &a.db, &ids).await?;
+    let found = sync::fetch_ids(&s, &a.db, &ids).await?;
     let _ = app.emit("changed", ());
     Ok(found)
 }

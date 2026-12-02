@@ -131,21 +131,6 @@ pub fn apply_local(store: &mut Store, kind: &str, p: &Value) -> Result<(), Strin
             store.set_keyword(&id, "$junk", spam)?;
             return store.set_keyword(&id, "$notjunk", !spam);
         }
-        "label" => {
-            let slug = op.payload["label"].as_str().unwrap_or_default();
-            let value = op.payload["value"].as_bool().unwrap_or(false);
-            let patch = json!({ format!("keywords/$label-{slug}"): if value { json!(true) } else { Value::Null } });
-            s.call("Email/set", json!({ "update": { id: patch } })).await?;
-        }
-        "junk" => {
-            let spam = op.payload["value"].as_bool().unwrap_or(true);
-            let patch = if spam {
-                json!({ "keywords/$junk": true, "keywords/$notjunk": Value::Null })
-            } else {
-                json!({ "keywords/$notjunk": true, "keywords/$junk": Value::Null })
-            };
-            s.call("Email/set", json!({ "update": { id: patch } })).await?;
-        }
         "flag" | "seen" | "move" => {
             let Some(mut m) = store.email(&id)? else { return Ok(()) };
             let on = p["value"] == json!(true);
@@ -432,7 +417,8 @@ async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
             let slug = op.payload["label"].as_str().unwrap_or_default();
             let value = op.payload["value"].as_bool().unwrap_or(false);
             let patch = json!({ format!("keywords/$label-{slug}"): if value { json!(true) } else { Value::Null } });
-            s.call("Email/set", json!({ "update": { id: patch } })).await?;
+            let r = s.call("Email/set", json!({ "update": { id: patch } })).await?;
+            rejected(&r, "notUpdated", id)
         }
         "junk" => {
             let spam = op.payload["value"].as_bool().unwrap_or(true);
@@ -441,7 +427,8 @@ async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
             } else {
                 json!({ "keywords/$notjunk": true, "keywords/$junk": Value::Null })
             };
-            s.call("Email/set", json!({ "update": { id: patch } })).await?;
+            let r = s.call("Email/set", json!({ "update": { id: patch } })).await?;
+            rejected(&r, "notUpdated", id)
         }
         "flag" | "seen" | "move" => {
             let r = s.call("Email/set", json!({ "update": { id: patch(&op.kind, &op.payload) } })).await?;

@@ -2,7 +2,7 @@
 //! kemunculan (occurrence) dihitung di sini, termasuk zona waktu dan DST.
 
 use crate::calendar::{Event, Occurrence, Rule};
-use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Utc, Weekday};
+use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc, Weekday};
 use chrono_tz::Tz;
 use std::collections::HashSet;
 

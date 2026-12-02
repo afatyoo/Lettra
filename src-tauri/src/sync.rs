@@ -49,6 +49,7 @@ pub fn parse_email(v: &Value) -> Email {
         flagged: v["keywords"]["$flagged"] == json!(true),
         has_attachment: v["hasAttachment"] == json!(true),
         mailbox_ids: v["mailboxIds"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default(),
+        keywords: v["keywords"].as_object().map(|o| o.iter().filter(|(_, on)| **on == json!(true)).map(|(k, _)| k.clone()).collect()).unwrap_or_default(),
     }
 }
 
@@ -190,6 +191,14 @@ pub async fn search(s: &Session, store: &Db, query: &str) -> Result<Vec<Email>, 
     let mut st = db(store);
     st.upsert_emails(&emails)?;
     Ok(st.by_ids(&found)?)
+}
+
+/// Mengambil email berdasarkan daftar id dari server, menyimpannya ke cache, dan mengembalikannya sesuai urutan id.
+pub async fn fetch_ids(s: &Session, store: &Db, found: &[String]) -> Result<Vec<Email>, Error> {
+    let emails = get_emails(s, found).await?;
+    let mut st = db(store);
+    st.upsert_emails(&emails)?;
+    Ok(st.by_ids(found)?)
 }
 
 fn escape(s: &str) -> String {
