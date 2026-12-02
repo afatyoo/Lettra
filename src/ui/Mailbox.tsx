@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  IconAlertOctagon, IconArchive, IconArrowBackUp, IconArrowBackUpDouble, IconArrowForwardUp, IconBookmark, IconFileText,
+  IconAddressBook, IconAlertOctagon, IconArchive, IconArrowBackUp, IconArrowBackUpDouble, IconArrowForwardUp, IconBookmark, IconFileText,
   IconFolder, IconInbox, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
   IconPaperclip, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
 } from "@tabler/icons-react";
-import type { Backend, Email, Opened, Snapshot, Status, View } from "../data/backend";
+import type { Backend, Capabilities, Email, Opened, Snapshot, Status, View } from "../data/backend";
 import { Composer, draftKey, emptyDraft, escapeHtml, type Draft } from "./Composer";
 import { Avatar, Reader } from "./Reader";
+import { Contacts } from "./Contacts";
 import { SettingsDialog } from "./SettingsDialog";
 import { groupLabel, longTime, shortTime } from "./format";
 
@@ -38,6 +39,8 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
   const [confirm, setConfirm] = useState<"destroy" | "logout" | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [limit, setLimit] = useState(500);
+  const [section, setSection] = useState<"mail" | "contacts">("mail");
+  const [caps, setCaps] = useState<Capabilities | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
 
@@ -50,6 +53,9 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
   useEffect(() => backend.subscribe(reload, setStatus), [backend, reload]);
   useEffect(() => {
     backend.settings().then((s) => setSignature(s.signature ?? "")).catch(() => {});
+  }, [backend]);
+  useEffect(() => {
+    backend.capabilities().then(setCaps).catch(() => {});
   }, [backend]);
 
   useEffect(() => {
@@ -100,7 +106,7 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
     setConfirm(null);
     if (m.unread) act("seen", m, true);
   }
-  function go(v: View) { setView(v); setQuery(""); setSelectedId(null); setNotice(""); }
+  function go(v: View) { setSection("mail"); setView(v); setQuery(""); setSelectedId(null); setNotice(""); }
   function moveTo(mailbox: string | undefined) {
     if (!selected || !mailbox) return;
     act("move", selected, undefined, mailbox);
@@ -203,6 +209,11 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
           );
         })}
         <button className={`nav-item ${view.starred && !query ? "active" : ""}`} title="Berbintang" onClick={() => go({ mailbox: null, starred: true })}><IconStar size={17} /> <span>Berbintang</span></button>
+        {caps?.contacts && (
+          <button className={`nav-item ${section === "contacts" ? "active" : ""}`} title="Kontak" onClick={() => { setSection("contacts"); setNotice(""); }}>
+            <IconAddressBook size={17} /> <span>Kontak</span>
+          </button>
+        )}
 
         {folders.some((f) => !f.role || !ROLES[f.role]) && <div className="section">Folder</div>}
         {folders.filter((f) => !f.role || !ROLES[f.role]).map((f) => (
@@ -244,7 +255,11 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
         </div>
       </aside>
 
-      <section className="list" aria-label="Daftar email">
+      {section === "contacts" ? (
+        <Contacts backend={backend} onCompose={(email) => { setSection("mail"); setDraft({ ...emptyDraft, to: email, html: signatureHtml() }); }} />
+      ) : (
+        <>
+          <section className="list" aria-label="Daftar email">
         <div className="bar">
           <label className="search">
             <IconSearch size={16} />
@@ -339,7 +354,9 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
         ) : (
           <div className="placeholder"><div><IconMail size={44} stroke={1.2} /><p>Pilih email untuk dibaca</p></div></div>
         )}
-      </section>
+          </section>
+        </>
+      )}
 
       {settingsOpen && (
         <SettingsDialog backend={backend} signature={signature} onClose={() => setSettingsOpen(false)}
