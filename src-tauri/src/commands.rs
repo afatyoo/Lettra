@@ -11,7 +11,7 @@ use crate::quota::QuotaInfo;
 use crate::sieve::Rule;
 use crate::search::SearchFilter;
 use crate::vacation::Vacation;
-use crate::{auth, calendar, contacts, discovery, folders, identity, jmap, labels, recurrence, sanitize, search, sync, vacation};
+use crate::{auth, calendar, contacts, discovery, folders, identity, jmap, labels, recurrence, sanitize, search, sieve, sync, vacation};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -1038,7 +1038,7 @@ pub async fn quota(state: State<'_, AppState>) -> Result<Vec<QuotaInfo>, String>
         return Ok(Vec::new());
     }
     let r = s.call("Quota/get", json!({ "ids": Value::Null })).await?;
-    Ok(quota::parse_quota(&r))
+    Ok(crate::quota::parse_quota(&r))
 }
 
 fn labels_of(a: &Active) -> Vec<LabelDef> {

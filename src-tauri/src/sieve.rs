@@ -312,7 +312,10 @@ mod tests {
             vec![kondisi_from("startsWith", "a*b?c\\d\"e"), kondisi_from("endsWith", "z")],
             vec![Action::Flag],
         )]);
-        assert!(skrip.contains("\"a\\\\*b\\\\?c\\\\\\\\d\\\\\"e*\""), "{skrip}");
+        // Teks skrip yang benar: "a\\*b\\?c\\\\d\\\"e*". Di dalam string Sieve `\\\\` adalah satu backslash dan `\\"` adalah
+        // satu kutip; kutip harus ikut ter-escape supaya string tidak berakhir lebih awal. Sudah divalidasi
+        // oleh Stalwart (SieveScript/validate), sedangkan bentuk tanpa escape kutip ditolak.
+        assert!(skrip.contains("\"a\\\\*b\\\\?c\\\\\\\\d\\\\\\\"e*\""), "{skrip}");
         assert!(skrip.contains("\"*z\""));
     }
 
@@ -340,7 +343,7 @@ mod tests {
     fn aturan_mati_dilewati_dan_stop_ditambahkan() {
         let mut mati = rule(vec![kondisi_from("is", "x")], vec![Action::Discard]);
         mati.enabled = false;
-        assert!(!generate(&[""].is_empty().then(|| mati).unwrap()).contains("if header"));
+        assert!(!generate(&[mati]).contains("if header"));
         let mut berhenti = rule(vec![kondisi_from("is", "x")], vec![Action::Discard]);
         berhenti.stop = true;
         assert!(generate(&[berhenti]).contains("discard;\n  stop;\n"));
