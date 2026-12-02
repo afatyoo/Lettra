@@ -21,6 +21,7 @@ import { draftFromMailto } from "./drafts";
 import { planOpenEmail } from "./openEmail";
 import { SettingsDialog } from "./SettingsDialog";
 import { groupLabel, longTime, shortTime } from "./format";
+import { LettraMark } from "./LettraMark";
 
 const ROLES: Record<string, { name: string; icon: typeof IconInbox; order: number }> = {
   inbox: { name: "Kotak Masuk", icon: IconInbox, order: 0 },
@@ -362,7 +363,7 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
     <div className={`app ${collapsed ? "collapsed" : ""}`}>
       <aside className="side" aria-label="Navigasi">
         <div className="brand">
-          <span className="brand-mark"><IconMail size={16} /></span>
+          <span className="brand-mark"><LettraMark size={14} /></span>
           <span className="brand-name">Lettra</span>
           <button className="icon-btn" aria-label={collapsed ? "Lebarkan sidebar" : "Ciutkan sidebar"} onClick={() => setCollapsed(!collapsed)}>
             {collapsed ? <IconLayoutSidebarLeftExpand size={18} /> : <IconLayoutSidebarLeftCollapse size={18} />}

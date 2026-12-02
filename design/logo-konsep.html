@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Lettra, konsep logo</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@400;800;900&family=Cormorant+Garamond:wght@500&family=Fraunces:ital,opsz,wght@0,9..144,600;1,9..144,700&family=JetBrains+Mono:wght@400&family=Unbounded:wght@300;500;700&display=swap" rel="stylesheet">
+<style>
+  :root { --ink: #f4f1ea; --bg: #0b0b0b; --dim: #6f6c66; }
+  * { box-sizing: border-box; margin: 0; }
+  body { background: var(--bg); color: var(--ink); font-family: "JetBrains Mono", monospace; padding: 56px 48px 72px; }
+  header { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid #222; padding-bottom: 18px; margin-bottom: 8px; }
+  header h1 { font: 300 13px/1 "Unbounded"; letter-spacing: .4em; }
+  header span { font-size: 11px; color: var(--dim); letter-spacing: .1em; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); }
+  .cell { height: 280px; display: flex; flex-direction: column; align-items: center; justify-content: center; position: relative; border-bottom: 1px solid #1a1a1a; opacity: 0; animation: in .7s cubic-bezier(.2,.7,.2,1) forwards; }
+  .cell:nth-child(3n+2) { border-left: 1px solid #1a1a1a; border-right: 1px solid #1a1a1a; }
+  .cell small { position: absolute; left: 18px; bottom: 16px; font-size: 10px; color: var(--dim); letter-spacing: .12em; }
+  .cell:hover small { color: var(--ink); }
+  @keyframes in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  .row { display: flex; align-items: center; gap: 16px; }
+  svg { display: block; }
+  .w-unb { font: 300 15px "Unbounded"; letter-spacing: .38em; margin-top: 18px; }
+  .w-unb-b { font: 700 22px "Unbounded"; letter-spacing: .06em; }
+  .w-fr { font: 600 34px "Fraunces"; letter-spacing: -.02em; }
+  .stamp { border: 4px solid var(--ink); padding: 10px 14px 6px; font: 900 46px/.82 "Big Shoulders Display"; letter-spacing: .02em; }
+  .stack { font: 800 18px/1 "Big Shoulders Display"; letter-spacing: .08em; }
+  .stack i { font-style: normal; font-weight: 400; display: block; color: #bdb8ae; }
+  .serif { font: 500 38px "Cormorant Garamond"; letter-spacing: .32em; padding-left: .32em; }
+  .serif sup { font: 400 10px "JetBrains Mono"; letter-spacing: 0; vertical-align: top; }
+  .badge { width: 112px; height: 112px; border-radius: 50%; background: var(--ink); color: var(--bg); display: grid; place-items: center; font: italic 700 27px "Fraunces"; }
+  .badge b { font: 400 9px "JetBrains Mono"; letter-spacing: .2em; display: block; text-align: center; font-style: normal; margin-bottom: -4px; }
+  .frame { position: relative; padding: 22px 30px 20px 26px; }
+  .frame::before { content: ""; position: absolute; left: 0; bottom: 0; width: 38px; height: 38px; border-left: 7px solid var(--ink); border-bottom: 7px solid var(--ink); }
+  .frame::after { content: ""; position: absolute; right: 0; top: 0; width: 20px; height: 20px; border-top: 7px solid var(--ink); border-right: 7px solid var(--ink); }
+  .frame .stack { font-size: 24px; }
+</style>
+</head>
+<body>
+<header><h1>LETTRA</h1><span>konsep logo · monokrom · 01–09</span></header>
+<div class="grid">
+
+  <div class="cell" style="animation-delay:.05s">
+    <svg width="96" height="96" viewBox="0 0 100 100" fill="none" stroke="#f4f1ea" stroke-width="7" stroke-linecap="square">
+      <path d="M20 14 V80 H86"/><path d="M34 14 V66 H86"/><path d="M48 14 V52 H86"/>
+    </svg>
+    <div class="w-unb">LETTRA</div>
+    <small>01 · garis sejajar</small>
+  </div>
+
+  <div class="cell" style="animation-delay:.12s">
+    <div class="row">
+      <svg width="92" height="74" viewBox="0 0 100 80" fill="none" stroke="#f4f1ea" stroke-linecap="square">
+        <path d="M14 8 H90 V70" stroke-width="3"/>
+        <path d="M14 12 L52 42 L90 12" stroke-width="3" stroke-linejoin="round"/>
+        <path d="M10 6 V72 H92" stroke-width="11"/>
+      </svg>
+      <div class="w-fr">lettra</div>
+    </div>
+    <small>02 · amplop L</small>
+  </div>
+
+  <div class="cell" style="animation-delay:.19s">
+    <div class="stamp">LET<br>TRA</div>
+    <small>03 · stempel</small>
+  </div>
+
+  <div class="cell" style="animation-delay:.26s">
+    <svg width="96" height="96" viewBox="0 0 100 100">
+      <polygon points="28,10 46,10 46,72 28,90" fill="#f4f1ea"/>
+      <polygon points="46,72 90,72 90,90 46,90" fill="#cfcac0"/>
+      <polygon points="28,90 46,72 46,90" fill="#6f6c66"/>
+    </svg>
+    <div class="w-unb">LETTRA</div>
+    <small>04 · pita terlipat</small>
+  </div>
+
+  <div class="cell" style="animation-delay:.33s">
+    <div class="row">
+      <svg width="76" height="76" viewBox="0 0 76 76" fill="#f4f1ea">
+        <rect x="0" y="0" width="16" height="16"/><rect x="0" y="20" width="16" height="16"/><rect x="0" y="40" width="16" height="16"/>
+        <rect x="0" y="60" width="16" height="16"/><rect x="20" y="60" width="16" height="16"/><rect x="40" y="60" width="16" height="16"/>
+        <rect x="60" y="60" width="16" height="16"/><rect x="41" y="21" width="14" height="14" fill="none" stroke="#f4f1ea" stroke-width="2"/>
+      </svg>
+      <div class="stack">LETTRA<i>MAIL</i><i>CLIENT</i></div>
+    </div>
+    <small>05 · blok piksel</small>
+  </div>
+
+  <div class="cell" style="animation-delay:.40s">
+    <div class="serif">LETTRΛ<sup>®</sup></div>
+    <small>06 · serif lebar</small>
+  </div>
+
+  <div class="cell" style="animation-delay:.47s">
+    <div class="badge"><div><b>JMAP</b>lettra</div></div>
+    <small>07 · lencana</small>
+  </div>
+
+  <div class="cell" style="animation-delay:.54s">
+    <div class="row">
+      <svg width="80" height="80" viewBox="0 0 100 100">
+        <rect x="12" y="20" width="76" height="60" fill="#f4f1ea"/>
+        <path d="M12 22 L50 54 L88 22" fill="none" stroke="#0b0b0b" stroke-width="9" stroke-linejoin="miter"/>
+      </svg>
+      <div class="w-unb-b">LETTRA</div>
+    </div>
+    <small>08 · blok amplop</small>
+  </div>
+
+  <div class="cell" style="animation-delay:.61s">
+    <div class="frame"><div class="stack">LETTRA<i>MAIL CLIENT</i></div></div>
+    <small>09 · sudut</small>
+  </div>
+
+</div>
+</body>
+</html>
