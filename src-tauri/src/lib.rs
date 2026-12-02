@@ -4,12 +4,14 @@ pub mod calendar;
 mod commands;
 pub mod contacts;
 pub mod discovery;
+pub mod folders;
 pub mod jmap;
 pub mod ops;
 pub mod recurrence;
 mod sanitize;
 pub mod store;
 pub mod sync;
+pub mod vacation;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -38,6 +40,11 @@ pub fn run() {
             commands::event_get,
             commands::event_save,
             commands::event_delete,
+            commands::vacation_get,
+            commands::vacation_set,
+            commands::folder_create,
+            commands::folder_rename,
+            commands::folder_delete,
             commands::save_draft,
             commands::discard_draft,
             commands::search,

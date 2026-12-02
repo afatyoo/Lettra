@@ -4,7 +4,8 @@ use crate::ops::{self, Outgoing};
 use crate::calendar::{Calendar, Event, EventInput, Occurrence};
 use crate::contacts::{Contact, ContactInput};
 use crate::store::{Attachment, Email, Mailbox};
-use crate::{auth, calendar, contacts, discovery, jmap, recurrence, sanitize, sync};
+use crate::vacation::Vacation;
+use crate::{auth, calendar, contacts, discovery, folders, jmap, recurrence, sanitize, sync, vacation};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -413,6 +414,106 @@ pub fn open_link(app: AppHandle, url: String) -> Result<(), String> {
         return Err("Jenis tautan ini tidak dibuka".into());
     }
     app.opener().open_url(parsed.as_str(), None::<&str>).map_err(|e| e.to_string())
+}
+
+fn vacation_account(s: &jmap::Session) -> String {
+    s.account_for(jmap::VACATION).unwrap_or(&s.account_id).to_string()
+}
+
+#[tauri::command]
+pub async fn vacation_get(state: State<'_, AppState>) -> Result<Vacation, String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    if !s.supports(jmap::VACATION) {
+        return Err("Server tidak mendukung balasan otomatis.".into());
+    }
+    let account = vacation_account(&s);
+    let r = s.call("VacationResponse/get", json!({ "accountId": account })).await?;
+    Ok(vacation::parse_vacation(&r))
+}
+
+#[tauri::command]
+pub async fn vacation_set(state: State<'_, AppState>, vacation: Vacation) -> Result<(), String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    if !s.supports(jmap::VACATION) {
+        return Err("Server tidak mendukung balasan otomatis.".into());
+    }
+    vacation::validate(&vacation)?;
+    let account = vacation_account(&s);
+    let r = s
+        .call(
+            "VacationResponse/set",
+            json!({ "accountId": account, "update": { "singleton": vacation::build_update(&vacation) } }),
+        )
+        .await?;
+    if !r["notUpdated"].as_object().map(|m| m.is_empty()).unwrap_or(true) {
+        let detail = r["notUpdated"]["singleton"]["description"].as_str().unwrap_or("");
+        return Err(if detail.is_empty() { "Server menolak balasan otomatis".to_string() } else { detail.to_string() });
+    }
+    Ok(())
+}
+
+/// Nama folder dari cache, dipakai untuk menolak perubahan pada folder sistem.
+fn cached_folder(state: &State<'_, AppState>, id: &str) -> Result<Option<Mailbox>, String> {
+    let a = active(state)?;
+    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    Ok(db.mailboxes()?.into_iter().find(|m| m.id == id))
+}
+
+#[tauri::command]
+pub async fn folder_create(app: AppHandle, state: State<'_, AppState>, name: String) -> Result<String, String> {
+    let name = folders::validate_folder_name(&name)?;
+    let a = active(&state)?;
+    let s = a.session().await?;
+    let r = s.call("Mailbox/set", json!({ "create": { "f": { "name": name } } })).await?;
+    let id = r["created"]["f"]["id"]
+        .as_str()
+        .ok_or_else(|| "Server tidak mengembalikan folder baru".to_string())?
+        .to_string();
+    sync::mailboxes(&s, &a.db).await?;
+    let _ = app.emit("changed", ());
+    Ok(id)
+}
+
+#[tauri::command]
+pub async fn folder_rename(app: AppHandle, state: State<'_, AppState>, id: String, name: String) -> Result<(), String> {
+    let name = folders::validate_folder_name(&name)?;
+    if cached_folder(&state, &id)?.and_then(|m| m.role).is_some() {
+        return Err("Hanya folder buatan sendiri yang bisa diubah.".into());
+    }
+    let a = active(&state)?;
+    let s = a.session().await?;
+    let r = s
+        .call("Mailbox/set", json!({ "update": { id.clone(): { "name": name } } }))
+        .await?;
+    if !r["notUpdated"].as_object().map(|m| m.is_empty()).unwrap_or(true) {
+        return Err("Server menolak perubahan nama folder".into());
+    }
+    sync::mailboxes(&s, &a.db).await?;
+    let _ = app.emit("changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn folder_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    if cached_folder(&state, &id)?.and_then(|m| m.role).is_some() {
+        return Err("Hanya folder buatan sendiri yang bisa dihapus.".into());
+    }
+    let a = active(&state)?;
+    let s = a.session().await?;
+    let r = s.call("Mailbox/set", json!({ "destroy": [id.clone()] })).await?;
+    if let Some(err) = r["notDestroyed"].get(&id) {
+        let kind = err["type"].as_str().unwrap_or_default();
+        return Err(if kind == "mailboxHasEmail" {
+            "Folder masih berisi email. Pindahkan atau hapus emailnya dulu.".into()
+        } else {
+            "Server menolak menghapus folder".to_string()
+        });
+    }
+    sync::mailboxes(&s, &a.db).await?;
+    let _ = app.emit("changed", ());
+    Ok(())
 }
 
 fn calendar_account(s: &jmap::Session) -> String {
