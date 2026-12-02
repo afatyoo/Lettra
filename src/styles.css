@@ -353,3 +353,29 @@ input, textarea { font: inherit; color: inherit; }
 .search-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 14px 0; }
 .search-chip { display: inline-flex; align-items: center; gap: 4px; background: var(--bg); border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; font-size: 11px; }
 .saved-search { display: flex; align-items: center; gap: 4px; }
+
+/* Membaca */
+.reader-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 6px 2px; font-size: 12px; }
+.reader-actions .link { display: inline-flex; align-items: center; gap: 4px; }
+.attachment { display: flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 12px; padding: 4px 8px; }
+.attachment-main { display: flex; align-items: center; gap: 10px; background: none; border: 0; color: var(--text); cursor: pointer; font: inherit; padding: 4px; }
+.attachment-main span { display: flex; flex-direction: column; text-align: left; }
+.attachment-main small { color: var(--text-3); }
+.link-row { display: flex; flex-direction: column; gap: 2px; padding: 2px 0; }
+.link-row .link { display: inline-flex; align-items: center; gap: 4px; text-align: left; }
+.warn-reasons { color: var(--danger); font-size: 11px; }
+.preview { width: min(760px, 100%); }
+.preview-image { max-width: 100%; max-height: 60vh; object-fit: contain; align-self: center; }
+.preview-text, .source-text { max-height: 50vh; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px; font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; }
+.source { width: min(820px, 100%); }
+.source-headers { width: 100%; border-collapse: collapse; font-size: 12px; }
+.source-headers th { text-align: left; color: var(--text-3); font-weight: 600; padding: 3px 8px 3px 0; vertical-align: top; white-space: nowrap; }
+.source-headers td { padding: 3px 0; word-break: break-word; }
+.print-only { display: none; }
+@media print {
+  body * { visibility: hidden; }
+  .print-only, .print-only * { visibility: visible; display: block; }
+  .print-only { position: absolute; inset: 0; padding: 24px; color: #000; }
+  .print-only h1 { font-size: 18px; }
+  .print-only pre { white-space: pre-wrap; font: 12px/1.5 system-ui, sans-serif; }
+}

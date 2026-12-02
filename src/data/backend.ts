@@ -26,6 +26,11 @@ export type CalendarEvent = { id: string; uid?: string; calendarId: string; titl
 export type Vacation = { enabled: boolean; fromDate: string | null; toDate: string | null; subject: string; textBody: string };
 export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean };
 export type DraftPayload = { id: string | null; to: string; cc: string; bcc: string; subject: string; html: string; text: string; attachments: Upload[] };
+export type LinkPair = { text: string; href: string };
+export type HeaderLine = { name: string; value: string };
+export type EmailSource = { headers: HeaderLine[]; text: string; truncated: boolean };
+export type SaveAll = { folder: string; count: number };
+export type Preview = { kind: "image" | "text" | "none"; mime: string; data: string };
 export type LabelDef = { id: string; name: string; color: string };
 export type SavedSearch = { id: string; name: string; query: string };
 export type Unsubscribe = { url: string; oneClick: boolean };
@@ -81,6 +86,12 @@ export interface Backend {
   saveSearch(name: string, query: string): Promise<SavedSearch>;
   deleteSearch(id: string): Promise<void>;
   unsubscribe(url: string, oneClick: boolean): Promise<void>;
+  saveEml(emailId: string): Promise<string>;
+  emailSource(emailId: string): Promise<EmailSource>;
+  saveAllAttachments(emailId: string): Promise<SaveAll>;
+  attachmentPreview(emailId: string, blobId: string): Promise<Preview>;
+  trustedSenders(): Promise<string[]>;
+  trustSender(email: string, trusted: boolean): Promise<string[]>;
   search(query: string): Promise<Email[]>;
   saveAttachment(emailId: string, blobId: string): Promise<string>;
   openLink(url: string): Promise<void>;
@@ -142,6 +153,12 @@ export function liveBackend(account: string, server?: string): Backend {
     saveSearch: (name, query) => invoke("saved_search_save", { name, query }),
     deleteSearch: (id) => invoke("saved_search_delete", { id }),
     unsubscribe: (url, oneClick) => invoke("unsubscribe", { url, oneClick }),
+    saveEml: (emailId) => invoke("save_eml", { emailId }),
+    emailSource: (emailId) => invoke("email_source", { emailId }),
+    saveAllAttachments: (emailId) => invoke("save_all_attachments", { emailId }),
+    attachmentPreview: (emailId, blobId) => invoke("attachment_preview", { emailId, blobId }),
+    trustedSenders: () => invoke("trusted_senders"),
+    trustSender: (email, trusted) => invoke("trust_sender", { email, trusted }),
     search: (query) => invoke("search", { query }),
     saveAttachment: (emailId, blobId) => invoke("save_attachment", { emailId, blobId }),
     openLink: (url) => invoke("open_link", { url }),
@@ -366,6 +383,15 @@ export function demoBackend(): Backend {
     },
     async deleteSearch(id) { demoSaved = demoSaved.filter((s) => s.id !== id); },
     async unsubscribe() { throw "Mode contoh: tidak bisa berhenti berlangganan."; },
+    async saveEml() { throw "Mode contoh: tidak ada berkas."; },
+    async emailSource(id) {
+      const m = find(id);
+      return { headers: [{ name: "Subject", value: m?.subject ?? "" }], text: m?.preview ?? "", truncated: false };
+    },
+    async saveAllAttachments() { throw "Mode contoh: tidak ada berkas."; },
+    async attachmentPreview() { return { kind: "none", mime: "application/octet-stream", data: "" }; },
+    async trustedSenders() { return []; },
+    async trustSender() { return []; },
     async identities() { return demoIdentities; },
     async identityUpdate(id, name, textSignature) {
       demoIdentities = demoIdentities.map((i) => (i.id === id ? { ...i, name, textSignature } : i));

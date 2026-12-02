@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { IconBell, IconInfoCircle, IconPencil, IconPlane, IconSend, IconUser, IconX } from "@tabler/icons-react";
 import type { Backend, Capabilities, Identity, Vacation } from "../data/backend";
 
-type Section = "akun" | "tanda-tangan" | "mengirim" | "libur" | "notifikasi" | "tentang";
+type Section = "akun" | "tanda-tangan" | "mengirim" | "libur" | "privasi" | "notifikasi" | "tentang";
 
 const SECTIONS: { id: Section; label: string; icon: typeof IconUser }[] = [
   { id: "akun", label: "Akun", icon: IconUser },
   { id: "tanda-tangan", label: "Tanda tangan", icon: IconPencil },
   { id: "mengirim", label: "Mengirim", icon: IconSend },
+  { id: "privasi", label: "Privasi", icon: IconUser },
   { id: "libur", label: "Balasan otomatis", icon: IconPlane },
   { id: "notifikasi", label: "Notifikasi", icon: IconBell },
   { id: "tentang", label: "Tentang", icon: IconInfoCircle },
@@ -39,6 +40,7 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
   const [identityId, setIdentityId] = useState("");
   const [identityName, setIdentityName] = useState("");
   const [hold, setHold] = useState(0);
+  const [trusted, setTrusted] = useState<string[]>([]);
   const dialog = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -220,6 +222,23 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
               </div>
               {error && <p className="error" role="alert">{error}</p>}
               {saved && <span className="note" role="status">Tersimpan</span>}
+            </section>
+          )}
+
+          {section === "privasi" && (
+            <section role="tabpanel" aria-label="Privasi">
+              <h3>Privasi</h3>
+              <p className="note">Gambar dari pengirim ini ditampilkan otomatis.</p>
+              {trusted.length === 0 && <p className="note">Belum ada pengirim tepercaya.</p>}
+              {trusted.map((alamat) => (
+                <div key={alamat} className="contact-item">
+                  <span>{alamat}</span>
+                  <button className="link" onClick={() => {
+                    backend.trustSender(alamat, false).then(setTrusted).catch((e) => setError(String(e)));
+                  }}>Hapus</button>
+                </div>
+              ))}
+              {error && <p className="error" role="alert">{error}</p>}
             </section>
           )}
 

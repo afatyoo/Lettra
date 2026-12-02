@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
-import { IconDownload, IconFile, IconStar } from "@tabler/icons-react";
+import { IconAlertTriangle, IconDownload, IconEye, IconFile, IconPrinter, IconStar } from "@tabler/icons-react";
+import { ImagePreview } from "./ImagePreview";
+import { SourceDialog } from "./SourceDialog";
+import { assessLink } from "./linkSafety";
+import type { EmailSource, Preview } from "../data/backend";
 import type { Backend, Email, Opened } from "../data/backend";
 import { MailFrame } from "../MailFrame";
 import { avatarColor, initials, longTime, shortTime } from "./format";
@@ -18,6 +22,17 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded }: {
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [receiptDone, setReceiptDone] = useState(false);
+  const [preview, setPreview] = useState<{ data: Preview; name: string; blobId: string } | null>(null);
+  const [source, setSource] = useState<EmailSource | null>(null);
+  const [trusted, setTrusted] = useState<string[]>([]);
+  const [confirmLink, setConfirmLink] = useState<string | null>(null);
+
+  useEffect(() => { backend.trustedSenders().then(setTrusted).catch(() => {}); }, [backend]);
+  const senderTrusted = trusted.includes(email.fromEmail.toLowerCase());
+
+  useEffect(() => {
+    if (senderTrusted) setRemote(true);
+  }, [senderTrusted]);
 
   useEffect(() => {
     let live = true;
@@ -30,6 +45,13 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded }: {
 
   return (
     <div className="reader-scroll">
+      <div className="print-only">
+        <h1>{email.subject || "(tanpa subjek)"}</h1>
+        <p>Dari: {email.fromName} &lt;{email.fromEmail}&gt;</p>
+        <p>Kepada: {email.to}</p>
+        <p>{longTime(email.receivedAt)}</p>
+        <pre style={{ whiteSpace: "pre-wrap" }}>{content?.text || email.preview}</pre>
+      </div>
       <div className="sender">
         <Avatar name={email.fromName} size={38} />
         <div className="sender-main">
@@ -45,15 +67,45 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded }: {
       </div>
       <h1 className="subject">{email.subject || "(tanpa subjek)"}</h1>
       {error && <p className="error" role="alert">{error}</p>}
+      <div className="reader-actions">
+        <button className="link" onClick={() => window.print()}><IconPrinter size={14} /> Cetak</button>
+        <button className="link" onClick={() => {
+          setNote("Memuat sumber…");
+          backend.emailSource(email.id).then((src) => { setSource(src); setNote(""); }).catch((e) => setNote(String(e)));
+        }}>Lihat sumber</button>
+        <button className="link" onClick={() => {
+          setNote("Menyimpan .eml…");
+          backend.saveEml(email.id).then((p) => setNote(`Disimpan di ${p}`)).catch((e) => setNote(String(e)));
+        }}>Simpan .eml</button>
+        {content && content.attachments.filter((a) => !a.cid).length >= 2 && (
+          <button className="link" onClick={() => {
+            setNote("Menyimpan lampiran…");
+            backend.saveAllAttachments(email.id)
+              .then((r) => setNote(`${r.count} lampiran disimpan di ${r.folder}`))
+              .catch((e) => setNote(String(e)));
+          }}>Simpan semua</button>
+        )}
+      </div>
       {content && content.attachments.filter((a) => !a.cid).length > 0 && (
         <div className="attachments">
           {content.attachments.filter((a) => !a.cid).map((a) => (
-            <button key={a.blobId} className="attachment" onClick={() => {
-              setNote("Mengunduh…");
-              backend.saveAttachment(email.id, a.blobId).then((p) => setNote(`Disimpan di ${p}`)).catch((e) => setNote(String(e)));
-            }}>
-              <IconFile size={20} /><span>{a.name}<small>{sizeLabel(a.size)}</small></span><IconDownload size={15} />
-            </button>
+            <div key={a.blobId} className="attachment">
+              <button className="attachment-main" onClick={() => {
+                setNote("Mengunduh…");
+                backend.saveAttachment(email.id, a.blobId).then((p) => setNote(`Disimpan di ${p}`)).catch((e) => setNote(String(e)));
+              }}>
+                <IconFile size={20} /><span>{a.name}<small>{sizeLabel(a.size)}</small></span><IconDownload size={15} />
+              </button>
+              <button className="icon-btn" aria-label={`Pratinjau ${a.name}`} onClick={() => {
+                backend.attachmentPreview(email.id, a.blobId)
+                  .then((data) => setPreview({ data, name: a.name, blobId: a.blobId }))
+                  .catch((e) => setNote(String(e)));
+              }}><IconEye size={15} /></button>
+            </div>
+          ))}
+        </div>
+      )}
+
           ))}
         </div>
       )}
@@ -81,15 +133,50 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded }: {
           <button className="link" onClick={() => setReceiptDone(true)}>Abaikan</button>
         </p>
       )}
-      {content?.hasRemote && !remote && (
-        <p className="note">Gambar dari luar diblokir. <button className="link" onClick={() => setRemote(true)}>Tampilkan gambar</button></p>
+      {content?.hasRemote && !remote && !senderTrusted && (
+        <p className="note">
+          Gambar dari luar diblokir.{" "}
+          <button className="link" onClick={() => setRemote(true)}>Tampilkan gambar</button>{" · "}
+          <button className="link" onClick={() => {
+            backend.trustSender(email.fromEmail, true).then((list) => { setTrusted(list); setRemote(true); }).catch((e) => setNote(String(e)));
+          }}>Selalu tampilkan dari pengirim ini</button>
+        </p>
       )}
-      {content ? <MailFrame html={content.html} allowRemote={remote} onOpenLink={(url) => backend.openLink(url).catch((e) => setNote(String(e)))} /> : !error && <p className="note">Memuat…</p>}
-      {content && content.links.length > 0 && (
+      {content ? <MailFrame html={content.html} allowRemote={remote} onOpenLink={(url) => {
+        const verdict = assessLink("", url);
+        if (verdict.level === "warn") { setConfirmLink(url); return; }
+        backend.openLink(url).catch((e) => setNote(String(e)));
+      }} /> : !error && <p className="note">Memuat…</p>}
+      {content && content.linkPairs && content.linkPairs.length > 0 && (
         <details className="links">
-          <summary>Tautan di email ini ({content.links.length})</summary>
-          {content.links.map((l) => <button key={l} onClick={() => backend.openLink(l).catch((e) => setNote(String(e)))}>{l}</button>)}
+          <summary>Tautan di email ini ({content.linkPairs.length})</summary>
+          {content.linkPairs.map((pair) => {
+            const verdict = assessLink(pair.text, pair.href);
+            return (
+              <div key={`${pair.text}-${pair.href}`} className="link-row">
+                <button className="link" onClick={() => {
+                  if (verdict.level === "warn") { setConfirmLink(pair.href); return; }
+                  backend.openLink(pair.href).catch((e) => setNote(String(e)));
+                }}>
+                  {verdict.level === "warn" && <IconAlertTriangle size={13} />} {pair.text || pair.href}
+                </button>
+                {verdict.level === "warn" && <small className="warn-reasons">{verdict.reasons.join(" · ")}</small>}
+                {confirmLink === pair.href && (
+                  <div className="confirm-row">
+                    <p className="note">Tautan ini mencurigakan. Tetap buka? {pair.href}</p>
+                    <button className="btn-line danger" onClick={() => { setConfirmLink(null); backend.openLink(pair.href).catch((e) => setNote(String(e))); }}>Ya, buka</button>
+                    <button className="btn-line" onClick={() => setConfirmLink(null)}>Batal</button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </details>
+      )}
+      {source && <SourceDialog source={source} onClose={() => setSource(null)} />}
+      {preview && (
+        <ImagePreview preview={preview.data} name={preview.name} onClose={() => setPreview(null)}
+          onDownload={() => { backend.saveAttachment(email.id, preview.blobId).then((p) => setNote(`Disimpan di ${p}`)).catch((e) => setNote(String(e))); setPreview(null); }} />
       )}
       {thread.length > 1 && (
         <div className="thread">
