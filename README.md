@@ -34,6 +34,8 @@ To only look at the interface, run `pnpm dev`, open `http://localhost:1420`, and
 
 ### Server requirements
 
+Full setup guide: [docs/server-setup.en.md](docs/server-setup.en.md) ([Bahasa Indonesia](docs/server-setup.md)).
+
 * JMAP Mail and Submission over HTTPS with a valid certificate
 * A public OAuth client with id `lettra`, redirect URI `http://127.0.0.1/callback`, scope `mail`
 

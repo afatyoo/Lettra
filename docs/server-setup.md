@@ -1,5 +1,7 @@
 # Menyiapkan server untuk Lettra
 
+[English](server-setup.en.md)
+
 Panduan untuk administrator server email. Lettra berbicara ke server lewat JMAP dan masuk lewat OAuth 2.0 di browser, jadi pengguna tidak perlu mengatur IMAP, SMTP, atau mengetik password di aplikasi.
 
 Panduan ini ditulis untuk [Stalwart](https://stalw.art). Diuji dengan Stalwart 1.2.2 di mesin lokal (HTTP ke `127.0.0.1`). Penyiapan lewat HTTPS publik dan server JMAP lain belum diuji, jadi bagian itu berdasarkan dokumentasi Stalwart.
