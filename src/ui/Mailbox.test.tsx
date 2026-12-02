@@ -28,29 +28,29 @@ describe("Mailbox, pintasan keyboard", () => {
 
   it("compose-new dari tray membuka jendela tulis", async () => {
     const backend = demoBackend();
-    let newHandler: (() => void) | null = null;
+    const tangkap: { onNew?: () => void } = {};
     const asli = backend.subscribeDesktop;
     backend.subscribeDesktop = (h) => {
-      newHandler = h.onNew;
+      tangkap.onNew = h.onNew;
       return asli ? asli.call(backend, h) : () => {};
     };
     render(<Mailbox backend={backend} onLogout={() => {}} />);
     await screen.findByText("Penawaran proyek migrasi email");
-    newHandler?.();
+    tangkap.onNew?.();
     expect(await screen.findByRole("dialog", { name: "Email baru" })).toBeTruthy();
   });
 
   it("mailto dari OS mengisi alamat, subjek, dan isi", async () => {
     const backend = demoBackend();
-    let mailto: ((d: { to: string; cc: string; bcc: string; subject: string; body: string }) => void) | null = null;
+    const tangkap: { onMailto?: (d: { to: string; cc: string; bcc: string; subject: string; body: string }) => void } = {};
     const asli = backend.subscribeDesktop;
     backend.subscribeDesktop = (h) => {
-      mailto = h.onMailto;
+      tangkap.onMailto = h.onMailto;
       return asli ? asli.call(backend, h) : () => {};
     };
     render(<Mailbox backend={backend} onLogout={() => {}} />);
     await screen.findByText("Penawaran proyek migrasi email");
-    mailto?.({ to: "a@b.test", cc: "", bcc: "", subject: "Halo", body: "baris satu\nbaris dua" });
+    tangkap.onMailto?.({ to: "a@b.test", cc: "", bcc: "", subject: "Halo", body: "baris satu\nbaris dua" });
     const dialog = await screen.findByRole("dialog", { name: "Email baru" });
     await waitFor(() => expect(dialog.querySelector(".editor")?.innerHTML).toContain("baris satu<br>baris dua"));
     expect((screen.getByLabelText("Kepada") as HTMLInputElement).value).toBe("a@b.test");
