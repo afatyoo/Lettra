@@ -410,6 +410,36 @@ pub async fn undo_held(s: &Session, store: &Db) -> Result<String, Error> {
     Ok(email_id)
 }
 
+/// Memeriksa jawaban `MDN/send`: ada entri di `notSent` berarti server menolak.
+pub fn check_mdn_response(r: &Value) -> Result<(), String> {
+    let Some(ditolak) = r["notSent"].as_object().filter(|m| !m.is_empty()) else { return Ok(()) };
+    let (_, err) = ditolak.iter().next().expect("tidak kosong");
+    let jenis = err["type"].as_str().unwrap_or("error");
+    let detail = err["description"].as_str().unwrap_or("");
+    Err(if detail.is_empty() { format!("Server menolak tanda baca ({jenis})") } else { format!("Server menolak tanda baca ({jenis}): {detail}") })
+}
+
+/// Kirim tanda baca untuk satu email (permintaan dari pengirim lewat `Disposition-Notification-To`).
+/// Server menandai email dengan `$mdnsent` supaya tidak ditanyakan lagi.
+pub async fn send_mdn(s: &Session, store: &Db, email_id: &str) -> Result<(), Error> {
+    let identity = crate::identity::cached(store).into_iter().next().ok_or_else(|| Error::Rejected("Identitas pengirim belum ada".into()))?;
+    let mdn = json!({
+        "forEmailId": email_id,
+        "subject": "Tanda baca",
+        "textBody": "Email Anda sudah dibaca.",
+        "disposition": { "actionMode": "manual-action", "sendingMode": "mdn-sent-manually", "type": "displayed" },
+    });
+    // Server mensyaratkan penanda `$mdnsent` dipasang oleh panggilan yang sama (RFC 9007), bukan Email/set terpisah.
+    let r = s
+        .call("MDN/send", json!({
+            "identityId": identity.id,
+            "send": { "m1": mdn },
+            "onSuccessUpdateEmail": { "#m1": { "keywords/$mdnsent": true } },
+        }))
+        .await?;
+    check_mdn_response(&r).map_err(Error::Rejected)
+}
+
 async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
     let id = op.payload["id"].as_str().unwrap_or_default();
     match op.kind.as_str() {
@@ -503,5 +533,16 @@ mod tests {
         assert_eq!(m.mailbox_ids, ["arsip"]);
         assert_eq!(patch("flag", &json!({ "value": false })), json!({ "keywords/$flagged": null }));
         assert_eq!(patch("move", &json!({ "mailbox": "x" })), json!({ "mailboxIds": { "x": true } }));
+    }
+
+    #[test]
+    fn jawaban_mdn_gagal_dikenali() {
+        let ok = json!({ "accountId": "c", "sent": { "m1": {} } });
+        assert!(check_mdn_response(&ok).is_ok());
+        let kosong = json!({ "accountId": "c" });
+        assert!(check_mdn_response(&kosong).is_ok(), "server yang tidak mengirim `sent` tetap dianggap berhasil kalau tidak ada `notSent`");
+        let ditolak = json!({ "notSent": { "m1": { "type": "mdnAlreadySent", "description": "Sudah dikirim" } } });
+        let galat = check_mdn_response(&ditolak).unwrap_err();
+        assert!(galat.contains("mdnAlreadySent") && galat.contains("Sudah dikirim"), "{galat}");
     }
 }

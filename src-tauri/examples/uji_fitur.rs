@@ -272,6 +272,43 @@ async fn main() {
     let masuk = s.call("Email/query", json!({ "filter": { "subject": judul } })).await.unwrap();
     h.cek("tidak ada salinan terkirim setelah dibatalkan", masuk["ids"].as_array().map(|a| a.is_empty()).unwrap_or(false), &masuk["ids"]);
 
+    println!("== Tanda baca (MDN)");
+    let judul_mdn = format!("Minta tanda baca {}", Utc::now().timestamp());
+    let out = ops::Outgoing {
+        to: user.clone(), subject: judul_mdn.clone(), html: "<p>baca ya</p>".into(), text: "baca ya".into(),
+        message_id: format!("mdn-{}@lettra.test", Utc::now().timestamp_nanos_opt().unwrap_or_default()),
+        request_receipt: true, ..Default::default()
+    };
+    db.lock().unwrap().push_op("send", &serde_json::to_value(&out).unwrap()).unwrap();
+    let r = ops::flush(&s, &db).await;
+    h.cek("email dengan permintaan tanda baca terkirim", r.as_ref().map(|p| p.is_empty()).unwrap_or(false), format!("{r:?}"));
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let _ = sync::run(&s, &db).await;
+    let diterima = db.lock().unwrap().emails_in(&inbox, 100).unwrap().into_iter().find(|m| m.subject == judul_mdn);
+    h.cek("email masuk ke inbox", diterima.is_some(), "tidak ada");
+    if let Some(m) = &diterima {
+        let b = sync::body(Some(&s), &db, &m.id).await;
+        h.cek("header Disposition-Notification-To terbaca (receiptRequested)", b.as_ref().map(|b| b.receipt_requested).unwrap_or(false), format!("{:?}", b.as_ref().map(|b| b.receipt_requested)));
+        let r = ops::send_mdn(&s, &db, &m.id).await;
+        h.cek("MDN/send berhasil", r.is_ok(), format!("{r:?}"));
+        let k = email_json(&s, &m.id, json!(["keywords"])).await;
+        h.cek("email ditandai $mdnsent di server", k["keywords"]["$mdnsent"] == json!(true), &k);
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        let _ = sync::run(&s, &db).await;
+        let balasan = db.lock().unwrap().emails_in(&inbox, 100).unwrap().into_iter().filter(|x| x.id != m.id && (x.subject.contains(&judul_mdn) || x.subject.to_lowercase().contains("tanda baca"))).count();
+        println!("  info   email baru terkait tanda baca di inbox: {balasan}");
+        for id in db.lock().unwrap().emails_in(&inbox, 100).unwrap().into_iter().filter(|x| x.subject.contains(&judul_mdn) || x.subject.to_lowercase().contains("tanda baca")).map(|x| x.id) {
+            let _ = s.call("Email/set", json!({ "destroy": [id] })).await;
+        }
+    }
+
+    println!("== Sumber email, .eml, dan pratinjau");
+    let e0 = ids_inbox[0].clone();
+    let ehdr = email_json(&s, &e0, json!(["headers", "blobId", "size"])).await;
+    h.cek("daftar header terbaca", ehdr["headers"].as_array().map(|a| a.iter().any(|x| x["name"] == json!("Subject"))).unwrap_or(false), &ehdr["headers"]);
+    let raw = s.download(ehdr["blobId"].as_str().unwrap_or_default(), "mail.eml", "message/rfc822").await;
+    h.cek("unduh .eml (RFC 5322)", raw.as_ref().map(|d| String::from_utf8_lossy(d).contains("Subject:")).unwrap_or(false), format!("{:?}", raw.as_ref().map(|d| d.len())));
+
     println!("== Sync perubahan akhir");
     let r = sync::run(&s, &db).await;
     h.cek("sync perubahan sesudah semua aksi", r.is_ok(), format!("{r:?}"));

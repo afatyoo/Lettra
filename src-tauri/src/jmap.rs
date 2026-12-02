@@ -10,6 +10,7 @@ pub const SUBMISSION: &str = "urn:ietf:params:jmap:submission";
 pub const CONTACTS: &str = "urn:ietf:params:jmap:contacts";
 pub const CALENDARS: &str = "urn:ietf:params:jmap:calendars";
 pub const VACATION: &str = "urn:ietf:params:jmap:vacationresponse";
+pub const MDN: &str = "urn:ietf:params:jmap:mdn";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {
@@ -87,6 +88,9 @@ pub fn build_using(caps: &[String]) -> Vec<&'static str> {
     }
     if has(VACATION) {
         out.push(VACATION);
+    }
+    if has(MDN) {
+        out.push(MDN);
     }
     out
 }
@@ -236,7 +240,7 @@ pub fn created_id(response: &Value, key: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_using, created_id, CALENDARS, CONTACTS, CORE, MAIL, SUBMISSION, VACATION};
+    use super::{build_using, created_id, CALENDARS, CONTACTS, CORE, MAIL, MDN, SUBMISSION, VACATION};
     use serde_json::json;
 
     fn caps(list: &[&str]) -> Vec<String> {
@@ -270,5 +274,13 @@ mod tests {
         assert_eq!(created_id(&r, "x"), None);
         let ditolak = json!({ "notCreated": { "c": { "type": "invalidProperties" } } });
         assert_eq!(created_id(&ditolak, "c"), None);
+    }
+
+    #[test]
+    fn mdn_dipakai_hanya_kalau_server_mendukung() {
+        let dengan = build_using(&caps(&[CORE, MAIL, SUBMISSION, MDN]));
+        assert_eq!(dengan, vec![CORE, MAIL, SUBMISSION, MDN]);
+        let tanpa = build_using(&caps(&[CORE, MAIL, SUBMISSION]));
+        assert!(!tanpa.contains(&MDN));
     }
 }

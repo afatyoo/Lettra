@@ -576,20 +576,7 @@ pub async fn undo_send(app: AppHandle, state: State<'_, AppState>) -> Result<Str
 pub async fn send_receipt(app: AppHandle, state: State<'_, AppState>, email_id: String) -> Result<(), String> {
     let a = active(&state)?;
     let s = a.session().await?;
-    let identity = identity::cached(&a.db)
-        .into_iter()
-        .next()
-        .ok_or_else(|| "Identitas pengirim belum ada".to_string())?;
-    let mdn = json!({
-        "forEmailId": email_id,
-        "subject": "Tanda baca",
-        "textBody": "Email Anda sudah dibaca.",
-    });
-    s.call("MDN/send", json!({ "identityId": identity.id, "send": { "m1": mdn } })).await?;
-    let r = s.call("Email/set", json!({ "update": { email_id.clone(): { "keywords/$mdnsent": true } } })).await?;
-    if !r["notUpdated"].as_object().map(|m| m.is_empty()).unwrap_or(true) {
-        return Err("Tanda baca terkirim, tapi penanda $mdnsent gagal disimpan".into());
-    }
+    ops::send_mdn(&s, &a.db, &email_id).await?;
     sync::run(&s, &a.db).await?;
     let _ = app.emit("changed", ());
     Ok(())
