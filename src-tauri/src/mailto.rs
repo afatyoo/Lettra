@@ -77,7 +77,17 @@ pub fn parse_mailto(url: &str) -> Result<MailtoDraft, String> {
             "to" => kumpulkan(&value, &mut to),
             "cc" => kumpulkan(&value, &mut cc),
             "bcc" => kumpulkan(&value, &mut bcc),
-            "subject" => subject = value.chars().take(MAX_SUBJECT).collect(),
+            // Subjek satu baris: karakter kontrol (termasuk CR dan LF dari %0D%0A) dibuang, tab menjadi spasi,
+            // supaya tautan tidak bisa menyelipkan baris header lain.
+            "subject" => {
+                subject = value
+                    .chars()
+                    .filter_map(|c| if c == '\t' { Some(' ') } else if c.is_control() { None } else { Some(c) })
+                    .take(MAX_SUBJECT)
+                    .collect::<String>()
+                    .trim()
+                    .to_string()
+            }
             "body" => body = value.chars().take(MAX_BODY).collect(),
             _ => {}
         }
@@ -160,5 +170,19 @@ mod tests {
     fn batas_alamat() {
         let banyak: Vec<String> = (0..101).map(|i| format!("u{i}@x.test")).collect();
         assert!(parse_mailto(&format!("mailto:{}", banyak.join(","))).is_err());
+    }
+
+    #[test]
+    fn subjek_tidak_boleh_memuat_baris_baru_atau_karakter_kontrol() {
+        let d = parse_mailto("mailto:a@b.test?subject=Halo%0D%0ABcc:jahat@x.test%09lagi%00").unwrap();
+        assert!(!d.subject.chars().any(|c| c.is_control()), "{:?}", d.subject);
+        assert_eq!(d.subject, "HaloBcc:jahat@x.test lagi");
+        assert!(d.bcc.is_empty(), "header tidak boleh berubah menjadi penerima");
+    }
+
+    #[test]
+    fn isi_pesan_boleh_berbaris_banyak() {
+        let d = parse_mailto("mailto:a@b.test?body=baris1%0Abaris2").unwrap();
+        assert_eq!(d.body, "baris1\nbaris2");
     }
 }
