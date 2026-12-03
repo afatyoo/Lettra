@@ -61,7 +61,7 @@ async fn main() {
         name: "Budi Uji Santoso".into(),
         emails: vec![contacts::Labeled { value: "budi.uji@contoh.test".into(), label: Some("work".into()) }],
         phones: vec![contacts::Labeled { value: "+62 812 0000 1111".into(), label: None }],
-        organization: "PT Uji".into(),
+        organization: "PT Uji".into(), ..Default::default()
     }).await;
     h.cek("buat kontak", baru.is_ok(), format!("{baru:?}"));
     if let Ok(c) = &baru {
@@ -69,7 +69,7 @@ async fn main() {
         let dicari = db.lock().unwrap().contacts(Some("budi.uji")).unwrap();
         h.cek("cari kontak lewat email", dicari.len() == 1, dicari.len());
         let ubah = contacts::save(&s, &db, &cacc, &contacts::ContactInput {
-            id: Some(c.id.clone()), name: "Budi Diubah".into(), emails: c.emails.clone(), phones: vec![], organization: "".into(),
+            id: Some(c.id.clone()), name: "Budi Diubah".into(), emails: c.emails.clone(), phones: vec![], organization: "".into(), ..Default::default()
         }).await;
         h.cek("ubah kontak (nama, hapus telepon)", ubah.as_ref().map(|x| x.name == "Budi Diubah" && x.phones.is_empty()).unwrap_or(false), format!("{ubah:?}"));
         let d = contacts::delete(&s, &db, &cacc, &c.id).await;

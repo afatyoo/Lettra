@@ -144,9 +144,48 @@ pub fn apply_local(store: &mut Store, kind: &str, p: &Value) -> Result<(), Strin
             store.upsert_emails(&[m])
         }
         "destroy" => store.delete_emails(&[id]),
+        "contact_save" => {
+            let input: crate::contacts::ContactInput = serde_json::from_value(p.clone()).map_err(|e| e.to_string())?;
+            let id = local_id(p);
+            let book = store.meta("defaultAddressBook")?.unwrap_or_default();
+            let existing = store.contacts(None)?.into_iter().find(|c| c.id == id);
+            let mut card = crate::contacts::build_create(&input, &book);
+            card["id"] = json!(id);
+            let mut c = crate::contacts::parse_contact(&card);
+            if let Some(old) = existing {
+                c.uid = old.uid;
+                c.address_book_id = old.address_book_id;
+            }
+            store.upsert_contacts(&[c])
+        }
+        "contact_delete" => store.delete_contacts(&[id]),
+        "event_save" => {
+            let input: crate::calendar::EventInput = serde_json::from_value(p.clone()).map_err(|e| e.to_string())?;
+            let id = local_id(p);
+            let existing = store.event(&id)?;
+            store.upsert_events(&[crate::calendar::local_event(&input, &id, existing.as_ref())])
+        }
+        "event_delete" => store.delete_events(&[id]),
         _ => Ok(()),
     }
 }
+
+/// Id yang dipakai di cache: id server, atau id sementara `local-…` untuk item baru.
+pub fn local_id(p: &Value) -> String {
+    p["id"].as_str().filter(|s| !s.is_empty()).or_else(|| p["tempId"].as_str()).unwrap_or_default().to_string()
+}
+
+/// Kunci state sync yang dihapus bila aksi jenis ini ditolak server.
+pub fn state_key(kind: &str) -> &'static str {
+    match kind {
+        "contact_save" | "contact_delete" => "contactState",
+        "event_save" | "event_delete" => "eventState",
+        _ => "emailState",
+    }
+}
+
+/// Jenis aksi kontak dan acara yang lewat antrean.
+pub const PIM_KINDS: [&str; 4] = ["contact_save", "contact_delete", "event_save", "event_delete"];
 
 fn patch(kind: &str, p: &Value) -> Value {
     let on = p["value"] == json!(true);
@@ -475,8 +514,39 @@ async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
             let o: Outgoing = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
             send(s, store, &o).await
         }
+        "contact_save" => {
+            let input: crate::contacts::ContactInput = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
+            let account = s.account_for(crate::jmap::CONTACTS).unwrap_or(&s.account_id).to_string();
+            crate::contacts::save(s, store, &account, &input).await?;
+            drop_temp(store, &op.payload)
+        }
+        "contact_delete" => {
+            let account = s.account_for(crate::jmap::CONTACTS).unwrap_or(&s.account_id).to_string();
+            crate::contacts::delete(s, store, &account, id).await
+        }
+        "event_save" => {
+            let input: crate::calendar::EventInput = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
+            let account = s.account_for(crate::jmap::CALENDARS).unwrap_or(&s.account_id).to_string();
+            crate::calendar::save(s, store, &account, &input).await?;
+            drop_temp(store, &op.payload)
+        }
+        "event_delete" => {
+            let account = s.account_for(crate::jmap::CALENDARS).unwrap_or(&s.account_id).to_string();
+            crate::calendar::delete(s, store, &account, id).await
+        }
         other => Err(Error::Rejected(format!("Aksi tidak dikenal: {other}"))),
     }
+}
+
+/// Setelah item baru dibuat di server, baris sementara di cache dibuang (yang asli sudah masuk).
+fn drop_temp(store: &Db, p: &Value) -> Result<(), Error> {
+    let Some(temp) = p["tempId"].as_str().filter(|t| !t.is_empty()) else { return Ok(()) };
+    if p["id"].as_str().map(|i| !i.is_empty()).unwrap_or(false) {
+        return Ok(());
+    }
+    let mut st = db(store);
+    st.delete_contacts(&[temp.to_string()]).map_err(Error::Rejected)?;
+    st.delete_events(&[temp.to_string()]).map_err(Error::Rejected)
 }
 
 /// Menjalankan antrean berurutan. Aksi yang ditolak dibatalkan; email gagal kirim
@@ -499,7 +569,7 @@ pub async fn flush(s: &Session, store: &Db) -> Result<Vec<String>, Error> {
                 } else {
                     st.delete_op(op.id)?;
                     // Perubahan lokal dibatalkan dengan sync ulang penuh.
-                    st.remove_meta("emailState")?;
+                    st.remove_meta(state_key(&op.kind))?;
                 }
             }
             Err(other) => return Err(other),
@@ -544,5 +614,84 @@ mod tests {
         let ditolak = json!({ "notSent": { "m1": { "type": "mdnAlreadySent", "description": "Sudah dikirim" } } });
         let galat = check_mdn_response(&ditolak).unwrap_err();
         assert!(galat.contains("mdnAlreadySent") && galat.contains("Sudah dikirim"), "{galat}");
+    }
+
+    #[test]
+    fn kontak_baru_dan_ubah_di_cache_lewat_id_sementara() {
+        let mut st = Store::memory().unwrap();
+        st.set_meta("defaultAddressBook", "b").unwrap();
+        let p = json!({ "id": null, "tempId": "local-1", "name": "Budi", "emails": [{ "value": "budi@x.test" }], "phones": [], "organization": "" });
+        let back: crate::contacts::ContactInput = serde_json::from_value(p.clone()).unwrap();
+        assert_eq!(back.name, "Budi");
+        assert_eq!(local_id(&p), "local-1");
+        apply_local(&mut st, "contact_save", &p).unwrap();
+        let c = st.contacts(None).unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].id, "local-1");
+        assert_eq!(c[0].address_book_id, "b");
+        assert_eq!(c[0].emails[0].value, "budi@x.test");
+
+        let mut ubah = p.clone();
+        ubah["name"] = json!("Budi S");
+        apply_local(&mut st, "contact_save", &ubah).unwrap();
+        let c = st.contacts(None).unwrap();
+        assert_eq!((c.len(), c[0].name.as_str()), (1, "Budi S"));
+
+        apply_local(&mut st, "contact_delete", &json!({ "id": "local-1" })).unwrap();
+        assert!(st.contacts(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn ubah_kontak_server_mempertahankan_uid() {
+        let mut st = Store::memory().unwrap();
+        st.upsert_contacts(&[crate::contacts::Contact { id: "k1".into(), uid: "u1".into(), name: "Lama".into(), address_book_id: "b".into(), kind: "individual".into(), ..Default::default() }]).unwrap();
+        apply_local(&mut st, "contact_save", &json!({ "id": "k1", "name": "Baru" })).unwrap();
+        let c = st.contacts(None).unwrap();
+        assert_eq!((c[0].uid.as_str(), c[0].name.as_str(), c[0].address_book_id.as_str()), ("u1", "Baru", "b"));
+    }
+
+    #[test]
+    fn acara_baru_ubah_dan_hapus_di_cache() {
+        let mut st = Store::memory().unwrap();
+        let p = json!({ "id": null, "tempId": "local-9", "calendarId": "c", "title": "Rapat", "start": "2026-12-10T09:00:00",
+            "timeZone": "Asia/Jakarta", "duration": "PT1H", "allDay": false, "repeat": "weekly", "repeatCount": 2, "alertMinutes": 10 });
+        let back: crate::calendar::EventInput = serde_json::from_value(p.clone()).unwrap();
+        assert_eq!(back.alert_minutes, Some(10));
+        apply_local(&mut st, "event_save", &p).unwrap();
+        let e = st.event("local-9").unwrap().unwrap();
+        assert_eq!(e.title, "Rapat");
+        assert_eq!(e.calendar_id, "c");
+        assert_eq!(e.rules.len(), 1);
+        assert_eq!(e.alerts[0].offset_seconds, -600);
+        apply_local(&mut st, "event_delete", &json!({ "id": "local-9" })).unwrap();
+        assert!(st.event("local-9").unwrap().is_none());
+    }
+
+    #[test]
+    fn ubah_acara_tanpa_peserta_mempertahankan_peserta_lama() {
+        let mut st = Store::memory().unwrap();
+        let mut lama = crate::calendar::parse_event(&json!({ "id": "e1", "uid": "u", "calendarIds": { "c": true }, "title": "A", "start": "2026-12-10T09:00:00", "duration": "PT1H",
+            "participants": { "p1": { "email": "budi@x.test", "roles": { "owner": true } } } }));
+        lama.organizer_email = "budi@x.test".into();
+        st.upsert_events(&[lama]).unwrap();
+        apply_local(&mut st, "event_save", &json!({ "id": "e1", "calendarId": "c", "title": "B", "start": "2026-12-10T09:00:00", "duration": "PT1H", "allDay": false, "repeat": "none" })).unwrap();
+        let e = st.event("e1").unwrap().unwrap();
+        assert_eq!((e.title.as_str(), e.uid.as_str(), e.participants.len(), e.organizer_email.as_str()), ("B", "u", 1, "budi@x.test"));
+    }
+
+    #[test]
+    fn kunci_state_per_jenis_dan_antrean_campuran_tetap_urut() {
+        assert_eq!(state_key("contact_save"), "contactState");
+        assert_eq!(state_key("event_delete"), "eventState");
+        assert_eq!(state_key("flag"), "emailState");
+        let st = Store::memory().unwrap();
+        for k in ["flag", "contact_save", "send", "event_save", "contact_delete"] {
+            st.push_op(k, &json!({ "id": k })).unwrap();
+        }
+        let kinds: Vec<String> = st.ops().unwrap().into_iter().map(|o| o.kind).collect();
+        assert_eq!(kinds, ["flag", "contact_save", "send", "event_save", "contact_delete"]);
+        let op = st.ops().unwrap()[1].clone();
+        st.set_op_payload(op.id, &json!({ "id": null, "tempId": "local-2", "name": "X" })).unwrap();
+        assert_eq!(st.ops().unwrap()[1].payload["tempId"], "local-2");
     }
 }

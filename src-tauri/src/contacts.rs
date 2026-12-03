@@ -37,7 +37,19 @@ pub struct Contact {
     pub phones: Vec<Labeled>,
     pub organization: String,
     pub address_book_id: String,
+    /// "individual" (bawaan) atau "group".
+    #[serde(default = "individual")]
+    pub kind: String,
+    /// Uid anggota, hanya untuk grup.
+    #[serde(default)]
+    pub members: Vec<String>,
 }
+
+fn individual() -> String {
+    "individual".into()
+}
+
+pub const MAX_MEMBERS: usize = 500;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -51,6 +63,16 @@ pub struct ContactInput {
     pub phones: Vec<Labeled>,
     #[serde(default)]
     pub organization: String,
+    #[serde(default = "individual")]
+    pub kind: String,
+    #[serde(default)]
+    pub members: Vec<String>,
+}
+
+impl ContactInput {
+    pub fn is_group(&self) -> bool {
+        self.kind == "group"
+    }
 }
 
 /// Kunci urutan: nama huruf kecil. Nama kosong diletakkan paling akhir.
@@ -81,6 +103,12 @@ pub fn parse_contact(v: &Value) -> Contact {
             .as_object()
             .and_then(|m| m.keys().next().cloned())
             .unwrap_or_default(),
+        kind: if v["kind"].as_str() == Some("group") { "group".into() } else { individual() },
+        members: {
+            let mut m: Vec<String> = v["members"].as_object().into_iter().flatten().filter(|(_, on)| on.as_bool() != Some(false)).map(|(k, _)| k.clone()).collect();
+            m.sort();
+            m
+        },
     }
 }
 
@@ -148,6 +176,16 @@ fn labeled_object(list: &[Labeled], prefix: &str, field: &str) -> Value {
 
 /// Objek `ContactCard` baru untuk `ContactCard/set create`.
 pub fn build_create(input: &ContactInput, address_book_id: &str) -> Value {
+    if input.is_group() {
+        return json!({
+            "@type": "Card",
+            "version": "1.0",
+            "kind": "group",
+            "addressBookIds": { address_book_id: true },
+            "name": { "full": input.name.trim() },
+            "members": members_object(&input.members),
+        });
+    }
     let mut card = json!({
         "@type": "Card",
         "version": "1.0",
@@ -165,6 +203,9 @@ pub fn build_create(input: &ContactInput, address_book_id: &str) -> Value {
 
 /// Patch untuk `ContactCard/set update`. Tidak memuat `id`, `uid`, atau `addressBookIds`.
 pub fn build_patch(input: &ContactInput) -> Value {
+    if input.is_group() {
+        return json!({ "name": { "full": input.name.trim() }, "members": members_object(&input.members) });
+    }
     let mut patch = json!({
         "name": { "full": input.name.trim() },
         "emails": labeled_object(&input.emails, "e", "address"),
@@ -177,6 +218,14 @@ pub fn build_patch(input: &ContactInput) -> Value {
         json!({ "o1": { "name": organization } })
     };
     patch
+}
+
+fn members_object(list: &[String]) -> Value {
+    let mut map = serde_json::Map::new();
+    for uid in list.iter().map(|u| u.trim()).filter(|u| !u.is_empty()) {
+        map.insert(uid.to_string(), json!(true));
+    }
+    Value::Object(map)
 }
 
 fn valid_email(value: &str) -> bool {
@@ -192,6 +241,21 @@ fn valid_email(value: &str) -> bool {
 /// Periksa isian sebelum dikirim ke server. Baris yang kosong dilewati.
 pub fn validate(input: &ContactInput) -> Result<(), String> {
     let name = input.name.trim();
+    if !matches!(input.kind.as_str(), "" | "group" | "individual") {
+        return Err("Jenis kontak tidak dikenal".into());
+    }
+    if input.is_group() {
+        if name.is_empty() {
+            return Err("Nama grup harus diisi".into());
+        }
+        if name.chars().count() > MAX_TEXT {
+            return Err(format!("Nama paling banyak {MAX_TEXT} karakter"));
+        }
+        if input.members.len() > MAX_MEMBERS {
+            return Err(format!("Anggota grup paling banyak {MAX_MEMBERS}"));
+        }
+        return Ok(());
+    }
     let emails: Vec<&str> = input.emails.iter().map(|e| e.value.trim()).filter(|v| !v.is_empty()).collect();
     if name.is_empty() && emails.is_empty() {
         return Err("Isi nama atau alamat email".into());
@@ -405,6 +469,7 @@ mod tests {
                 .collect(),
             phones: vec![],
             organization: String::new(),
+            ..Default::default()
         }
     }
 
@@ -502,5 +567,35 @@ mod tests {
         let card = build_create(&input("Budi", &[("", None), ("budi@contoh.test", None)]), "b");
         assert!(card["emails"].get("e2").is_none(), "hanya satu baris dipakai");
         assert_eq!(card["emails"]["e1"]["address"], "budi@contoh.test");
+    }
+
+    #[test]
+    fn grup_dibaca_dan_dibangun() {
+        let v = json!({ "id": "g1", "kind": "group", "name": { "full": "Tim Proyek" }, "members": { "u2": true, "u1": true } });
+        let c = parse_contact(&v);
+        assert_eq!(c.kind, "group");
+        assert_eq!(c.members, ["u1", "u2"]);
+        assert_eq!(parse_contact(&json!({ "id": "x" })).kind, "individual");
+
+        let g = ContactInput { name: "Tim".into(), kind: "group".into(), members: vec!["u1".into(), " ".into()], ..Default::default() };
+        let card = build_create(&g, "b");
+        assert_eq!(card["kind"], "group");
+        assert_eq!(card["members"], json!({ "u1": true }));
+        assert!(card.get("emails").is_none());
+        let patch = build_patch(&g);
+        assert_eq!(patch["members"], json!({ "u1": true }));
+        assert!(patch.get("emails").is_none());
+    }
+
+    #[test]
+    fn validasi_grup() {
+        let mut g = ContactInput { name: "".into(), kind: "group".into(), ..Default::default() };
+        assert!(validate(&g).is_err());
+        g.name = "Tim".into();
+        assert!(validate(&g).is_ok());
+        g.members = (0..501).map(|n| n.to_string()).collect();
+        assert!(validate(&g).is_err());
+        let aneh = ContactInput { name: "X".into(), kind: "robot".into(), ..Default::default() };
+        assert!(validate(&aneh).is_err());
     }
 }

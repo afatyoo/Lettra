@@ -486,7 +486,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
               <b>Kotak Keluar ({outboxCount})</b>
               {data.outbox.map((o) => (
                 <div key={o.id}>
-                  <span title={o.to}>{o.subject || "(tanpa subjek)"}</span>
+                  <span title={o.to}>{o.kind === "kontak" ? "Kontak: " : o.kind === "acara" ? "Acara: " : ""}{o.subject || (o.kind && o.kind !== "email" ? "(tanpa nama)" : "(tanpa subjek)")}</span>
                   <small>{o.error ?? "Menunggu dikirim"}</small>
                   {o.error && <button className="link" onClick={() => backend.outbox(o.id, true).catch(fail)}>Coba lagi</button>}
                   <button className="link" onClick={() => backend.outbox(o.id, false).catch(fail)}>Buang</button>

@@ -12,7 +12,7 @@ use crate::sieve::Rule;
 use crate::search::SearchFilter;
 use crate::sieve_remote::SieveState;
 use crate::vacation::Vacation;
-use crate::{accounts, auth, calendar, invitation, reminders, contacts, discovery, folders, identity, jmap, labels, recurrence, sanitize, search, sieve_remote, sync};
+use crate::{accounts, auth, calendar, contact_tools, invitation, reminders, contacts, discovery, folders, identity, jmap, labels, recurrence, sanitize, search, sieve_remote, sync};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -134,6 +134,8 @@ pub struct Pending {
     to: String,
     subject: String,
     error: Option<String>,
+    /// "email", "kontak", atau "acara".
+    kind: String,
 }
 
 #[derive(Serialize)]
@@ -430,13 +432,7 @@ pub fn snapshot(state: State<'_, AppState>, mailbox: Option<String>, starred: bo
     let outbox = db
         .ops()?
         .into_iter()
-        .filter(|o| o.kind == "send")
-        .map(|o| Pending {
-            id: o.id,
-            to: o.payload["to"].as_str().unwrap_or_default().to_string(),
-            subject: o.payload["subject"].as_str().unwrap_or_default().to_string(),
-            error: o.error,
-        })
+        .filter_map(outbox_row)
         .collect();
     let mut addresses: Vec<String> = db.contact_emails()?;
     let mut seen: std::collections::HashSet<String> = addresses.iter().map(|a| a.to_lowercase()).collect();
@@ -446,6 +442,20 @@ pub fn snapshot(state: State<'_, AppState>, mailbox: Option<String>, starred: bo
         }
     }
     Ok(Snapshot { folders, emails, outbox, addresses })
+}
+
+/// Baris Kotak Keluar: email, serta kontak dan acara yang menunggu dikirim.
+fn outbox_row(o: crate::store::Op) -> Option<Pending> {
+    let text = |k: &str| o.payload[k].as_str().unwrap_or_default().to_string();
+    let (kind, to, subject) = match o.kind.as_str() {
+        "send" => ("email", text("to"), text("subject")),
+        "contact_save" => ("kontak", String::new(), text("name")),
+        "contact_delete" => ("kontak", String::new(), "Hapus kontak".to_string()),
+        "event_save" => ("acara", String::new(), text("title")),
+        "event_delete" => ("acara", String::new(), "Hapus acara".to_string()),
+        _ => return None,
+    };
+    Some(Pending { id: o.id, to, subject, error: o.error.clone(), kind: kind.into() })
 }
 
 #[tauri::command]
@@ -569,6 +579,12 @@ pub fn outbox_action(app: AppHandle, state: State<'_, AppState>, id: i64, retry:
         if retry {
             db.clear_op_error(id)?;
         } else {
+            // Kontak atau acara yang dibuang: perubahan lokalnya dibatalkan lewat sync ulang penuh.
+            if let Some(op) = db.ops()?.into_iter().find(|o| o.id == id) {
+                if ops::PIM_KINDS.contains(&op.kind.as_str()) {
+                    db.remove_meta(ops::state_key(&op.kind))?;
+                }
+            }
             db.delete_op(id)?;
         }
     }
@@ -1349,26 +1365,26 @@ pub fn event_get(state: State<'_, AppState>, id: String) -> Result<Event, String
 }
 
 #[tauri::command]
-pub async fn event_save(app: AppHandle, state: State<'_, AppState>, input: EventInput) -> Result<Event, String> {
+pub fn event_save(app: AppHandle, state: State<'_, AppState>, input: EventInput) -> Result<Event, String> {
     let a = active(&state)?;
-    let s = a.session().await?;
-    let account = calendar_account(&s);
     let mut input = input;
     if input.organizer_email.trim().is_empty() {
         input.organizer_email = a.account.email.clone();
     }
-    let event = calendar::save(&s, &a.db, &account, &input).await?;
+    calendar::validate(&input)?;
+    let id = queue_save(&a, "event_save", serde_json::to_value(&input).map_err(|e| e.to_string())?)?;
+    let event = a.db.lock().unwrap_or_else(|p| p.into_inner()).event(&id)?.ok_or("Acara tidak ditemukan")?;
     let _ = app.emit("changed", ());
+    kick(&app, a);
     Ok(event)
 }
 
 #[tauri::command]
-pub async fn event_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+pub fn event_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
     let a = active(&state)?;
-    let s = a.session().await?;
-    let account = calendar_account(&s);
-    calendar::delete(&s, &a.db, &account, &id).await?;
+    queue_delete(&a, "event_save", "event_delete", &id)?;
     let _ = app.emit("changed", ());
+    kick(&app, a);
     Ok(())
 }
 
@@ -1500,29 +1516,133 @@ fn contact_account(s: &jmap::Session) -> String {
 }
 
 #[tauri::command]
-pub fn contacts_list(state: State<'_, AppState>, query: Option<String>) -> Result<Vec<Contact>, String> {
+pub fn contacts_list(state: State<'_, AppState>, query: Option<String>, kind: Option<String>) -> Result<Vec<Contact>, String> {
     let a = active(&state)?;
-    a.db.lock().unwrap_or_else(|p| p.into_inner()).contacts(query.as_deref())
+    let list = a.db.lock().unwrap_or_else(|p| p.into_inner()).contacts(query.as_deref())?;
+    Ok(match kind.as_deref() {
+        Some("group") => list.into_iter().filter(|c| c.kind == "group").collect(),
+        Some("individual") => list.into_iter().filter(|c| c.kind != "group").collect(),
+        _ => list,
+    })
+}
+
+/// Id sementara untuk item yang belum sampai ke server.
+fn temp_id() -> String {
+    format!("local-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default())
+}
+
+/// Simpan kontak atau acara lewat antrean: terapkan di cache dulu, kirim saat tersambung.
+/// Mengubah item yang masih sementara memperbarui antrean pembuatannya, bukan menambah aksi baru.
+fn queue_save(a: &Active, kind: &str, input: Value) -> Result<String, String> {
+    let given = input["id"].as_str().unwrap_or_default().to_string();
+    let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    if given.starts_with("local-") {
+        let op = db
+            .ops()?
+            .into_iter()
+            .find(|o| o.kind == kind && o.payload["tempId"].as_str() == Some(given.as_str()))
+            .ok_or_else(|| "Item ini sudah tidak menunggu dikirim; muat ulang lalu coba lagi".to_string())?;
+        let mut payload = input;
+        payload["id"] = Value::Null;
+        payload["tempId"] = json!(given);
+        ops::apply_local(&mut db, kind, &payload)?;
+        db.set_op_payload(op.id, &payload)?;
+        return Ok(given);
+    }
+    let mut payload = input;
+    let id = if given.is_empty() {
+        let t = temp_id();
+        payload["id"] = Value::Null;
+        payload["tempId"] = json!(t);
+        t
+    } else {
+        given
+    };
+    ops::apply_local(&mut db, kind, &payload)?;
+    db.push_op(kind, &payload)?;
+    Ok(id)
+}
+
+/// Hapus lewat antrean. Item sementara cukup dibuang dari antrean dan cache.
+fn queue_delete(a: &Active, save_kind: &str, delete_kind: &str, id: &str) -> Result<(), String> {
+    let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    let payload = json!({ "id": id });
+    if id.starts_with("local-") {
+        for o in db.ops()?.into_iter().filter(|o| o.kind == save_kind && o.payload["tempId"].as_str() == Some(id)) {
+            db.delete_op(o.id)?;
+        }
+        return ops::apply_local(&mut db, delete_kind, &payload);
+    }
+    ops::apply_local(&mut db, delete_kind, &payload)?;
+    db.push_op(delete_kind, &payload)?;
+    Ok(())
 }
 
 #[tauri::command]
-pub async fn contact_save(app: AppHandle, state: State<'_, AppState>, input: ContactInput) -> Result<Contact, String> {
+pub fn contact_save(app: AppHandle, state: State<'_, AppState>, input: ContactInput) -> Result<Contact, String> {
+    contacts::validate(&input)?;
     let a = active(&state)?;
-    let s = a.session().await?;
-    let account = contact_account(&s);
-    let contact = contacts::save(&s, &a.db, &account, &input).await?;
+    let id = queue_save(&a, "contact_save", serde_json::to_value(&input).map_err(|e| e.to_string())?)?;
+    let contact = a.db.lock().unwrap_or_else(|p| p.into_inner()).contacts(None)?.into_iter().find(|c| c.id == id).ok_or("Kontak tidak ditemukan")?;
     let _ = app.emit("changed", ());
+    kick(&app, a);
     Ok(contact)
 }
 
 #[tauri::command]
-pub async fn contact_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+pub fn contact_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let a = active(&state)?;
+    queue_delete(&a, "contact_save", "contact_delete", &id)?;
+    let _ = app.emit("changed", ());
+    kick(&app, a);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn contacts_import_vcf(app: AppHandle, state: State<'_, AppState>, data_base64: String) -> Result<contact_tools::ImportResult, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    if data_base64.len() > contact_tools::MAX_VCF_BYTES * 4 / 3 + 8 {
+        return Err("Berkas paling besar 2 MB".into());
+    }
+    let data = STANDARD.decode(data_base64.trim()).map_err(|_| "Berkas tidak bisa dibaca".to_string())?;
     let a = active(&state)?;
     let s = a.session().await?;
-    let account = contact_account(&s);
-    contacts::delete(&s, &a.db, &account, &id).await?;
+    if !s.supports(jmap::CONTACTS) {
+        return Err("Server tidak mendukung buku alamat".into());
+    }
+    let result = contact_tools::import_vcf(&s, &a.db, &contact_account(&s), data).await?;
     let _ = app.emit("changed", ());
-    Ok(())
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn contacts_export_vcf(state: State<'_, AppState>, ids: Option<Vec<String>>) -> Result<String, String> {
+    let a = active(&state)?;
+    let list = a.db.lock().unwrap_or_else(|p| p.into_inner()).contacts(None)?;
+    Ok(contact_tools::export(&list, ids.as_deref()))
+}
+
+#[tauri::command]
+pub fn contacts_duplicates(state: State<'_, AppState>) -> Result<Vec<Vec<Contact>>, String> {
+    let a = active(&state)?;
+    let list = a.db.lock().unwrap_or_else(|p| p.into_inner()).contacts(None)?;
+    let groups = contact_tools::find_duplicates(&list);
+    Ok(groups
+        .into_iter()
+        .map(|ids| ids.iter().filter_map(|id| list.iter().find(|c| &c.id == id).cloned()).collect())
+        .collect())
+}
+
+#[tauri::command]
+pub async fn contacts_merge(app: AppHandle, state: State<'_, AppState>, primary_id: String, other_ids: Vec<String>) -> Result<Contact, String> {
+    if primary_id.starts_with("local-") || other_ids.iter().any(|o| o.starts_with("local-")) {
+        return Err("Tunggu sampai semua kontak terkirim ke server, lalu gabungkan".into());
+    }
+    let a = active(&state)?;
+    let s = a.session().await?;
+    let merged = contact_tools::merge_remote(&s, &a.db, &contact_account(&s), &primary_id, &other_ids).await?;
+    let _ = app.emit("changed", ());
+    Ok(merged)
 }
 
 /// Setelan yang disimpan per akun di tabel `meta`.

@@ -21,13 +21,14 @@ The user interface is currently in Indonesian only.
 * Server-side filter rules (Sieve), block sender, vacation reply, storage quota
 * One-click unsubscribe
 * Contacts, and a calendar with month, week and day views, attendees, reminders, meeting invitations (accept, maybe, decline) and .ics import
-* Offline queue for actions and outgoing mail
+* Contact groups, vCard import and export, duplicate merging
+* Offline queue for actions, outgoing mail, contacts and calendar events
 * Email HTML is sanitized in Rust and rendered in a script-free iframe, remote images are blocked by default
 * Light and dark mode
 
 ## Not done yet
 
-Advanced contacts, translations, signed installers and auto update. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
+Translations, signed installers and auto update. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
 
 ## Running
 
