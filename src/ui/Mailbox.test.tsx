@@ -4,7 +4,7 @@ import { demoBackend } from "../data/backend";
 import { Mailbox } from "./Mailbox";
 
 async function buka() {
-  render(<Mailbox backend={demoBackend()} onLogout={() => {}} />);
+  render(<Mailbox backend={demoBackend()} onAccount={() => {}} />);
   await screen.findByText("Penawaran proyek migrasi email");
 }
 
@@ -34,7 +34,7 @@ describe("Mailbox, pintasan keyboard", () => {
       tangkap.onNew = h.onNew;
       return asli ? asli.call(backend, h) : () => {};
     };
-    render(<Mailbox backend={backend} onLogout={() => {}} />);
+    render(<Mailbox backend={backend} onAccount={() => {}} />);
     await screen.findByText("Penawaran proyek migrasi email");
     tangkap.onNew?.();
     expect(await screen.findByRole("dialog", { name: "Email baru" })).toBeTruthy();
@@ -48,7 +48,7 @@ describe("Mailbox, pintasan keyboard", () => {
       tangkap.onMailto = h.onMailto;
       return asli ? asli.call(backend, h) : () => {};
     };
-    render(<Mailbox backend={backend} onLogout={() => {}} />);
+    render(<Mailbox backend={backend} onAccount={() => {}} />);
     await screen.findByText("Penawaran proyek migrasi email");
     tangkap.onMailto?.({ to: "a@b.test", cc: "", bcc: "", subject: "Halo", body: "baris satu\nbaris dua" });
     const dialog = await screen.findByRole("dialog", { name: "Email baru" });

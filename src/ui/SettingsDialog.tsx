@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { IconBell, IconDatabase, IconFilter, IconInfoCircle, IconPencil, IconPlane, IconSend, IconSettings, IconUser, IconX } from "@tabler/icons-react";
-import type { Backend, Capabilities, Folder, Identity, LabelDef, QuotaInfo, Rule, SieveState, Vacation } from "../data/backend";
+import type { AccountInfo, AccountSummary, Backend, Capabilities, Folder, Identity, LabelDef, QuotaInfo, Rule, SieveState, Vacation } from "../data/backend";
 import { RuleEditor } from "./RuleEditor";
 import { formatBytes } from "./format";
 
@@ -22,18 +22,21 @@ const SECTIONS: { id: Section; label: string; icon: typeof IconUser }[] = [
 const REPO = "https://github.com/afatyoo/Lettra";
 const SIGNATURE_MAX = 500;
 
-export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout, onClose }: {
+export function SettingsDialog({ backend, signature, initialSection = "umum", onSignatureSaved, onAccount, onClose }: {
   backend: Backend;
   signature: string;
+  initialSection?: Section;
   onSignatureSaved: (value: string) => void;
-  onLogout: () => void;
+  /** Dipanggil setelah akun yang sedang dipilih keluar: akun berikutnya, atau null. */
+  onAccount: (next: AccountInfo | null) => void;
   onClose: () => void;
 }) {
-  const [section, setSection] = useState<Section>("umum");
+  const [section, setSection] = useState<Section>(initialSection);
+  const [accountList, setAccountList] = useState<AccountSummary[]>([]);
   const [draft, setDraft] = useState(signature);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
-  const [confirmLogout, setConfirmLogout] = useState(false);
+  const [confirmLogout, setConfirmLogout] = useState<string | null>(null);
   const [version, setVersion] = useState("");
   const [caps, setCaps] = useState<Capabilities | null>(null);
   const [libur, setLibur] = useState<Vacation | null>(null);
@@ -60,6 +63,21 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
   const [quotas, setQuotas] = useState<QuotaInfo[] | null>(null);
   const [quotaError, setQuotaError] = useState("");
   const dialog = useRef<HTMLDivElement>(null);
+
+  const muatAkun = () => { backend.accounts().then(setAccountList).catch((e) => setError(String(e))); };
+  useEffect(() => {
+    if (section === "akun") muatAkun();
+  }, [section, backend]);
+
+  function keluarkan(email: string) {
+    setConfirmLogout(null);
+    backend.removeAccount(email)
+      .then((next) => {
+        if (email === backend.account) onAccount(next);
+        else muatAkun();
+      })
+      .catch((e) => setError(String(e)));
+  }
 
   useEffect(() => {
     dialog.current?.focus();
@@ -232,21 +250,26 @@ export function SettingsDialog({ backend, signature, onSignatureSaved, onLogout,
           {section === "akun" && (
             <section role="tabpanel" aria-label="Akun">
               <h3>Akun</h3>
-              <dl className="facts">
-                <dt>Email</dt><dd>{backend.account}</dd>
-                <dt>Server</dt><dd>{backend.server ?? "Mode contoh"}</dd>
-              </dl>
-              {backend.live && (
-                confirmLogout ? (
-                  <div className="confirm-row">
-                    <p className="note">Cache email di komputer ini akan dihapus. Email yang belum terkirim ikut hilang.</p>
-                    <button className="btn-danger" onClick={onLogout}>Ya, keluar</button>
-                    <button className="btn-line" onClick={() => setConfirmLogout(false)}>Batal</button>
+              <div className="account-list">
+                {accountList.map((a) => (
+                  <div key={a.email} className="account-list-row">
+                    <div className="account-meta">
+                      <b>{a.email}{a.current && <span className="tag-current">Aktif</span>}</b>
+                      <small>{a.server}</small>
+                    </div>
+                    {confirmLogout === a.email ? (
+                      <div className="confirm-row">
+                        <p className="note">Keluar dari {a.email}? Cache email akun ini di komputer ini dihapus, termasuk email yang belum terkirim.</p>
+                        <button className="btn-danger" onClick={() => keluarkan(a.email)}>Ya, keluar</button>
+                        <button className="btn-line" onClick={() => setConfirmLogout(null)}>Batal</button>
+                      </div>
+                    ) : (
+                      <button className="btn-line" aria-label={`Keluar dari ${a.email}`} onClick={() => setConfirmLogout(a.email)}>Keluar</button>
+                    )}
                   </div>
-                ) : (
-                  <button className="btn-line" onClick={() => setConfirmLogout(true)}>Keluar</button>
-                )
-              )}
+                ))}
+              </div>
+              {accountList.length === 0 && <p className="note">Memuat akun…</p>}
             </section>
           )}
 

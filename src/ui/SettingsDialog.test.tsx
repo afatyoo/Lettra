@@ -12,11 +12,16 @@ function setup(over: Partial<Backend> = {}) {
     version: vi.fn(async () => "0.1.0"),
     openNotificationSettings: vi.fn(async () => {}),
     openLink: vi.fn(async () => {}),
+    accounts: vi.fn(async () => [
+      { email: "budi@contoh.test", server: "https://mail.contoh.test", unread: 2, current: true },
+      { email: "sari@contoh.test", server: "https://mail.lain.test", unread: 0, current: false },
+    ]),
+    removeAccount: vi.fn(async (email: string) => (email === "budi@contoh.test" ? { email: "sari@contoh.test", server: "https://mail.lain.test" } : { email: "budi@contoh.test", server: "https://mail.contoh.test" })),
     ...over,
   } as unknown as Backend;
-  const props = { backend, signature: "Salam", onSignatureSaved: vi.fn(), onLogout: vi.fn(), onClose: vi.fn() };
+  const props = { backend, signature: "Salam", onSignatureSaved: vi.fn(), onAccount: vi.fn(), onClose: vi.fn() };
   render(<SettingsDialog {...props} />);
-  return props;
+  return { ...props, backend };
 }
 
 describe("SettingsDialog", () => {
@@ -46,20 +51,41 @@ describe("SettingsDialog", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("menampilkan akun dan server", () => {
+  it("tab Akun menampilkan semua akun dengan server dan menandai yang aktif", async () => {
     setup();
     fireEvent.click(screen.getByRole("tab", { name: "Akun" }));
-    expect(screen.getByText("budi@contoh.test")).toBeTruthy();
+    expect(await screen.findByText("sari@contoh.test")).toBeTruthy();
     expect(screen.getByText("https://mail.contoh.test")).toBeTruthy();
+    expect(screen.getByText("https://mail.lain.test")).toBeTruthy();
+    expect(screen.getByText("budi@contoh.test").querySelector(".tag-current")?.textContent).toBe("Aktif");
+    expect(screen.getByText("sari@contoh.test").querySelector(".tag-current")).toBeNull();
   });
 
-  it("keluar butuh dua langkah", () => {
-    const { onLogout } = setup();
+  it("keluar dari akun aktif butuh dua langkah, menyebut akunnya, lalu memberi akun berikutnya", async () => {
+    const { onAccount, backend } = setup();
     fireEvent.click(screen.getByRole("tab", { name: "Akun" }));
-    fireEvent.click(screen.getByRole("button", { name: "Keluar" }));
-    expect(onLogout).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "Keluar dari budi@contoh.test" }));
+    expect(backend.removeAccount).not.toHaveBeenCalled();
+    expect(screen.getByText(/Keluar dari budi@contoh.test\?/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Ya, keluar/ }));
-    expect(onLogout).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onAccount).toHaveBeenCalledWith({ email: "sari@contoh.test", server: "https://mail.lain.test" }));
+    expect(backend.removeAccount).toHaveBeenCalledWith("budi@contoh.test");
+  });
+
+  it("keluar dari akun lain tidak mengganti akun aktif dan memuat ulang daftar", async () => {
+    const { onAccount, backend } = setup();
+    fireEvent.click(screen.getByRole("tab", { name: "Akun" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Keluar dari sari@contoh.test" }));
+    fireEvent.click(screen.getByRole("button", { name: /Ya, keluar/ }));
+    await waitFor(() => expect(backend.removeAccount).toHaveBeenCalledWith("sari@contoh.test"));
+    await waitFor(() => expect(backend.accounts).toHaveBeenCalledTimes(2));
+    expect(onAccount).not.toHaveBeenCalled();
+  });
+
+  it("bisa dibuka langsung di tab Akun", async () => {
+    const backend = { account: "budi@contoh.test", live: true, version: vi.fn(async () => ""), accounts: vi.fn(async () => []) } as unknown as Backend;
+    render(<SettingsDialog backend={backend} signature="" initialSection="akun" onSignatureSaved={vi.fn()} onAccount={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByRole("tab", { name: "Akun" }).getAttribute("aria-selected")).toBe("true");
   });
 
   it("menyimpan tanda tangan dan memberi tahu pemanggil", async () => {

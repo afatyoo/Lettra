@@ -3,7 +3,7 @@ import {
   IconAddressBook, IconAlertOctagon, IconCalendar, IconArchive, IconArrowBackUp, IconArrowBackUpDouble, IconArrowForwardUp, IconBookmark, IconFileText, IconInbox, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
   IconPaperclip, IconPlus, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
 } from "@tabler/icons-react";
-import type { Backend, Capabilities, Email, LabelDef, Opened, SavedSearch, Snapshot, Status, View } from "../data/backend";
+import type { AccountInfo, Backend, Capabilities, Email, LabelDef, Opened, SavedSearch, Snapshot, Status, View } from "../data/backend";
 import { Composer, draftKey, emptyDraft, escapeHtml, type Draft } from "./Composer";
 import { Avatar, Reader } from "./Reader";
 import { Contacts } from "./Contacts";
@@ -22,6 +22,7 @@ import { planOpenEmail } from "./openEmail";
 import { SettingsDialog } from "./SettingsDialog";
 import { groupLabel, longTime, shortTime } from "./format";
 import { LettraMark } from "./LettraMark";
+import { AccountSwitcher } from "./AccountSwitcher";
 
 const ROLES: Record<string, { name: string; icon: typeof IconInbox; order: number }> = {
   inbox: { name: "Kotak Masuk", icon: IconInbox, order: 0 },
@@ -34,7 +35,7 @@ const ROLES: Record<string, { name: string; icon: typeof IconInbox; order: numbe
 
 const empty: Snapshot = { folders: [], emails: [], outbox: [], addresses: [] };
 
-export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () => void }) {
+export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (next: AccountInfo | null) => void }) {
   const [view, setView] = useState<View>({ mailbox: null });
   const [data, setData] = useState<Snapshot>(empty);
   const [filter, setFilter] = useState<"all" | "unread">("all");
@@ -47,6 +48,7 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
   const [notice, setNotice] = useState("");
   const [signature, setSignature] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<"umum" | "akun">("umum");
   const [collapsed, setCollapsed] = useState(false);
   const [confirm, setConfirm] = useState<"destroy" | "destroyBulk" | "logout" | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -350,8 +352,7 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
   async function logout() {
     if (backend.live && confirm !== "logout") { setConfirm("logout"); return; }
     try {
-      await backend.logout();
-      onLogout();
+      onAccount(await backend.logout());
     } catch (e) { fail(e); }
   }
 
@@ -369,6 +370,8 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
             {collapsed ? <IconLayoutSidebarLeftExpand size={18} /> : <IconLayoutSidebarLeftCollapse size={18} />}
           </button>
         </div>
+        <AccountSwitcher backend={backend} collapsed={collapsed} onAccount={onAccount}
+          onManage={() => { setSettingsTab("akun"); setSettingsOpen(true); }} />
         <button className="compose-btn" onClick={compose} title="Tulis email">{collapsed ? <IconMail size={16} /> : "Tulis"}</button>
 
         {folders.filter((f) => f.role && ROLES[f.role]).map((f) => {
@@ -490,7 +493,7 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
             </div>
           )}
           {status.message && <p className="status" role="status">{status.offline ? "Offline. " : ""}{status.message}</p>}
-          <button className="nav-item" title="Pengaturan" onClick={() => setSettingsOpen(true)}>
+          <button className="nav-item" title="Pengaturan" onClick={() => { setSettingsTab("umum"); setSettingsOpen(true); }}>
             <IconSettings size={17} /> <span>Pengaturan</span>
           </button>
           <button className="nav-item" title="Keluar" onClick={logout}>
@@ -771,9 +774,9 @@ export function Mailbox({ backend, onLogout }: { backend: Backend; onLogout: () 
       )}
 
       {settingsOpen && (
-        <SettingsDialog backend={backend} signature={signature} onClose={() => setSettingsOpen(false)}
+        <SettingsDialog backend={backend} signature={signature} initialSection={settingsTab} onClose={() => setSettingsOpen(false)}
           onSignatureSaved={(v) => { setSignature(v); setNotice("Tanda tangan disimpan"); }}
-          onLogout={() => backend.logout().then(onLogout).catch(fail)} />
+          onAccount={onAccount} />
       )}
 
       {draft && <Composer key={draft.subject + draft.to + draft.inReplyTo} draft={draft} backend={backend} addresses={data.addresses} onClose={() => setDraft(null)} />}

@@ -53,6 +53,8 @@ export type Identity = { id: string; name: string; email: string; replyTo: strin
 export type Outgoing = { to: string; cc: string; bcc: string; subject: string; html: string; text: string; inReplyTo: string | null; attachments: Upload[]; identityId?: string | null; holdSeconds?: number; requestReceipt?: boolean; priority?: string; replyTo?: string };
 export type Status = { offline: boolean; needLogin: boolean; message: string | null };
 export type Action = "flag" | "seen" | "move" | "destroy";
+export type AccountInfo = { email: string; server: string };
+export type AccountSummary = { email: string; server: string; unread: number; current: boolean };
 
 export interface Backend {
   account: string;
@@ -119,7 +121,14 @@ export interface Backend {
   settings(): Promise<Record<string, string>>;
   setSetting(key: string, value: string): Promise<void>;
   sync(): Promise<void>;
-  logout(): Promise<void>;
+  /** Keluarkan akun yang sedang dipilih; mengembalikan akun berikutnya bila masih ada. */
+  logout(): Promise<AccountInfo | null>;
+  accounts(): Promise<AccountSummary[]>;
+  switchAccount(email: string): Promise<AccountInfo>;
+  addAccount(email: string, server?: string): Promise<AccountInfo>;
+  removeAccount(email: string): Promise<AccountInfo | null>;
+  /** Jumlah belum dibaca akun lain berubah. */
+  subscribeAccounts(onChange: () => void): () => void;
   version(): Promise<string>;
   openNotificationSettings(): Promise<void>;
 }
@@ -208,13 +217,37 @@ export function liveBackend(account: string, server?: string): Backend {
     setSetting: (key, value) => invoke("set_setting", { key, value }),
     sync: () => invoke("sync_now"),
     logout: () => invoke("logout"),
+    accounts: () => invoke("accounts_list"),
+    switchAccount: (email) => invoke("account_switch", { email }),
+    addAccount: (email, server) => invoke("account_add", { email, server: server || null }),
+    removeAccount: (email) => invoke("account_remove", { email }),
+    subscribeAccounts(onChange) {
+      const off = listen("accounts-changed", onChange);
+      return () => { off.then((f) => f()); };
+    },
     version: () => invoke("app_version"),
     openNotificationSettings: () => invoke("open_notification_settings"),
   };
 }
 
+/** Akun contoh, dipakai bersama oleh semua objek demo supaya pemilih akun bisa dicoba. */
+let demoAccounts: AccountSummary[] = [
+  { email: "uji@lettra.test", server: "Mode contoh", unread: 3, current: true },
+  { email: "kerja@contoh.test", server: "Mode contoh", unread: 1, current: false },
+];
+
+function demoInfo(a: AccountSummary): AccountInfo {
+  return { email: a.email, server: a.server };
+}
+
+function demoRemove(current: string, email: string): AccountInfo | null {
+  demoAccounts = demoAccounts.filter((a) => a.email !== email);
+  if (email !== current) return { email: current, server: "Mode contoh" };
+  return demoAccounts[0] ? demoInfo(demoAccounts[0]) : null;
+}
+
 /** Data contoh di memori, dipakai untuk melihat tampilan di browser. */
-export function demoBackend(): Backend {
+export function demoBackend(account = "uji@lettra.test"): Backend {
   let emails: Email[] = sampleMessages.map((m) => ({
     id: m.id, threadId: m.subject.replace(/^Re: /, ""), fromName: m.from.name, fromEmail: m.from.email, to: m.to, cc: "", replyTo: "",
     subject: m.subject, preview: m.preview, receivedAt: m.date, unread: m.unread, flagged: m.flagged,
@@ -295,7 +328,7 @@ export function demoBackend(): Backend {
   };
   const find = (id: string) => sampleMessages.find((m) => m.id === id);
   return {
-    account: "uji@lettra.test",
+    account,
     live: false,
     labels: [],
     async snapshot(v, limit) {
@@ -471,7 +504,22 @@ export function demoBackend(): Backend {
     async settings() { return { ...settings }; },
     async setSetting(key, value) { if (value.trim()) settings[key] = value; else delete settings[key]; },
     async sync() {},
-    async logout() {},
+    async logout() { return demoRemove(account, account); },
+    async accounts() { return demoAccounts.map((a) => ({ ...a, current: a.email === account })); },
+    async switchAccount(email) {
+      const a = demoAccounts.find((x) => x.email === email);
+      if (!a) throw "Akun tidak ditemukan";
+      return demoInfo(a);
+    },
+    async addAccount(email) {
+      const e = email.trim().toLowerCase();
+      if (demoAccounts.some((a) => a.email === e)) throw "Akun ini sudah masuk.";
+      const a = { email: e, server: "Mode contoh", unread: 0, current: false };
+      demoAccounts = [...demoAccounts, a];
+      return demoInfo(a);
+    },
+    async removeAccount(email) { return demoRemove(account, email); },
+    subscribeAccounts() { return () => {}; },
     async version() { return "contoh"; },
     async openNotificationSettings() { throw "Hanya tersedia di aplikasi Lettra."; },
   };

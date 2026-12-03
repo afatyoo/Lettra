@@ -1,4 +1,5 @@
 pub mod account;
+pub mod accounts;
 pub mod auth;
 pub mod bulk;
 pub mod calendar;
@@ -48,6 +49,10 @@ pub fn run() {
             commands::login,
             commands::restore,
             commands::logout,
+            commands::accounts_list,
+            commands::account_switch,
+            commands::account_add,
+            commands::account_remove,
             commands::snapshot,
             commands::sync_now,
             commands::open_email,

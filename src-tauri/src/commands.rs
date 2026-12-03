@@ -12,11 +12,12 @@ use crate::sieve::Rule;
 use crate::search::SearchFilter;
 use crate::sieve_remote::SieveState;
 use crate::vacation::Vacation;
-use crate::{auth, calendar, contacts, discovery, folders, identity, jmap, labels, recurrence, sanitize, search, sieve_remote, sync};
+use crate::{accounts, auth, calendar, contacts, discovery, folders, identity, jmap, labels, recurrence, sanitize, search, sieve_remote, sync};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -25,8 +26,11 @@ use tauri_plugin_opener::OpenerExt;
 
 #[derive(Default)]
 pub struct AppState {
-    active: Mutex<Option<Arc<Active>>>,
-    tasks: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
+    /// Semua akun yang masuk; sync dan push tiap akun berjalan di latar belakang.
+    accounts: Mutex<Vec<Arc<Active>>>,
+    /// Email akun yang sedang tampil di UI.
+    current: Mutex<Option<String>>,
+    tasks: Mutex<HashMap<String, Vec<tauri::async_runtime::JoinHandle<()>>>>,
     /// Tautan mailto yang datang sebelum UI siap.
     pending_mailto: Mutex<Vec<crate::mailto::MailtoDraft>>,
 }
@@ -52,15 +56,14 @@ pub fn inbox_unread(a: &Active) -> u64 {
 
 /// Apakah jendela harus disembunyikan saat ditutup (setelan akun aktif).
 pub fn hide_on_close(state: &AppState) -> bool {
-    let aktif = state.active.lock().unwrap_or_else(|p| p.into_inner()).clone();
-    let Some(a) = aktif else { return false };
+    let Ok(a) = active(state) else { return false };
     let nilai = a.db.lock().unwrap_or_else(|p| p.into_inner()).meta("hideOnClose").ok().flatten();
     crate::desktop::should_hide(nilai.as_deref())
 }
 
 /// Ambil email yang baru dinotifikasi bila masih dalam 120 detik, sekaligus menghapus catatannya.
 pub fn take_recent_notification(state: &AppState) -> Option<(String, String)> {
-    let aktif = state.active.lock().unwrap_or_else(|p| p.into_inner()).clone()?;
+    let aktif = active(state).ok()?;
     let (record, email) = {
         let db = a_db(&aktif);
         let record = db.meta("lastNotifiedEmail").ok().flatten();
@@ -83,15 +86,38 @@ fn a_db(a: &Active) -> std::sync::MutexGuard<'_, crate::store::Store> {
     a.db.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Perbarui tray setiap kali cache berubah.
-fn sync_tray(app: &AppHandle, a: &Active) {
-    crate::desktop::update_tray(app, inbox_unread(a));
+/// Perbarui tray setiap kali cache berubah: jumlah belum dibaca semua akun.
+fn sync_tray(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let total: u64 = lock(&state.accounts).iter().map(|a| inbox_unread(a)).sum();
+    crate::desktop::update_tray(app, total);
+}
+
+/// Apakah akun ini yang sedang tampil di UI.
+fn is_current(app: &AppHandle, email: &str) -> bool {
+    lock(&app.state::<AppState>().current).as_deref() == Some(email)
+}
+
+fn account_count(app: &AppHandle) -> usize {
+    lock(&app.state::<AppState>().accounts).len()
 }
 
 #[derive(Serialize, Clone)]
 pub struct AccountInfo {
     email: String,
     server: String,
+}
+
+fn info(a: &Active) -> AccountInfo {
+    AccountInfo { email: a.account.email.clone(), server: a.account.server.to_string().trim_end_matches('/').to_string() }
+}
+
+#[derive(Serialize, Clone)]
+pub struct AccountSummary {
+    email: String,
+    server: String,
+    unread: u64,
+    current: bool,
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -140,8 +166,10 @@ fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path().app_data_dir().map_err(|e| e.to_string())
 }
 
+/// Akun yang sedang dipilih. Semua perintah lama bekerja pada akun ini.
 fn active(state: &AppState) -> Result<Arc<Active>, String> {
-    lock(&state.active).clone().ok_or_else(|| "Belum masuk".into())
+    let current = lock(&state.current).clone().ok_or_else(|| "Belum masuk".to_string())?;
+    lock(&state.accounts).iter().find(|a| a.account.email == current).cloned().ok_or_else(|| "Belum masuk".into())
 }
 
 fn status(app: &AppHandle, error: Option<&Error>) {
@@ -166,6 +194,7 @@ async fn refresh(app: &AppHandle, a: &Active) {
         Ok::<_, Error>((problems, fresh, contact_problem, calendar_problem, identity_problem))
     }
     .await;
+    let tampil = is_current(app, &a.account.email);
     match result {
         Ok((problems, fresh, contact_problem, calendar_problem, identity_problem)) => {
             notify(app, a, &fresh);
@@ -176,12 +205,19 @@ async fn refresh(app: &AppHandle, a: &Active) {
                 .or(calendar_problem)
                 .or(identity_problem)
                 .map(Error::Rejected);
-            status(app, shown.as_ref());
+            if tampil {
+                status(app, shown.as_ref());
+            }
         }
-        Err(e) => status(app, Some(&e)),
+        Err(e) => {
+            if tampil {
+                status(app, Some(&e));
+            }
+        }
     }
-    sync_tray(app, a);
-    let _ = app.emit("changed", ());
+    sync_tray(app);
+    // Perubahan akun lain hanya mengubah jumlah belum dibaca di pemilih akun.
+    let _ = app.emit(if tampil { "changed" } else { "accounts-changed" }, ());
 }
 
 fn notify(app: &AppHandle, a: &Active, fresh: &[Email]) {
@@ -214,6 +250,7 @@ fn notify(app: &AppHandle, a: &Active, fresh: &[Email]) {
         }
         n => ("Lettra".to_string(), format!("{n} email baru")),
     };
+    let title = if account_count(app) > 1 { format!("{} · {title}", a.account.email) } else { title };
     let _ = app.notification().builder().title(title).body(body).show();
     let record = json!({ "id": first_id, "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true) });
     let _ = a.db.lock().unwrap_or_else(|p| p.into_inner()).set_meta("lastNotifiedEmail", &record.to_string());
@@ -253,47 +290,126 @@ async fn timer_loop(app: AppHandle, a: Arc<Active>) {
     }
 }
 
-fn stop(state: &AppState) {
-    for t in lock(&state.tasks).drain(..) {
-        t.abort();
+/// Hentikan sync dan push satu akun, lalu lepas dari daftar di memori.
+fn stop_account(state: &AppState, email: &str) {
+    if let Some(list) = lock(&state.tasks).remove(email) {
+        for t in list {
+            t.abort();
+        }
     }
-    *lock(&state.active) = None;
+    lock(&state.accounts).retain(|a| a.account.email != email);
 }
 
-fn start(app: &AppHandle, state: &AppState, a: Arc<Active>) -> AccountInfo {
-    stop(state);
-    let info = AccountInfo { email: a.account.email.clone(), server: a.account.server.to_string().trim_end_matches('/').to_string() };
-    *lock(&state.active) = Some(a.clone());
-    let mut tasks = lock(&state.tasks);
-    tasks.push(tauri::async_runtime::spawn(timer_loop(app.clone(), a.clone())));
-    tasks.push(tauri::async_runtime::spawn(push_loop(app.clone(), a)));
-    info
+/// Jalankan sync dan push untuk satu akun (menggantikan yang lama bila emailnya sama).
+fn start_account(app: &AppHandle, state: &AppState, a: Arc<Active>) {
+    let email = a.account.email.clone();
+    stop_account(state, &email);
+    lock(&state.accounts).push(a.clone());
+    let tasks = vec![
+        tauri::async_runtime::spawn(timer_loop(app.clone(), a.clone())),
+        tauri::async_runtime::spawn(push_loop(app.clone(), a)),
+    ];
+    lock(&state.tasks).insert(email, tasks);
+}
+
+fn set_current(app: &AppHandle, state: &AppState, email: Option<String>) -> Result<(), String> {
+    *lock(&state.current) = email.clone();
+    let dir = data_dir(app)?;
+    let mut f = accounts::load(&dir)?;
+    f.current = email;
+    accounts::save(&dir, &f)
+}
+
+#[tauri::command]
+pub fn accounts_list(state: State<'_, AppState>) -> Vec<AccountSummary> {
+    let current = lock(&state.current).clone();
+    lock(&state.accounts)
+        .iter()
+        .map(|a| {
+            let i = info(a);
+            AccountSummary { current: current.as_deref() == Some(i.email.as_str()), unread: inbox_unread(a), email: i.email, server: i.server }
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub fn account_switch(app: AppHandle, state: State<'_, AppState>, email: String) -> Result<AccountInfo, String> {
+    let a = lock(&state.accounts).iter().find(|a| a.account.email == email).cloned().ok_or("Akun tidak ditemukan")?;
+    set_current(&app, &state, Some(email))?;
+    status(&app, None);
+    let _ = app.emit("changed", ());
+    kick(&app, a.clone());
+    Ok(info(&a))
+}
+
+#[tauri::command]
+pub async fn account_add(app: AppHandle, state: State<'_, AppState>, email: String, server: Option<String>) -> Result<AccountInfo, String> {
+    let email = email.trim().to_ascii_lowercase();
+    if lock(&state.accounts).iter().any(|a| a.account.email == email) {
+        return Err("Akun ini sudah masuk.".into());
+    }
+    let url = discovery::discover(&email, server.as_deref()).await?;
+    let tokens = auth::flow::login(&url, &email, |link| app.opener().open_url(link, None::<&str>).map_err(|e| e.to_string())).await?;
+    let dir = data_dir(&app)?;
+    let account = Account { email: email.clone(), server: url };
+    let a = account::sign_in(&dir, account.clone(), tokens)?;
+    accounts::save(&dir, &accounts::add_account(accounts::load(&dir)?, account))?;
+    start_account(&app, &state, a.clone());
+    *lock(&state.current) = Some(email);
+    status(&app, None);
+    Ok(info(&a))
+}
+
+/// Keluarkan satu akun. Mengembalikan akun yang terpilih sesudahnya, bila masih ada.
+#[tauri::command]
+pub async fn account_remove(app: AppHandle, state: State<'_, AppState>, email: String) -> Result<Option<AccountInfo>, String> {
+    stop_account(&state, &email);
+    let dir = data_dir(&app)?;
+    let hasil = account::sign_out(&dir, &email);
+    let f = accounts::remove_account(accounts::load(&dir)?, &email);
+    accounts::save(&dir, &f)?;
+    let berikut = f.current.clone().filter(|c| lock(&state.accounts).iter().any(|a| &a.account.email == c));
+    *lock(&state.current) = berikut.clone();
+    sync_tray(&app);
+    hasil?;
+    let a = berikut.and_then(|c| lock(&state.accounts).iter().find(|a| a.account.email == c).cloned());
+    if let Some(a) = &a {
+        status(&app, None);
+        let _ = app.emit("changed", ());
+        kick(&app, a.clone());
+    }
+    Ok(a.map(|a| info(&a)))
 }
 
 #[tauri::command]
 pub async fn login(app: AppHandle, state: State<'_, AppState>, email: String, server: Option<String>) -> Result<AccountInfo, String> {
-    let email = email.trim().to_ascii_lowercase();
-    let url = discovery::discover(&email, server.as_deref()).await?;
-    let tokens = auth::flow::login(&url, &email, |link| app.opener().open_url(link, None::<&str>).map_err(|e| e.to_string())).await?;
-    let a = account::sign_in(&data_dir(&app)?, Account { email, server: url }, tokens)?;
-    Ok(start(&app, &state, a))
+    account_add(app, state, email, server).await
 }
 
+/// Buka semua akun tersimpan (tanpa server) dan kembalikan yang terpilih.
 #[tauri::command]
 pub async fn restore(app: AppHandle, state: State<'_, AppState>) -> Result<Option<AccountInfo>, String> {
     if let Ok(a) = active(&state) {
-        return Ok(Some(AccountInfo { email: a.account.email.clone(), server: a.account.server.to_string().trim_end_matches('/').to_string() }));
+        return Ok(Some(info(&a)));
     }
-    Ok(account::restore(&data_dir(&app)?)?.map(|a| start(&app, &state, a)))
+    let dir = data_dir(&app)?;
+    let f = accounts::load(&dir)?;
+    for account in f.accounts.clone() {
+        if let Some(a) = account::open_saved(&dir, account)? {
+            start_account(&app, &state, a);
+        }
+    }
+    let terbuka: Vec<String> = lock(&state.accounts).iter().map(|a| a.account.email.clone()).collect();
+    let pilih = f.current.filter(|c| terbuka.contains(c)).or_else(|| terbuka.first().cloned());
+    *lock(&state.current) = pilih;
+    Ok(active(&state).ok().map(|a| info(&a)))
 }
 
+/// Keluarkan akun yang sedang dipilih saja.
 #[tauri::command]
-pub async fn logout(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn logout(app: AppHandle, state: State<'_, AppState>) -> Result<Option<AccountInfo>, String> {
     let a = active(&state)?;
-    stop(&state);
-    let hasil = account::sign_out(&data_dir(&app)?, &a.account.email);
-    crate::desktop::update_tray(&app, 0);
-    hasil
+    account_remove(app, state, a.account.email.clone()).await
 }
 
 #[tauri::command]

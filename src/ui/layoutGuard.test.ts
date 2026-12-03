@@ -41,4 +41,12 @@ describe("penjaga tata letak", () => {
     expect(css).toMatch(/\.app \{[^}]*grid-template-columns: 228px 340px 1fr/);
     expect(css).toMatch(/\.contacts,\s*\.calendar \{[^}]*grid-column: 2 \/ -1/);
   });
+  it("form Tambah akun punya label sendiri yang cukup lebar dan input yang boleh menyusut", () => {
+    expect(sumber("AccountSwitcher.tsx")).not.toMatch(/className="field"/);
+    const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+    const label = /\.account-row > span \{[^}]*flex: 0 0 (\d+)px/.exec(css);
+    expect(label, "aturan label .account-row hilang").not.toBeNull();
+    expect(Number(label![1])).toBeGreaterThanOrEqual(76);
+    expect(css).toMatch(/\.account-row > input \{[^}]*min-width: 0/);
+  });
 });
