@@ -24,10 +24,6 @@ pub struct Active {
     pub busy: tokio::sync::Mutex<()>,
 }
 
-fn account_file(dir: &Path) -> PathBuf {
-    dir.join("account.json")
-}
-
 fn db_file(dir: &Path, email: &str) -> PathBuf {
     let name: String = email.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     dir.join(format!("{name}.db"))
@@ -46,15 +42,13 @@ pub fn sign_in(dir: &Path, account: Account, tokens: flow::Tokens) -> Result<Arc
     let refresh = tokens.refresh_token.as_ref().ok_or("Server tidak memberi refresh token")?;
     token_store::save(&account.email, refresh)?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    std::fs::write(account_file(dir), serde_json::to_vec(&account).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let until = expiry(&tokens);
     open(dir, account, Some((tokens.access_token, until)))
 }
 
-/// Akun yang masuk sebelumnya, tanpa menghubungi server (supaya bisa dibuka offline).
-pub fn restore(dir: &Path) -> Result<Option<Arc<Active>>, String> {
-    let Ok(raw) = std::fs::read(account_file(dir)) else { return Ok(None) };
-    let account: Account = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+/// Buka akun tersimpan tanpa menghubungi server (supaya bisa dibuka offline).
+/// `None` bila refresh token-nya sudah tidak ada.
+pub fn open_saved(dir: &Path, account: Account) -> Result<Option<Arc<Active>>, String> {
     if token_store::load(&account.email)?.is_none() {
         return Ok(None);
     }
@@ -69,12 +63,12 @@ fn remove_if_exists(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Hapus semua data lokal akun: berkas akun, database beserta berkas WAL dan SHM, dan cadangan
+/// Hapus semua data lokal akun: database beserta berkas WAL dan SHM, dan cadangan
 /// migrasi (`<db>.bak-v<angka>`). Cadangan itu salinan utuh database (email dan isinya), jadi harus
 /// ikut hilang saat keluar. Berkas akun lain atau yang namanya hanya mirip tidak disentuh.
 pub fn remove_local_data(dir: &Path, email: &str) -> Result<(), String> {
     let db = db_file(dir, email);
-    for f in [account_file(dir), db.clone(), db.with_extension("db-wal"), db.with_extension("db-shm")] {
+    for f in [db.clone(), db.with_extension("db-wal"), db.with_extension("db-shm")] {
         remove_if_exists(&f)?;
     }
     let Some(nama) = db.file_name().and_then(|n| n.to_str()).map(str::to_string) else { return Ok(()) };
@@ -82,7 +76,9 @@ pub fn remove_local_data(dir: &Path, email: &str) -> Result<(), String> {
     let Ok(isi) = std::fs::read_dir(dir) else { return Ok(()) };
     for entri in isi.flatten() {
         let berkas = entri.file_name().to_string_lossy().to_string();
-        let angka = berkas.strip_prefix(&awalan).unwrap_or("");
+        let ekor = berkas.strip_prefix(&awalan).unwrap_or("");
+        // Cadangan bisa punya berkas pendamping SQLite (`-wal`, `-shm`) yang juga memuat isi email.
+        let angka = ekor.strip_suffix("-wal").or_else(|| ekor.strip_suffix("-shm")).unwrap_or(ekor);
         if !angka.is_empty() && angka.chars().all(|c| c.is_ascii_digit()) {
             remove_if_exists(&entri.path())?;
         }
@@ -137,7 +133,7 @@ mod tests {
     fn keluar_menghapus_semua_data_lokal_akun_itu_termasuk_cadangan_migrasi() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
-        for f in ["budi_contoh_test.db", "budi_contoh_test.db-wal", "budi_contoh_test.db-shm", "budi_contoh_test.db.bak-v0", "budi_contoh_test.db.bak-v1", "budi_contoh_test.db.bak-v12", "account.json"] {
+        for f in ["budi_contoh_test.db", "budi_contoh_test.db-wal", "budi_contoh_test.db-shm", "budi_contoh_test.db.bak-v0", "budi_contoh_test.db.bak-v1", "budi_contoh_test.db.bak-v12", "budi_contoh_test.db.bak-v0-wal", "budi_contoh_test.db.bak-v1-shm"] {
             buat(d, f);
         }
         remove_local_data(d, "budi@contoh.test").unwrap();
@@ -149,13 +145,13 @@ mod tests {
     fn keluar_tidak_menyentuh_data_akun_lain_atau_berkas_yang_namanya_mirip() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
-        for f in ["budi_contoh_test.db", "budi_contoh_test.db.bak-v0", "sari_contoh_test.db", "sari_contoh_test.db.bak-v0", "budi_contoh_test.db.bak-v0.txt", "budi_contoh_test2.db", "budi_contoh_test.db.bak-vx"] {
+        for f in ["budi_contoh_test.db", "budi_contoh_test.db.bak-v0", "sari_contoh_test.db", "sari_contoh_test.db.bak-v0", "budi_contoh_test.db.bak-v0.txt", "budi_contoh_test2.db", "budi_contoh_test.db.bak-vx", "budi_contoh_test.db.bak-v0-walx", "budi_contoh_test.db.bak-v-wal"] {
             buat(d, f);
         }
         remove_local_data(d, "budi@contoh.test").unwrap();
         let mut sisa: Vec<String> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
         sisa.sort();
-        assert_eq!(sisa, ["budi_contoh_test.db.bak-v0.txt", "budi_contoh_test.db.bak-vx", "budi_contoh_test2.db", "sari_contoh_test.db", "sari_contoh_test.db.bak-v0"]);
+        assert_eq!(sisa, ["budi_contoh_test.db.bak-v-wal", "budi_contoh_test.db.bak-v0-walx", "budi_contoh_test.db.bak-v0.txt", "budi_contoh_test.db.bak-vx", "budi_contoh_test2.db", "sari_contoh_test.db", "sari_contoh_test.db.bak-v0"]);
     }
 
     #[test]

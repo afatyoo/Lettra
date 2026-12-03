@@ -1,12 +1,11 @@
 import { useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import "./styles.css";
-import { demoBackend, liveBackend, type Backend } from "./data/backend";
+import { demoBackend, liveBackend, type AccountInfo, type Backend } from "./data/backend";
+import { nextAfterLogout } from "./ui/accountFlow";
 import { Login } from "./ui/Login";
 import { Mailbox } from "./ui/Mailbox";
 import { applyDensity, applyTheme } from "./ui/theme";
-
-type AccountInfo = { email: string; server: string };
 
 export default function App() {
   const [backend, setBackend] = useState<Backend | null>(null);
@@ -47,5 +46,8 @@ export default function App() {
       />
     );
   }
-  return <Mailbox key={backend.account + backend.live} backend={backend} onLogout={() => { setError(""); setBackend(null); }} />;
+  return (
+    <Mailbox key={backend.account + backend.live} backend={backend}
+      onAccount={(next) => { setError(""); setBackend(nextAfterLogout(next, backend.live)); }} />
+  );
 }
