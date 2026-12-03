@@ -333,7 +333,7 @@ export function demoBackend(): Backend {
     async thread(threadId) { return emails.filter((m) => m.threadId === threadId); },
     async saveDraft() { throw "Mode contoh: draft tidak disimpan ke server."; },
     async discardDraft() {},
-    async capabilities() { return { contacts: true, calendars: true, vacation: true }; },
+    async capabilities() { return { contacts: true, calendars: true, vacation: true, sieve: true }; },
     async contacts(query) { return searchContacts(query); },
     async saveContact(input) {
       const id = input.id ?? `k${contacts.length + 1}`;
