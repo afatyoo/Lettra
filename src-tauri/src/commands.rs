@@ -12,7 +12,7 @@ use crate::sieve::Rule;
 use crate::search::SearchFilter;
 use crate::sieve_remote::SieveState;
 use crate::vacation::Vacation;
-use crate::{accounts, auth, calendar, contacts, discovery, folders, identity, jmap, labels, recurrence, sanitize, search, sieve_remote, sync};
+use crate::{accounts, auth, calendar, invitation, reminders, contacts, discovery, folders, identity, jmap, labels, recurrence, sanitize, search, sieve_remote, sync};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -156,6 +156,7 @@ pub struct Opened {
     receipt_requested: bool,
     unsubscribe: Option<Unsubscribe>,
     link_pairs: Vec<sanitize::LinkPair>,
+    invitations: Vec<invitation::InvitationInfo>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -307,6 +308,7 @@ fn start_account(app: &AppHandle, state: &AppState, a: Arc<Active>) {
     lock(&state.accounts).push(a.clone());
     let tasks = vec![
         tauri::async_runtime::spawn(timer_loop(app.clone(), a.clone())),
+        tauri::async_runtime::spawn(reminder_loop(app.clone(), a.clone())),
         tauri::async_runtime::spawn(push_loop(app.clone(), a)),
     ];
     lock(&state.tasks).insert(email, tasks);
@@ -468,7 +470,9 @@ pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bo
     let has_remote = sanitize::clean(&body.html, true) != sanitize::clean(&body.html, false);
     let links = sanitize::links(&html);
     let link_pairs = sanitize::link_pairs(&html);
+    let invitations = read_invitations(&a, &body.attachments).await;
     Ok(Opened {
+        invitations,
         links,
         has_remote,
         html,
@@ -479,6 +483,44 @@ pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bo
         unsubscribe: body.unsubscribe,
         link_pairs,
     })
+}
+
+/// Alamat "saya": akun dan semua identitas pengirim.
+fn my_addresses(a: &Active) -> Vec<String> {
+    let mut out = vec![a.account.email.clone()];
+    for i in identity::cached(&a.db) {
+        if !i.email.is_empty() && !out.iter().any(|m| m.eq_ignore_ascii_case(&i.email)) {
+            out.push(i.email);
+        }
+    }
+    out
+}
+
+/// Kartu undangan untuk setiap lampiran `.ics`. Gagal per lampiran, tidak menggagalkan email.
+async fn read_invitations(a: &Active, attachments: &[Attachment]) -> Vec<invitation::InvitationInfo> {
+    let list: Vec<&Attachment> = attachments.iter().filter(|x| invitation::is_calendar(&x.mime, &x.name)).take(5).collect();
+    if list.is_empty() {
+        return Vec::new();
+    }
+    let mine = my_addresses(a);
+    let session = a.session().await;
+    let mut out = Vec::new();
+    for att in list {
+        let item = match &session {
+            Err(e) => invitation::InvitationInfo { blob_id: att.blob_id.clone(), title: att.name.clone(), error: Some(e.to_string()), ..Default::default() },
+            Ok(s) if !s.supports(jmap::CALENDARS) => invitation::InvitationInfo { blob_id: att.blob_id.clone(), title: att.name.clone(), error: Some("Server tidak mendukung kalender".into()), ..Default::default() },
+            Ok(s) => match invitation::parse_blob(s, &calendar_account(s), &att.blob_id).await {
+                Ok(events) => {
+                    let uid = events[0]["uid"].as_str().unwrap_or_default().to_string();
+                    let cached = invitation::cached_by_uid(&a.db, &uid);
+                    invitation::map_invitation(&att.blob_id, &events[0], &mine, cached.as_ref())
+                }
+                Err(e) => invitation::InvitationInfo { blob_id: att.blob_id.clone(), title: att.name.clone(), error: Some(e.to_string()), ..Default::default() },
+            },
+        };
+        out.push(item);
+    }
+    out
 }
 
 #[tauri::command]
@@ -1311,6 +1353,10 @@ pub async fn event_save(app: AppHandle, state: State<'_, AppState>, input: Event
     let a = active(&state)?;
     let s = a.session().await?;
     let account = calendar_account(&s);
+    let mut input = input;
+    if input.organizer_email.trim().is_empty() {
+        input.organizer_email = a.account.email.clone();
+    }
     let event = calendar::save(&s, &a.db, &account, &input).await?;
     let _ = app.emit("changed", ());
     Ok(event)
@@ -1324,6 +1370,84 @@ pub async fn event_delete(app: AppHandle, state: State<'_, AppState>, id: String
     calendar::delete(&s, &a.db, &account, &id).await?;
     let _ = app.emit("changed", ());
     Ok(())
+}
+
+#[tauri::command]
+pub async fn invitation_respond(app: AppHandle, state: State<'_, AppState>, blob_id: String, status: String) -> Result<Event, String> {
+    let a = active(&state)?;
+    let s = a.session().await?;
+    if !s.supports(jmap::CALENDARS) {
+        return Err("Server tidak mendukung kalender".into());
+    }
+    let mine = my_addresses(&a);
+    let event = invitation::respond(&s, &a.db, &calendar_account(&s), &blob_id, &status, &mine).await?;
+    let _ = app.emit("changed", ());
+    Ok(event)
+}
+
+#[tauri::command]
+pub async fn import_ics_data(app: AppHandle, state: State<'_, AppState>, data_base64: String) -> Result<usize, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    if data_base64.len() > invitation::MAX_ICS_BYTES * 4 / 3 + 8 {
+        return Err("Berkas paling besar 2 MB".into());
+    }
+    let data = STANDARD.decode(data_base64.trim()).map_err(|_| "Berkas tidak bisa dibaca".to_string())?;
+    let a = active(&state)?;
+    let s = a.session().await?;
+    if !s.supports(jmap::CALENDARS) {
+        return Err("Server tidak mendukung kalender".into());
+    }
+    let n = invitation::import_ics(&s, &a.db, &calendar_account(&s), data).await?;
+    let _ = app.emit("changed", ());
+    Ok(n)
+}
+
+/// Satu putaran pemeriksaan pengingat untuk satu akun, dari cache saja.
+fn check_reminders(app: &AppHandle, a: &Active, last_check: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) {
+    let (events, fired_raw) = {
+        let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+        (db.events().unwrap_or_default(), db.meta(reminders::FIRED_KEY).ok().flatten())
+    };
+    let fired_list: Vec<String> = fired_raw.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default();
+    let fired: std::collections::HashSet<String> = fired_list.iter().cloned().collect();
+    let mut alerts = std::collections::HashMap::new();
+    let mut occurrences = Vec::new();
+    let from = now - chrono::Duration::minutes(2) - (now - last_check);
+    for e in events.iter().filter(|e| !e.alerts.is_empty()) {
+        alerts.insert(e.id.clone(), e.alerts.clone());
+        // Pengingat paling jauh 7 hari sebelum mulai, jadi cari acara sampai 7 hari ke depan.
+        occurrences.extend(recurrence::expand(e, from, now + chrono::Duration::days(8)));
+    }
+    let due = reminders::due_alerts(&occurrences, &alerts, last_check, now, &fired);
+    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    let _ = db.set_meta(reminders::CHECK_KEY, &now.to_rfc3339());
+    if due.is_empty() {
+        return;
+    }
+    let keys: Vec<String> = due.iter().map(|d| d.key.clone()).collect();
+    let kept = reminders::remember(fired_list, &keys);
+    let _ = db.set_meta(reminders::FIRED_KEY, &serde_json::to_string(&kept).unwrap_or_default());
+    drop(db);
+    if !setting_on(a, "notifications", true) {
+        return;
+    }
+    let banyak = account_count(app) > 1;
+    for d in due {
+        let title = if banyak { format!("{} · {}", a.account.email, d.title) } else { d.title.clone() };
+        let _ = app.notification().builder().title(title).body(reminders::body(&d)).show();
+    }
+}
+
+async fn reminder_loop(app: AppHandle, a: Arc<Active>) {
+    let stored = a.db.lock().unwrap_or_else(|p| p.into_inner()).meta(reminders::CHECK_KEY).ok().flatten();
+    let stored = stored.and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok()).map(|d| d.with_timezone(&chrono::Utc));
+    let mut last = reminders::start_from(stored, chrono::Utc::now());
+    loop {
+        let now = chrono::Utc::now();
+        check_reminders(&app, &a, last, now);
+        last = now;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
 }
 
 #[derive(Serialize)]

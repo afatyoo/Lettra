@@ -71,6 +71,37 @@ pub struct Event {
     pub excluded: Vec<String>,
     #[serde(default)]
     pub overrides: Value,
+    #[serde(default)]
+    pub participants: Vec<Participant>,
+    #[serde(default)]
+    pub organizer_email: String,
+    #[serde(default)]
+    pub alerts: Vec<Alert>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Participant {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    pub email: String,
+    /// "owner" atau "attendee".
+    pub role: String,
+    /// needs-action, accepted, tentative, declined.
+    pub status: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Alert {
+    pub id: String,
+    /// Detik relatif terhadap MULAI acara (negatif = sebelum mulai).
+    #[serde(default)]
+    pub offset_seconds: i64,
+    /// Waktu UTC mutlak bila pemicunya `AbsoluteTrigger`.
+    #[serde(default)]
+    pub absolute: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -107,6 +138,111 @@ pub struct EventInput {
     pub repeat: String,
     #[serde(default)]
     pub repeat_count: Option<u32>,
+    /// Alamat peserta selain diri sendiri.
+    #[serde(default)]
+    pub attendees: Vec<String>,
+    /// Alamat akun sendiri, dipakai sebagai pemilik bila ada peserta. Diisi oleh perintah, bukan layar.
+    #[serde(default)]
+    pub organizer_email: String,
+    #[serde(default)]
+    pub alert_minutes: Option<u32>,
+}
+
+const MAX_ATTENDEES: usize = 50;
+pub const ALERT_MINUTES: [u32; 7] = [0, 5, 10, 15, 30, 60, 1440];
+
+/// Buang awalan `mailto:` dari alamat kalender.
+pub fn strip_mailto(s: &str) -> String {
+    let t = s.trim();
+    match t.get(..7) {
+        Some(p) if p.eq_ignore_ascii_case("mailto:") => t[7..].to_string(),
+        _ => t.to_string(),
+    }
+}
+
+pub fn participant_email(p: &Value) -> String {
+    p["email"].as_str().map(|e| e.trim().to_string()).filter(|e| !e.is_empty())
+        .or_else(|| p["calendarAddress"].as_str().map(strip_mailto))
+        .or_else(|| p["sendTo"]["imip"].as_str().map(strip_mailto))
+        .unwrap_or_default()
+}
+
+pub fn parse_participants(v: &Value) -> Vec<Participant> {
+    let mut out: Vec<Participant> = v["participants"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(id, p)| Participant {
+            id: id.clone(),
+            name: p["name"].as_str().unwrap_or_default().to_string(),
+            email: participant_email(p),
+            role: if p["roles"]["owner"].as_bool() == Some(true) { "owner".into() } else { "attendee".into() },
+            status: p["participationStatus"].as_str().unwrap_or("needs-action").to_string(),
+        })
+        .collect();
+    out.sort_by(|a, b| b.role.cmp(&a.role).then(a.email.cmp(&b.email)));
+    out
+}
+
+fn organizer_of(v: &Value, participants: &[Participant]) -> String {
+    v["organizerCalendarAddress"]
+        .as_str()
+        .map(strip_mailto)
+        .or_else(|| v["replyTo"]["imip"].as_str().map(strip_mailto))
+        .or_else(|| participants.iter().find(|p| p.role == "owner").map(|p| p.email.clone()))
+        .unwrap_or_default()
+}
+
+pub fn parse_alerts(v: &Value, duration: &str) -> Vec<Alert> {
+    let length = parse_duration(duration).map(|d| d.num_seconds()).unwrap_or(0);
+    let mut out: Vec<Alert> = Vec::new();
+    for (id, a) in v["alerts"].as_object().into_iter().flatten() {
+        let t = &a["trigger"];
+        match t["@type"].as_str().unwrap_or("OffsetTrigger") {
+            "AbsoluteTrigger" => {
+                if let Some(when) = t["when"].as_str() {
+                    out.push(Alert { id: id.clone(), offset_seconds: 0, absolute: Some(when.to_string()) });
+                }
+            }
+            _ => {
+                let Some(offset) = t["offset"].as_str().and_then(signed_duration) else { continue };
+                let from_end = t["relativeTo"].as_str() == Some("end");
+                let secs = if from_end { offset + length } else { offset };
+                out.push(Alert { id: id.clone(), offset_seconds: secs, absolute: None });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+/// Durasi ISO 8601 bertanda, misalnya `-PT15M`.
+fn signed_duration(s: &str) -> Option<i64> {
+    let t = s.trim();
+    let (neg, rest) = match t.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, t.strip_prefix('+').unwrap_or(t)),
+    };
+    // parse_duration menolak nol; "PT0S" sah untuk pengingat saat mulai.
+    let secs = if rest.eq_ignore_ascii_case("PT0S") || rest.eq_ignore_ascii_case("PT0M") || rest.eq_ignore_ascii_case("P0D") {
+        0
+    } else {
+        parse_duration(rest)?.num_seconds()
+    };
+    Some(if neg { -secs } else { secs })
+}
+
+fn simple_email_ok(e: &str) -> bool {
+    let mut parts = e.split('@');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(l), Some(d), None) => !l.is_empty() && d.contains('.') && !d.starts_with('.') && !d.ends_with('.') && !e.chars().any(|c| c.is_whitespace() || c == ',' || c == '<' || c == '>'),
+        _ => false,
+    }
+}
+
+/// Alamat peserta yang sudah dirapikan (huruf kecil untuk perbandingan, tanpa yang kosong).
+fn clean_attendees(list: &[String]) -> Vec<String> {
+    list.iter().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect()
 }
 
 pub fn parse_calendar(v: &Value) -> Calendar {
@@ -154,6 +290,7 @@ pub fn parse_event(v: &Value) -> Event {
         .or_else(|| v["location"].as_str())
         .unwrap_or_default()
         .to_string();
+    let participants = parse_participants(v);
     Event {
         id: v["id"].as_str().unwrap_or_default().to_string(),
         uid: v["uid"].as_str().unwrap_or_default().to_string(),
@@ -168,6 +305,9 @@ pub fn parse_event(v: &Value) -> Event {
         rules,
         excluded,
         overrides,
+        organizer_email: organizer_of(v, &participants),
+        alerts: parse_alerts(v, v["duration"].as_str().unwrap_or("PT1H")),
+        participants,
     }
 }
 
@@ -211,12 +351,44 @@ fn base_fields(input: &EventInput) -> Value {
     if !location.is_empty() {
         obj.insert("locations".into(), json!({ "l1": { "name": location } }));
     }
+    let attendees = clean_attendees(&input.attendees);
+    if !attendees.is_empty() && !input.organizer_email.trim().is_empty() {
+        let me = input.organizer_email.trim();
+        let mut people = serde_json::Map::new();
+        people.insert("p1".into(), json!({
+            "@type": "Participant", "email": me, "roles": { "owner": true, "attendee": true },
+            "sendTo": { "imip": format!("mailto:{me}") }, "participationStatus": "accepted"
+        }));
+        for (i, who) in attendees.iter().enumerate() {
+            people.insert(format!("p{}", i + 2), json!({
+                "@type": "Participant", "email": who, "roles": { "attendee": true },
+                "sendTo": { "imip": format!("mailto:{who}") }, "participationStatus": "needs-action"
+            }));
+        }
+        obj.insert("participants".into(), Value::Object(people));
+        obj.insert("replyTo".into(), json!({ "imip": format!("mailto:{me}") }));
+    }
+    // Tanpa peserta di isian, patch tidak menyentuh peserta yang sudah ada (misalnya undangan dari orang lain).
+    match input.alert_minutes {
+        Some(m) => {
+            obj.insert("alerts".into(), json!({ "a1": {
+                "@type": "Alert", "action": "display",
+                "trigger": { "@type": "OffsetTrigger", "relativeTo": "start", "offset": if m == 0 { "PT0S".to_string() } else { format!("-PT{m}M") } }
+            }}));
+        }
+        None => {
+            obj.insert("alerts".into(), Value::Null);
+        }
+    }
     Value::Object(obj)
 }
 
 /// Objek `Event` baru untuk `CalendarEvent/set create`.
 pub fn build_create(input: &EventInput, uid: &str) -> Value {
     let mut obj = base_fields(input);
+    if let Some(m) = obj.as_object_mut() {
+        m.retain(|_, v| !v.is_null());
+    }
     obj["@type"] = json!("Event");
     obj["uid"] = json!(uid);
     obj
@@ -266,6 +438,29 @@ pub fn validate(input: &EventInput) -> Result<(), String> {
     }
     if input.calendar_id.trim().is_empty() {
         return Err("Pilih kalender".into());
+    }
+    if let Some(m) = input.alert_minutes {
+        if !ALERT_MINUTES.contains(&m) {
+            return Err("Pilihan pengingat tidak dikenal".into());
+        }
+    }
+    let attendees = clean_attendees(&input.attendees);
+    if attendees.len() > MAX_ATTENDEES {
+        return Err(format!("Peserta paling banyak {MAX_ATTENDEES} orang"));
+    }
+    let me = input.organizer_email.trim().to_lowercase();
+    let mut seen = std::collections::HashSet::new();
+    for a in &attendees {
+        if !simple_email_ok(a) {
+            return Err(format!("Alamat peserta tidak valid: {a}"));
+        }
+        let low = a.to_lowercase();
+        if !me.is_empty() && low == me {
+            return Err("Alamat Anda sendiri tidak perlu ditambahkan sebagai peserta".into());
+        }
+        if !seen.insert(low) {
+            return Err(format!("Peserta ganda: {a}"));
+        }
     }
     Ok(())
 }
@@ -439,7 +634,102 @@ mod tests {
             all_day: false,
             repeat: "weekly".into(),
             repeat_count: Some(3),
+            ..Default::default()
         }
+    }
+
+    #[test]
+    fn parse_peserta_dari_email_calendaraddress_dan_pemilik() {
+        let v = json!({
+            "id": "e1", "calendarIds": { "b": true }, "title": "Rapat", "start": "2026-12-03T10:00:00", "duration": "PT1H",
+            "organizerCalendarAddress": "mailto:budi@contoh.test",
+            "participants": {
+                "x1": { "calendarAddress": "mailto:uji@lettra.test", "name": "Uji", "participationStatus": "needs-action", "expectReply": true },
+                "x2": { "roles": { "owner": true }, "email": "budi@contoh.test", "name": "Budi", "participationStatus": "accepted" },
+                "x3": { "sendTo": { "imip": "MAILTO:sari@contoh.test" }, "participationStatus": "tentative" }
+            }
+        });
+        let e = parse_event(&v);
+        assert_eq!(e.organizer_email, "budi@contoh.test");
+        assert_eq!(e.participants.len(), 3);
+        assert_eq!(e.participants[0].role, "owner");
+        assert_eq!(e.participants[0].email, "budi@contoh.test");
+        let uji = e.participants.iter().find(|p| p.id == "x1").unwrap();
+        assert_eq!(uji.email, "uji@lettra.test");
+        assert_eq!(uji.status, "needs-action");
+        assert_eq!(e.participants.iter().find(|p| p.id == "x3").unwrap().email, "sari@contoh.test");
+    }
+
+    #[test]
+    fn parse_pengingat_relatif_mulai_akhir_dan_mutlak() {
+        let v = json!({
+            "id": "e1", "start": "2026-12-03T10:00:00", "duration": "PT1H",
+            "alerts": {
+                "a": { "trigger": { "@type": "OffsetTrigger", "offset": "-PT15M" } },
+                "b": { "trigger": { "@type": "OffsetTrigger", "relativeTo": "end", "offset": "-PT10M" } },
+                "c": { "trigger": { "@type": "AbsoluteTrigger", "when": "2026-12-03T02:00:00Z" } },
+                "d": { "trigger": { "offset": "PT0S" } }
+            }
+        });
+        let e = parse_event(&v);
+        assert_eq!(e.alerts.len(), 4);
+        assert_eq!(e.alerts[0].offset_seconds, -900);
+        assert_eq!(e.alerts[1].offset_seconds, 3000, "akhir (60 menit) dikurangi 10 menit");
+        assert_eq!(e.alerts[2].absolute.as_deref(), Some("2026-12-03T02:00:00Z"));
+        assert_eq!(e.alerts[3].offset_seconds, 0);
+    }
+
+    #[test]
+    fn build_create_dengan_peserta_dan_pengingat() {
+        let mut i = input();
+        i.attendees = vec!["budi@contoh.test".into(), " sari@contoh.test ".into()];
+        i.organizer_email = "uji@lettra.test".into();
+        i.alert_minutes = Some(15);
+        let v = build_create(&i, "u1");
+        let p = v["participants"].as_object().unwrap();
+        assert_eq!(p.len(), 3);
+        assert_eq!(v["participants"]["p1"]["roles"]["owner"], true);
+        assert_eq!(v["participants"]["p1"]["participationStatus"], "accepted");
+        assert_eq!(v["participants"]["p3"]["email"], "sari@contoh.test");
+        assert_eq!(v["participants"]["p2"]["sendTo"]["imip"], "mailto:budi@contoh.test");
+        assert_eq!(v["participants"]["p2"]["participationStatus"], "needs-action");
+        assert_eq!(v["alerts"]["a1"]["trigger"]["offset"], "-PT15M");
+        assert_eq!(v["alerts"]["a1"]["action"], "display");
+        let polos = build_create(&input(), "u2");
+        assert!(polos.get("participants").is_none() && polos.get("alerts").is_none());
+        let mut nol = input();
+        nol.alert_minutes = Some(0);
+        assert_eq!(build_create(&nol, "u3")["alerts"]["a1"]["trigger"]["offset"], "PT0S");
+    }
+
+    #[test]
+    fn patch_tanpa_peserta_tidak_menyentuh_peserta_dan_menghapus_pengingat() {
+        let mut i = input();
+        i.id = Some("e1".into());
+        let v = build_patch(&i);
+        assert!(v.get("participants").is_none());
+        assert!(v["alerts"].is_null() && v.get("alerts").is_some());
+    }
+
+    #[test]
+    fn validasi_peserta_dan_pengingat() {
+        let mut i = input();
+        i.organizer_email = "uji@lettra.test".into();
+        i.attendees = vec!["budi@contoh.test".into()];
+        assert!(validate(&i).is_ok());
+        i.attendees = vec!["bukan-email".into()];
+        assert!(validate(&i).is_err());
+        i.attendees = vec!["Uji@Lettra.test".into()];
+        assert!(validate(&i).unwrap_err().contains("sendiri"));
+        i.attendees = vec!["a@b.test".into(), "A@B.test".into()];
+        assert!(validate(&i).unwrap_err().contains("ganda"));
+        i.attendees = (0..51).map(|n| format!("o{n}@b.test")).collect();
+        assert!(validate(&i).unwrap_err().contains("50"));
+        let mut a = input();
+        a.alert_minutes = Some(7);
+        assert!(validate(&a).is_err());
+        a.alert_minutes = Some(1440);
+        assert!(validate(&a).is_ok());
     }
 
     #[test]

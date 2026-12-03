@@ -106,6 +106,8 @@ const MIGRATIONS: &[&str] = &[
      CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, data TEXT NOT NULL);",
     // 4: email sekarang menyimpan keyword; state sync dibuang supaya diambil ulang.
     "DELETE FROM meta WHERE key = 'emailState';",
+    // 5: acara sekarang menyimpan peserta dan pengingat; ambil ulang semua acara.
+    "DELETE FROM meta WHERE key = 'eventState';",
 ];
 
 fn user_version(db: &Connection) -> Result<i64> {

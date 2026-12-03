@@ -1,9 +1,22 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { IconChevronLeft, IconChevronRight, IconClock, IconPlus, IconTrash } from "@tabler/icons-react";
-import type { Backend, Calendar as Kalender, EventInput, Occurrence } from "../data/backend";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { IconChevronLeft, IconChevronRight, IconClock, IconFileImport, IconMapPin, IconPlus, IconTrash, IconUsers } from "@tabler/icons-react";
+import type { Backend, Calendar as Kalender, CalendarEvent, EventInput, Occurrence } from "../data/backend";
 import {
-  formatMonthTitle, isSameDay, minutesToDuration, monthGrid, monthRangeUtc, toDateInput, toTimeInput, WEEKDAYS,
+  dayRangeUtc, formatMonthTitle, isSameDay, minutesToDuration, monthGrid, monthRangeUtc, toDateInput, toTimeInput, weekDays, weekRangeUtc, WEEKDAYS,
 } from "./calendarGrid";
+import { WeekView } from "./WeekView";
+import { STATUS_TEXT } from "./Invitation";
+
+/** Permintaan dari layar email: lompat ke tanggal, atau buka form acara yang sudah terisi. */
+export type CalendarRequest = { seq: number; date?: string; draft?: { title: string; description: string } };
+
+type View = "month" | "week" | "day";
+const VIEW_KEY = "lettra.calendarView";
+const VIEWS: { value: View; text: string }[] = [
+  { value: "month", text: "Bulan" },
+  { value: "week", text: "Minggu" },
+  { value: "day", text: "Hari" },
+];
 
 type FormState = {
   id: string | null;
@@ -19,6 +32,10 @@ type FormState = {
   repeatCount: string;
   calendarId: string;
   timeZone: string;
+  attendees: string;
+  /** Peserta hanya boleh diubah pada acara buatan sendiri. */
+  canEditAttendees: boolean;
+  alert: string;
 };
 
 const REPEAT_OPTIONS: { value: string; text: string }[] = [
@@ -29,10 +46,24 @@ const REPEAT_OPTIONS: { value: string; text: string }[] = [
   { value: "yearly", text: "Setiap tahun" },
 ];
 
+export const ALERT_OPTIONS: { value: string; text: string }[] = [
+  { value: "", text: "Tidak ada" },
+  { value: "0", text: "Saat mulai" },
+  { value: "5", text: "5 menit" },
+  { value: "10", text: "10 menit" },
+  { value: "15", text: "15 menit" },
+  { value: "30", text: "30 menit" },
+  { value: "60", text: "1 jam" },
+  { value: "1440", text: "1 hari sebelumnya" },
+];
+
+function hhmm(d: Date): string {
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
 function jam(occurrence: Occurrence): string {
   if (occurrence.allDay) return "";
-  const d = new Date(occurrence.startUtc);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return hhmm(new Date(occurrence.startUtc));
 }
 
 function rentangTeks(occurrence: Occurrence): string {
@@ -40,29 +71,102 @@ function rentangTeks(occurrence: Occurrence): string {
   const selesai = new Date(occurrence.endUtc);
   const tanggal = mulai.toLocaleDateString("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
   if (occurrence.allDay) return `${tanggal} · sepanjang hari`;
-  const akhir = selesai.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
+  const akhir = hhmm(selesai);
   return `${tanggal} · ${jam(occurrence)}–${akhir}`;
 }
 
-export function Calendar({ backend }: { backend: Backend }) {
+function bacaView(): View {
+  try {
+    const v = localStorage.getItem(VIEW_KEY);
+    return v === "week" || v === "day" ? v : "month";
+  } catch {
+    return "month";
+  }
+}
+
+/** Pisahkan isian peserta "a@x, b@y" menjadi daftar alamat. */
+export function splitAttendees(text: string): string[] {
+  return text.split(/[,;\n]/).map((s) => s.trim()).filter(Boolean);
+}
+
+/** Menit pengingat dari acara tersimpan, bila cocok dengan pilihan form. */
+function alertValue(ev: CalendarEvent | null): string {
+  const first = ev?.alerts?.find((a) => !a.absolute);
+  if (!first) return "";
+  const minutes = Math.round(-first.offsetSeconds / 60);
+  return ALERT_OPTIONS.some((o) => o.value === String(minutes)) ? String(minutes) : "";
+}
+
+function dariTeksLokal(local: string): Date {
+  const d = new Date(local.length === 16 ? `${local}:00` : local);
+  return Number.isNaN(d.getTime()) ? new Date() : d;
+}
+
+export function Calendar({ backend, request = null }: { backend: Backend; request?: CalendarRequest | null }) {
+  const [view, setViewState] = useState<View>(bacaView);
   const [cursor, setCursor] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [events, setEvents] = useState<Occurrence[]>([]);
   const [calendars, setCalendars] = useState<Kalender[]>([]);
   const [selected, setSelected] = useState<Date>(() => new Date());
   const [detail, setDetail] = useState<Occurrence | null>(null);
+  const [detailEvent, setDetailEvent] = useState<CalendarEvent | null>(null);
   const [form, setForm] = useState<FormState | null>(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const [addresses, setAddresses] = useState<string[]>([]);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const handled = useRef<number | null>(null);
+
+  function setView(v: View) {
+    setViewState(v);
+    try { localStorage.setItem(VIEW_KEY, v); } catch { /* penyimpanan tidak tersedia */ }
+  }
+
+  const range = useMemo(() => {
+    if (view === "week") return weekRangeUtc(selected);
+    if (view === "day") return dayRangeUtc(selected);
+    return monthRangeUtc(cursor.getFullYear(), cursor.getMonth());
+  }, [view, selected, cursor]);
 
   const load = useCallback(() => {
-    const { from, to } = monthRangeUtc(cursor.getFullYear(), cursor.getMonth());
-    backend.calendarRange(from, to).then(setEvents).catch((e) => setError(String(e)));
+    backend.calendarRange(range.from, range.to).then(setEvents).catch((e) => setError(String(e)));
     backend.calendars().then(setCalendars).catch(() => {});
-  }, [backend, cursor]);
+  }, [backend, range.from, range.to]);
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => backend.subscribe(load, () => {}), [backend, load]);
+
+  // Saran alamat peserta dari buku alamat (sama seperti saran penerima email).
+  useEffect(() => {
+    if (!form) return;
+    Promise.resolve()
+      .then(() => backend.contacts())
+      .then((list) => setAddresses(list.flatMap((c) => c.emails.map((e) => e.value))))
+      .catch(() => {});
+  }, [backend, form !== null]);
+
+  // Esc menutup dialog yang terbuka tanpa diteruskan ke penangan global.
+  useEffect(() => {
+    if (!detail && !form) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      if (form) setForm(null); else setDetail(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [detail, form]);
+
+  // Rincian lengkap (peserta) untuk dialog detail.
+  useEffect(() => {
+    setDetailEvent(null);
+    if (!detail) return;
+    let live = true;
+    backend.getEvent(detail.eventId).then((ev) => { if (live) setDetailEvent(ev); }).catch(() => {});
+    return () => { live = false; };
+  }, [backend, detail]);
 
   const grid = useMemo(() => monthGrid(cursor.getFullYear(), cursor.getMonth()), [cursor]);
   const today = new Date();
@@ -80,20 +184,36 @@ export function Calendar({ backend }: { backend: Backend }) {
 
   const hariIni = perHari.get(toDateInput(selected)) ?? [];
 
-  function geser(bulan: number) {
-    setCursor(new Date(cursor.getFullYear(), cursor.getMonth() + bulan, 1));
+  function pilihTanggal(d: Date) {
+    setSelected(d);
+    setCursor(new Date(d.getFullYear(), d.getMonth(), 1));
   }
 
-  function formBaru(): FormState {
+  function geser(langkah: number) {
+    if (view === "month") {
+      setCursor(new Date(cursor.getFullYear(), cursor.getMonth() + langkah, 1));
+      return;
+    }
+    const hari = view === "week" ? 7 : 1;
+    pilihTanggal(new Date(selected.getFullYear(), selected.getMonth(), selected.getDate() + langkah * hari));
+  }
+
+  const unit = view === "month" ? "Bulan" : view === "week" ? "Minggu" : "Hari";
+  const days = view === "week" ? weekDays(selected) : [new Date(selected.getFullYear(), selected.getMonth(), selected.getDate())];
+  const judul = view === "month" ? formatMonthTitle(cursor)
+    : view === "day" ? selected.toLocaleDateString("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric" })
+    : `${days[0].getDate()} – ${days[6].toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })}`;
+
+  function formBaru(mulai?: Date): FormState {
     const tulis = calendars.find((c) => c.canWrite) ?? calendars[0];
-    const mulai = new Date(selected.getFullYear(), selected.getMonth(), selected.getDate(), 9, 0);
-    const selesai = new Date(mulai.getTime() + 60 * 60 * 1000);
+    const awal = mulai ?? new Date(selected.getFullYear(), selected.getMonth(), selected.getDate(), 9, 0);
+    const selesai = new Date(awal.getTime() + 60 * 60 * 1000);
     return {
       id: null,
       title: "",
       allDay: false,
-      startDate: toDateInput(mulai),
-      startTime: toTimeInput(mulai),
+      startDate: toDateInput(awal),
+      startTime: toTimeInput(awal),
       endDate: toDateInput(selesai),
       endTime: toTimeInput(selesai),
       location: "",
@@ -102,12 +222,35 @@ export function Calendar({ backend }: { backend: Backend }) {
       repeatCount: "",
       calendarId: tulis?.id ?? "",
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC",
+      attendees: "",
+      canEditAttendees: true,
+      alert: "",
     };
   }
 
-  function formUbah(occurrence: Occurrence) {
+  // Permintaan dari email (Lihat di kalender, Buat acara dari email). Tiap permintaan diproses sekali.
+  useEffect(() => {
+    if (!request || handled.current === request.seq) return;
+    handled.current = request.seq;
+    if (request.date) {
+      pilihTanggal(dariTeksLokal(request.date));
+      if (view === "month") setView("day");
+    }
+    if (request.draft) {
+      const now = new Date();
+      const jamBerikut = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours() + 1, 0);
+      setForm({ ...formBaru(jamBerikut), title: request.draft.title, description: request.draft.description.slice(0, 2000) });
+      setError("");
+    }
+    // formBaru memakai data terbaru saat permintaan datang; cukup bergantung pada permintaannya.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request]);
+
+  function formUbah(occurrence: Occurrence, ev: CalendarEvent | null) {
     const mulai = new Date(occurrence.startUtc);
     const selesai = new Date(occurrence.endUtc);
+    const rules = (ev?.rules ?? []) as { frequency?: string; count?: number | null }[];
+    const own = !ev?.organizerEmail || ev.organizerEmail.toLowerCase() === backend.account.toLowerCase();
     setForm({
       id: occurrence.eventId,
       title: occurrence.title,
@@ -116,12 +259,15 @@ export function Calendar({ backend }: { backend: Backend }) {
       startTime: toTimeInput(mulai),
       endDate: toDateInput(selesai),
       endTime: toTimeInput(selesai),
-      location: "",
-      description: "",
-      repeat: occurrence.recurring ? "weekly" : "none",
-      repeatCount: "",
+      location: ev?.location ?? "",
+      description: ev?.description ?? "",
+      repeat: rules[0]?.frequency ?? (occurrence.recurring ? "weekly" : "none"),
+      repeatCount: rules[0]?.count ? String(rules[0].count) : "",
       calendarId: occurrence.calendarId,
-      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC",
+      timeZone: ev?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC",
+      attendees: (ev?.participants ?? []).filter((p) => p.role !== "owner").map((p) => p.email).join(", "),
+      canEditAttendees: own,
+      alert: alertValue(ev),
     });
     setDetail(null);
     setError("");
@@ -153,6 +299,8 @@ export function Calendar({ backend }: { backend: Backend }) {
       allDay: form.allDay,
       repeat: form.repeat,
       repeatCount: form.repeatCount.trim() ? Number(form.repeatCount) : null,
+      attendees: form.canEditAttendees ? splitAttendees(form.attendees) : [],
+      alertMinutes: form.alert === "" ? null : Number(form.alert),
     };
     setBusy(true);
     setError("");
@@ -182,61 +330,107 @@ export function Calendar({ backend }: { backend: Backend }) {
     }
   }
 
+  async function impor(file: File) {
+    setNotice("");
+    setError("");
+    if (file.size > 2 * 1024 * 1024) {
+      setError("Berkas paling besar 2 MB");
+      return;
+    }
+    setBusy(true);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      const n = await backend.importIcs(btoa(bin));
+      setNotice(`${n} acara diimpor.`);
+      load();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  }
+
+  function bukaDetail(o: Occurrence) {
+    setDetail(o);
+    setConfirm(false);
+    setError("");
+  }
+
+  const peserta = (detailEvent?.participants ?? []).filter((p) => p.email);
+
   return (
     <section className="calendar" aria-label="Kalender">
       <div className="cal-main">
         <div className="bar">
-          <button className="btn-line" onClick={() => { setCursor(new Date(today.getFullYear(), today.getMonth(), 1)); setSelected(new Date()); }}>Hari ini</button>
-          <button className="icon-btn" aria-label="Bulan sebelumnya" onClick={() => geser(-1)}><IconChevronLeft size={17} /></button>
-          <button className="icon-btn" aria-label="Bulan berikutnya" onClick={() => geser(1)}><IconChevronRight size={17} /></button>
-          <h2 className="cal-title">{formatMonthTitle(cursor)}</h2>
+          <button className="btn-line" onClick={() => { const n = new Date(); setCursor(new Date(n.getFullYear(), n.getMonth(), 1)); setSelected(n); }}>Hari ini</button>
+          <button className="icon-btn" aria-label={`${unit} sebelumnya`} onClick={() => geser(-1)}><IconChevronLeft size={17} /></button>
+          <button className="icon-btn" aria-label={`${unit} berikutnya`} onClick={() => geser(1)}><IconChevronRight size={17} /></button>
+          <h2 className="cal-title">{judul}</h2>
           <span className="grow" />
+          <div className="cal-views" role="group" aria-label="Tampilan">
+            {VIEWS.map((v) => (
+              <button key={v.value} className={view === v.value ? "on" : ""} aria-pressed={view === v.value} onClick={() => setView(v.value)}>{v.text}</button>
+            ))}
+          </div>
+          <button className="icon-btn" aria-label="Impor .ics" title="Impor .ics" disabled={busy} onClick={() => fileRef.current?.click()}><IconFileImport size={17} /></button>
+          <input ref={fileRef} type="file" accept=".ics,text/calendar" hidden data-testid="ics-input"
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) void impor(f); }} />
           <button className="btn-dark" onClick={() => { setForm(formBaru()); setError(""); }}><IconPlus size={15} /> Acara baru</button>
         </div>
         {error && !form && !detail && <p className="error" role="alert">{error}</p>}
-        <div className="cal-weekdays">{WEEKDAYS.map((d) => <span key={d}>{d}</span>)}</div>
-        <div className="cal-grid">
-          {grid.map((day) => {
-            const list = perHari.get(toDateInput(day)) ?? [];
-            const luar = day.getMonth() !== cursor.getMonth();
-            return (
-              <div
-                key={toDateInput(day)}
-                role="button"
-                tabIndex={0}
-                className={`cal-cell ${luar ? "luar" : ""} ${isSameDay(day, today) ? "hari-ini" : ""} ${isSameDay(day, selected) ? "dipilih" : ""}`}
-                onClick={() => setSelected(day)}
-                onKeyDown={(e) => { if (e.key === "Enter") setSelected(day); }}
-                aria-label={day.toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })}
-              >
-                <span className="cal-date">{day.getDate()}</span>
-                {list.slice(0, 3).map((occurrence) => (
-                  <span key={`${occurrence.eventId}-${occurrence.localStart}`} className="cal-chip"
-                    role="button" tabIndex={0}
-                    onClick={(e) => { e.stopPropagation(); setDetail(occurrence); setConfirm(false); setError(""); }}
-                    onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); setDetail(occurrence); } }}>
-                    <span className="cal-dot" style={{ background: occurrence.color ?? "var(--accent)" }} />
-                    {!occurrence.allDay && <span className="cal-chip-time">{jam(occurrence)}</span>}
-                    <span className="cal-chip-title">{occurrence.title}</span>
-                  </span>
-                ))}
-                {list.length > 3 && <span className="cal-more">+{list.length - 3} lagi</span>}
-              </div>
-            );
-          })}
-        </div>
+        {notice && <p className="note" role="status">{notice}</p>}
+        {view === "month" ? (
+          <>
+            <div className="cal-weekdays">{WEEKDAYS.map((d) => <span key={d}>{d}</span>)}</div>
+            <div className="cal-grid">
+              {grid.map((day) => {
+                const list = perHari.get(toDateInput(day)) ?? [];
+                const luar = day.getMonth() !== cursor.getMonth();
+                return (
+                  <div
+                    key={toDateInput(day)}
+                    role="button"
+                    tabIndex={0}
+                    className={`cal-cell ${luar ? "luar" : ""} ${isSameDay(day, today) ? "hari-ini" : ""} ${isSameDay(day, selected) ? "dipilih" : ""}`}
+                    onClick={() => setSelected(day)}
+                    onKeyDown={(e) => { if (e.key === "Enter") setSelected(day); }}
+                    aria-label={day.toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })}
+                  >
+                    <span className="cal-date">{day.getDate()}</span>
+                    {list.slice(0, 3).map((occurrence) => (
+                      <span key={`${occurrence.eventId}-${occurrence.localStart}`} className="cal-chip"
+                        role="button" tabIndex={0}
+                        onClick={(e) => { e.stopPropagation(); bukaDetail(occurrence); }}
+                        onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); bukaDetail(occurrence); } }}>
+                        <span className="cal-dot" style={{ background: occurrence.color ?? "var(--accent)" }} />
+                        {!occurrence.allDay && <span className="cal-chip-time">{jam(occurrence)}</span>}
+                        <span className="cal-chip-title">{occurrence.title}</span>
+                      </span>
+                    ))}
+                    {list.length > 3 && <span className="cal-more">+{list.length - 3} lagi</span>}
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        ) : (
+          <WeekView days={days} events={events} onOpen={bukaDetail}
+            onSlot={(start) => { setForm(formBaru(start)); setError(""); }} />
+        )}
       </div>
 
       <aside className="cal-agenda" aria-label="Agenda hari terpilih">
         <h3>{selected.toLocaleDateString("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</h3>
         {hariIni.length === 0 && <p className="note">Tidak ada acara.</p>}
         {hariIni.map((occurrence) => (
-          <button key={`${occurrence.eventId}-${occurrence.localStart}`} className="cal-agenda-item"
-            onClick={() => { setDetail(occurrence); setConfirm(false); setError(""); }}>
+          <button key={`${occurrence.eventId}-${occurrence.localStart}`} className="cal-agenda-item" onClick={() => bukaDetail(occurrence)}>
             <span className="cal-dot" style={{ background: occurrence.color ?? "var(--accent)" }} />
             <span>
               <b>{occurrence.title}</b>
-              <small>{occurrence.allDay ? "Sepanjang hari" : `${jam(occurrence)} · ${new Date(occurrence.endUtc).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}`}</small>
+              <small>{occurrence.allDay ? "Sepanjang hari" : `${jam(occurrence)}–${hhmm(new Date(occurrence.endUtc))}`}</small>
             </span>
           </button>
         ))}
@@ -247,10 +441,24 @@ export function Calendar({ backend }: { backend: Backend }) {
           <div className="cal-dialog" role="dialog" aria-modal="true" aria-label="Rincian acara" onClick={(e) => e.stopPropagation()}>
             <h3>{detail.title}</h3>
             <p className="cal-line"><IconClock size={14} /> {rentangTeks(detail)}</p>
+            {detailEvent?.location && <p className="cal-line"><IconMapPin size={14} /> {detailEvent.location}</p>}
+            {peserta.length > 0 && (
+              <div className="cal-people" aria-label="Peserta">
+                <p className="cal-line"><IconUsers size={14} /> Peserta</p>
+                <ul>
+                  {peserta.map((p) => (
+                    <li key={p.id}>
+                      <span className="cal-person">{p.name || p.email}{p.role === "owner" && <small> · penyelenggara</small>}</span>
+                      <span className={`cal-status s-${p.status}`}>{STATUS_TEXT[p.status] ?? p.status}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {detail.recurring && <p className="note">Perubahan berlaku untuk seluruh seri.</p>}
             {error && <p className="error" role="alert">{error}</p>}
             <div className="cal-dialog-foot">
-              <button className="btn-line" onClick={() => formUbah(detail)}>Ubah</button>
+              <button className="btn-line" onClick={() => formUbah(detail, detailEvent)}>Ubah</button>
               {confirm ? (
                 <>
                   <span className="note">Yakin hapus?</span>
@@ -314,6 +522,19 @@ export function Calendar({ backend }: { backend: Backend }) {
               <input id="ev-loc" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} />
             </div>
             <div className="field">
+              <label htmlFor="ev-people">Peserta</label>
+              <input id="ev-people" list="ev-people-list" value={form.attendees} disabled={!form.canEditAttendees}
+                placeholder="alamat@contoh.co.id, dipisah koma"
+                onChange={(e) => setForm({ ...form, attendees: e.target.value })} />
+              <datalist id="ev-people-list">
+                {addresses.map((a) => {
+                  const sebelum = form.attendees.includes(",") ? form.attendees.slice(0, form.attendees.lastIndexOf(",") + 1) + " " : "";
+                  return <option key={a} value={`${sebelum}${a}`} />;
+                })}
+              </datalist>
+            </div>
+            <p className="note cal-hint">{form.canEditAttendees ? "Server yang akan mengirim undangan." : "Peserta diatur oleh penyelenggara."}</p>
+            <div className="field">
               <label htmlFor="ev-desc">Deskripsi</label>
               <textarea id="ev-desc" rows={3} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
             </div>
@@ -331,6 +552,12 @@ export function Calendar({ backend }: { backend: Backend }) {
                     onChange={(e) => setForm({ ...form, repeatCount: e.target.value })} />
                 </div>
               )}
+            </div>
+            <div className="field">
+              <label htmlFor="ev-alert">Pengingat</label>
+              <select id="ev-alert" value={form.alert} onChange={(e) => setForm({ ...form, alert: e.target.value })}>
+                {ALERT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.text}</option>)}
+              </select>
             </div>
             <div className="cal-row">
               <div className="field">
@@ -355,4 +582,3 @@ export function Calendar({ backend }: { backend: Backend }) {
     </section>
   );
 }
-

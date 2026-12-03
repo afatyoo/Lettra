@@ -114,11 +114,11 @@ export const messages: Message[] = [
     to: "Anda",
     subject: "Akses VPN untuk karyawan baru",
     preview: "Mohon dibuatkan akses VPN untuk dua karyawan baru mulai Senin.",
-    html: "<p>Mohon dibuatkan akses VPN untuk dua karyawan baru mulai Senin.</p><p>Andi</p>",
+    html: "<p>Mohon dibuatkan akses VPN untuk dua karyawan baru mulai Senin.</p><p>Sekalian saya undang ke rapat proyek Kamis, undangannya terlampir.</p><p>Andi</p>",
     date: at(5, 13, 20),
     unread: false,
     flagged: false,
-    attachments: [],
+    attachments: [{ name: "undangan.ics", size: "2 KB" }],
   },
   {
     id: "m6",

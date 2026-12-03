@@ -488,3 +488,43 @@ input, textarea { font: inherit; color: inherit; }
 .account-list-row .account-meta small { color: var(--text-3); font-size: 12px; }
 .account-list-row .btn-line, .account-list-row .btn-danger { width: auto; padding: 0 14px; }
 .tag-current { font-size: 11px; font-weight: 600; color: var(--accent); margin-left: 6px; }
+
+/* Kalender: pemilih tampilan, grid jam minggu/hari, peserta. */
+/* Anak grid .app: tanpa min-height 0 grid jam ikut memanjang dan tidak bisa digulir. */
+.calendar, .cal-main { min-height: 0; }
+.cal-views { display: inline-flex; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; }
+.cal-views button { border: 0; background: none; color: var(--text-2); font: inherit; font-size: 12px; padding: 5px 10px; cursor: pointer; white-space: nowrap; }
+.cal-views button + button { border-left: 1px solid var(--border); }
+.cal-views button.on { background: var(--selected); color: var(--text); font-weight: 600; }
+.week { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 6px 12px 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--surface); }
+.week-head, .week-allday { display: grid; grid-template-columns: 52px repeat(var(--week-cols), minmax(0, 1fr)); border-bottom: 1px solid var(--border); }
+.week-head span { padding: 6px 4px; font-size: 11px; color: var(--text-3); text-align: center; text-transform: uppercase; letter-spacing: 0.04em; white-space: nowrap; }
+.week-head span b { font-size: 14px; color: var(--text); margin-left: 2px; letter-spacing: 0; }
+.week-head span.hari-ini b { background: var(--accent); color: #fff; border-radius: 999px; padding: 0 6px; }
+.week-gutter-label { font-size: 10px; color: var(--text-3); padding: 4px; text-align: right; }
+.week-allday-cell { border-left: 1px solid var(--border); padding: 3px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.week-chip { border: 0; border-left: 3px solid var(--accent); background: var(--bg); color: var(--text); font: inherit; font-size: 11px; text-align: left; padding: 2px 5px; border-radius: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.week-body { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: 52px repeat(var(--week-cols), minmax(0, 1fr)); }
+.week-gutter span { display: block; font-size: 10px; color: var(--text-3); text-align: right; padding-right: 6px; transform: translateY(-6px); box-sizing: border-box; }
+.week-col { position: relative; border-left: 1px solid var(--border); background-image: repeating-linear-gradient(to bottom, transparent 0, transparent 47px, var(--border) 47px, var(--border) 48px); cursor: cell; min-width: 0; }
+.week-col.hari-ini { background-color: color-mix(in srgb, var(--accent) 5%, transparent); }
+.week-event { position: absolute; border: 0; border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--surface)); color: var(--text); border-radius: 5px; padding: 2px 5px; font: inherit; font-size: 11px; text-align: left; overflow: hidden; display: flex; flex-direction: column; cursor: pointer; box-sizing: border-box; }
+.week-event b { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.week-event small { color: var(--text-2); }
+.week-now { position: absolute; left: 0; right: 0; height: 2px; background: var(--danger); pointer-events: none; }
+.cal-hint { margin: -4px 0 0 104px; font-size: 12px; }
+.cal-people ul { list-style: none; margin: 4px 0 0; padding: 0 0 0 20px; display: flex; flex-direction: column; gap: 4px; }
+.cal-people li { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; }
+.cal-person { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-person small { color: var(--text-3); }
+.cal-status { flex: none; font-size: 12px; color: var(--text-2); }
+.cal-status.s-accepted { color: #2f8a4c; }
+.cal-status.s-declined { color: var(--danger); }
+
+/* Kartu undangan di atas badan email. */
+.invite { display: flex; gap: 12px; align-items: flex-start; margin: 0 0 14px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); }
+.invite > svg { flex: none; margin-top: 2px; color: var(--accent); }
+.invite-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--text-2); }
+.invite-main b { color: var(--text); font-size: 14px; }
+.invite-main .note, .invite-main .error { margin: 6px 0 0; }
+.invite-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
