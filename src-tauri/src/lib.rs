@@ -9,6 +9,7 @@ pub mod discovery;
 pub mod folders;
 pub mod identity;
 pub mod jmap;
+pub mod mail_remote;
 pub mod mailto;
 pub mod labels;
 pub mod ops;

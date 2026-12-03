@@ -12,7 +12,7 @@ use crate::sieve::Rule;
 use crate::search::SearchFilter;
 use crate::sieve_remote::SieveState;
 use crate::vacation::Vacation;
-use crate::{auth, calendar, contacts, discovery, folders, identity, jmap, labels, recurrence, sanitize, search, sieve_remote, sync, vacation};
+use crate::{auth, calendar, contacts, discovery, folders, identity, jmap, labels, recurrence, sanitize, search, sieve_remote, sync};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -546,42 +546,11 @@ pub fn action_bulk(app: AppHandle, state: State<'_, AppState>, kind: String, ids
     Ok(())
 }
 
-/// Kumpulkan id email pada satu folder, dipakai penandaan dan pengosongan.
-async fn folder_ids(s: &jmap::Session, filter: Value) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
-    loop {
-        let r = s
-            .call("Email/query", json!({ "filter": filter, "position": out.len(), "limit": bulk::CHUNK }))
-            .await
-            .map_err(|e| e.to_string())?;
-        let page: Vec<String> = r["ids"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
-        let got = page.len();
-        out.extend(page);
-        if got < bulk::CHUNK {
-            break;
-        }
-    }
-    Ok(out)
-}
-
 #[tauri::command]
 pub async fn mark_folder_read(app: AppHandle, state: State<'_, AppState>, mailbox: String) -> Result<u32, String> {
     let a = active(&state)?;
     let s = a.session().await?;
-    let filter = json!({ "operator": "AND", "conditions": [{ "inMailbox": mailbox }, { "notKeyword": "$seen" }] });
-    let ids = folder_ids(&s, filter).await?;
-    let mut total = 0u32;
-    for chunk in bulk::chunk_ids(&ids, bulk::CHUNK) {
-        let mut update = serde_json::Map::new();
-        for id in &chunk {
-            update.insert(id.clone(), json!({ "keywords/$seen": true }));
-        }
-        if update.is_empty() {
-            continue;
-        }
-        s.call("Email/set", json!({ "update": update })).await.map_err(|e| e.to_string())?;
-        total += chunk.len() as u32;
-    }
+    let total = crate::mail_remote::mark_folder_read(&s, &mailbox).await?;
     sync::run(&s, &a.db).await?;
     let _ = app.emit("changed", ());
     Ok(total)
@@ -599,12 +568,7 @@ pub async fn empty_folder(app: AppHandle, state: State<'_, AppState>, mailbox: S
     }
     let a = active(&state)?;
     let s = a.session().await?;
-    let ids = folder_ids(&s, json!({ "inMailbox": mailbox })).await?;
-    let mut total = 0u32;
-    for chunk in bulk::chunk_ids(&ids, bulk::CHUNK) {
-        s.call("Email/set", json!({ "destroy": chunk })).await.map_err(|e| e.to_string())?;
-        total += chunk.len() as u32;
-    }
+    let total = crate::mail_remote::empty_folder(&s, &mailbox).await?;
     sync::run(&s, &a.db).await?;
     let _ = app.emit("changed", ());
     Ok(total)
@@ -1084,38 +1048,7 @@ pub fn saved_search_delete(state: State<'_, AppState>, id: String) -> Result<(),
 /// Berhenti berlangganan sekali klik lewat POST List-Unsubscribe=One-Click.
 #[tauri::command]
 pub async fn unsubscribe(url: String, one_click: bool) -> Result<(), String> {
-    let parsed = url::Url::parse(&url).map_err(|_| "Alamat berhenti berlangganan tidak valid")?;
-    match parsed.scheme() {
-        "https" => {
-            if !one_click {
-                return Err("Tautan ini harus dibuka di browser".into());
-            }
-            // Alamat berasal dari header email dan dikendalikan pengirim: tolak yang mengarah ke
-            // jaringan lokal, lalu sematkan koneksi ke alamat yang sudah diperiksa.
-            let host = crate::safe_url::check_unsubscribe_url(&parsed)?;
-            let addrs = crate::safe_url::resolve_public(&host).await?;
-            let client = reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(std::time::Duration::from_secs(10))
-                .resolve_to_addrs(&host, &addrs)
-                .build()
-                .map_err(|e| e.to_string())?;
-            let r = client
-                .post(parsed.as_str())
-                .header("content-type", "application/x-www-form-urlencoded")
-                .body("List-Unsubscribe=One-Click")
-                .send()
-                .await
-                .map_err(|e| e.to_string())?;
-            if r.status().is_success() {
-                Ok(())
-            } else {
-                Err(format!("Server menjawab HTTP {}", r.status()))
-            }
-        }
-        "mailto" => Err("Tautan berhenti berlangganan lewat email".into()),
-        _ => Err("Jenis tautan ini tidak didukung".into()),
-    }
+    crate::mail_remote::unsubscribe(&url, one_click).await
 }
 
 #[tauri::command]
@@ -1149,42 +1082,18 @@ fn setting_on(a: &Active, key: &str, default: bool) -> bool {
     }
 }
 
-fn vacation_account(s: &jmap::Session) -> String {
-    s.account_for(jmap::VACATION).unwrap_or(&s.account_id).to_string()
-}
-
 #[tauri::command]
 pub async fn vacation_get(state: State<'_, AppState>) -> Result<Vacation, String> {
     let a = active(&state)?;
     let s = a.session().await?;
-    if !s.supports(jmap::VACATION) {
-        return Err("Server tidak mendukung balasan otomatis.".into());
-    }
-    let account = vacation_account(&s);
-    let r = s.call("VacationResponse/get", json!({ "accountId": account })).await?;
-    Ok(vacation::parse_vacation(&r))
+    crate::mail_remote::vacation_get(&s).await
 }
 
 #[tauri::command]
 pub async fn vacation_set(state: State<'_, AppState>, vacation: Vacation) -> Result<(), String> {
     let a = active(&state)?;
     let s = a.session().await?;
-    if !s.supports(jmap::VACATION) {
-        return Err("Server tidak mendukung balasan otomatis.".into());
-    }
-    vacation::validate(&vacation)?;
-    let account = vacation_account(&s);
-    let r = s
-        .call(
-            "VacationResponse/set",
-            json!({ "accountId": account, "update": { "singleton": vacation::build_update(&vacation) } }),
-        )
-        .await?;
-    if !r["notUpdated"].as_object().map(|m| m.is_empty()).unwrap_or(true) {
-        let detail = r["notUpdated"]["singleton"]["description"].as_str().unwrap_or("");
-        return Err(if detail.is_empty() { "Server menolak balasan otomatis".to_string() } else { detail.to_string() });
-    }
-    Ok(())
+    crate::mail_remote::vacation_set(&s, &vacation).await
 }
 
 /// Nama folder dari cache, dipakai untuk menolak perubahan pada folder sistem.
@@ -1196,14 +1105,9 @@ fn cached_folder(state: &State<'_, AppState>, id: &str) -> Result<Option<Mailbox
 
 #[tauri::command]
 pub async fn folder_create(app: AppHandle, state: State<'_, AppState>, name: String) -> Result<String, String> {
-    let name = folders::validate_folder_name(&name)?;
     let a = active(&state)?;
     let s = a.session().await?;
-    let r = s.call("Mailbox/set", json!({ "create": { "f": { "name": name } } })).await?;
-    let id = r["created"]["f"]["id"]
-        .as_str()
-        .ok_or_else(|| "Server tidak mengembalikan folder baru".to_string())?
-        .to_string();
+    let id = crate::mail_remote::folder_create(&s, &name).await?;
     sync::mailboxes(&s, &a.db).await?;
     let _ = app.emit("changed", ());
     Ok(id)
@@ -1211,18 +1115,13 @@ pub async fn folder_create(app: AppHandle, state: State<'_, AppState>, name: Str
 
 #[tauri::command]
 pub async fn folder_rename(app: AppHandle, state: State<'_, AppState>, id: String, name: String) -> Result<(), String> {
-    let name = folders::validate_folder_name(&name)?;
+    folders::validate_folder_name(&name)?;
     if cached_folder(&state, &id)?.and_then(|m| m.role).is_some() {
         return Err("Hanya folder buatan sendiri yang bisa diubah.".into());
     }
     let a = active(&state)?;
     let s = a.session().await?;
-    let r = s
-        .call("Mailbox/set", json!({ "update": { id.clone(): { "name": name } } }))
-        .await?;
-    if !r["notUpdated"].as_object().map(|m| m.is_empty()).unwrap_or(true) {
-        return Err("Server menolak perubahan nama folder".into());
-    }
+    crate::mail_remote::folder_rename(&s, &id, &name).await?;
     sync::mailboxes(&s, &a.db).await?;
     let _ = app.emit("changed", ());
     Ok(())
@@ -1235,15 +1134,7 @@ pub async fn folder_delete(app: AppHandle, state: State<'_, AppState>, id: Strin
     }
     let a = active(&state)?;
     let s = a.session().await?;
-    let r = s.call("Mailbox/set", json!({ "destroy": [id.clone()] })).await?;
-    if let Some(err) = r["notDestroyed"].get(&id) {
-        let kind = err["type"].as_str().unwrap_or_default();
-        return Err(if kind == "mailboxHasEmail" {
-            "Folder masih berisi email. Pindahkan atau hapus emailnya dulu.".into()
-        } else {
-            "Server menolak menghapus folder".to_string()
-        });
-    }
+    crate::mail_remote::folder_delete(&s, &id).await?;
     sync::mailboxes(&s, &a.db).await?;
     let _ = app.emit("changed", ());
     Ok(())
