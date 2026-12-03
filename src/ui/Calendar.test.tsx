@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { Backend, Calendar as Kalender, CalendarEvent, EventInput, Occurrence } from "../data/backend";
-import { Calendar } from "./Calendar";
+import { Calendar, splitAttendees, type CalendarRequest } from "./Calendar";
 import { formatMonthTitle, toDateInput } from "./calendarGrid";
 
 const kalender: Kalender[] = [
@@ -24,7 +24,7 @@ function occurrence(judul: string, tanggal: Date, jam: number): Occurrence {
   };
 }
 
-function setup(occurrences: Occurrence[] = []) {
+function setup(occurrences: Occurrence[] = [], extra: Partial<Backend> = {}, request: CalendarRequest | null = null) {
   const backend = {
     account: "budi@contoh.test",
     live: true,
@@ -35,12 +35,17 @@ function setup(occurrences: Occurrence[] = []) {
     saveEvent: vi.fn(async (input: EventInput) => ({ ...input, id: "ev9" }) as unknown as CalendarEvent),
     deleteEvent: vi.fn(async () => {}),
     subscribe: vi.fn(() => () => {}),
+    contacts: vi.fn(async () => [{ id: "k", name: "Sari", emails: [{ value: "sari@contoh.test" }], phones: [], organization: "", addressBookId: "b" }]),
+    importIcs: vi.fn(async () => 3),
+    ...extra,
   } as unknown as Backend;
-  render(<Calendar backend={backend} />);
+  render(<Calendar backend={backend} request={request} />);
   return backend;
 }
 
 describe("Calendar", () => {
+  beforeEach(() => localStorage.clear());
+
   it("menampilkan judul bulan dan nama hari", async () => {
     setup();
     const judul = formatMonthTitle(new Date());
@@ -113,5 +118,95 @@ describe("Calendar", () => {
     expect(backend.deleteEvent).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Ya, hapus" }));
     await waitFor(() => expect(backend.deleteEvent).toHaveBeenCalledWith("ev-Rapat satu"));
+  });
+
+  it("peserta dan pengingat ikut dikirim", async () => {
+    const backend = setup();
+    fireEvent.click(await screen.findByRole("button", { name: /Acara baru/i }));
+    fireEvent.change(screen.getByLabelText("Judul"), { target: { value: "Rapat tim" } });
+    fireEvent.change(screen.getByLabelText("Peserta"), { target: { value: "sari@contoh.test, budi@contoh.test" } });
+    fireEvent.change(screen.getByLabelText("Pengingat"), { target: { value: "15" } });
+    expect(screen.getByText("Server yang akan mengirim undangan.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Simpan" }));
+    await waitFor(() => expect(backend.saveEvent).toHaveBeenCalledTimes(1));
+    const dikirim = (backend.saveEvent as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(dikirim.attendees).toEqual(["sari@contoh.test", "budi@contoh.test"]);
+    expect(dikirim.alertMinutes).toBe(15);
+  });
+
+  it("tanpa pengingat mengirim null", async () => {
+    const backend = setup();
+    fireEvent.click(await screen.findByRole("button", { name: /Acara baru/i }));
+    fireEvent.change(screen.getByLabelText("Judul"), { target: { value: "X" } });
+    fireEvent.click(screen.getByRole("button", { name: "Simpan" }));
+    await waitFor(() => expect(backend.saveEvent).toHaveBeenCalled());
+    expect((backend.saveEvent as ReturnType<typeof vi.fn>).mock.calls[0][0].alertMinutes).toBeNull();
+  });
+
+  it("pilihan tampilan diingat dan memuat rentang minggu", async () => {
+    const backend = setup();
+    await waitFor(() => expect(backend.calendarRange).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Minggu" }));
+    expect(localStorage.getItem("lettra.calendarView")).toBe("week");
+    await waitFor(() => expect(document.querySelectorAll(".week-col")).toHaveLength(7));
+    const calls = (backend.calendarRange as ReturnType<typeof vi.fn>).mock.calls;
+    const [from, to] = calls[calls.length - 1];
+    expect((new Date(to).getTime() - new Date(from).getTime()) / 86400000).toBeCloseTo(7, 0);
+    expect(screen.getByRole("button", { name: "Minggu berikutnya" })).toBeTruthy();
+  });
+
+  it("tampilan tersimpan dipakai saat dibuka lagi", () => {
+    localStorage.setItem("lettra.calendarView", "day");
+    setup();
+    expect(document.querySelectorAll(".week-col")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Hari berikutnya" })).toBeTruthy();
+  });
+
+  it("detail menampilkan peserta dan statusnya, ubah mengisi peserta", async () => {
+    const ev = {
+      id: "ev-Rapat satu", calendarId: "cal1", title: "Rapat satu", description: "Catatan", location: "Ruang 1", start: "", timeZone: null,
+      duration: "PT1H", allDay: false, rules: [], excluded: [], overrides: null, organizerEmail: "budi@contoh.test",
+      participants: [
+        { id: "p1", name: "Budi", email: "budi@contoh.test", role: "owner", status: "accepted" },
+        { id: "p2", name: "", email: "sari@contoh.test", role: "attendee", status: "tentative" },
+      ],
+      alerts: [{ id: "a1", offsetSeconds: -600, absolute: null }],
+    } as CalendarEvent;
+    setup([occurrence("Rapat satu", new Date(), 9)], { getEvent: vi.fn(async () => ev) });
+    fireEvent.click((await screen.findAllByText("Rapat satu"))[0]);
+    expect(await screen.findByText("Mungkin")).toBeTruthy();
+    expect(screen.getByText("sari@contoh.test")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Ubah" }));
+    expect((screen.getByLabelText("Peserta") as HTMLInputElement).value).toBe("sari@contoh.test");
+    expect((screen.getByLabelText("Lokasi") as HTMLInputElement).value).toBe("Ruang 1");
+    expect((screen.getByLabelText("Pengingat") as HTMLSelectElement).value).toBe("10");
+  });
+
+  it("buat acara dari email membuka form terisi", async () => {
+    setup([], {}, { seq: 1, draft: { title: "Maintenance server", description: "Isi email" } });
+    expect(await screen.findByRole("dialog", { name: "Acara baru" })).toBeTruthy();
+    expect((screen.getByLabelText("Judul") as HTMLInputElement).value).toBe("Maintenance server");
+    expect((screen.getByLabelText("Deskripsi") as HTMLTextAreaElement).value).toBe("Isi email");
+    expect((screen.getByLabelText("Jam mulai") as HTMLInputElement).value).toMatch(/:00$/);
+  });
+
+  it("Esc menutup form", async () => {
+    setup();
+    fireEvent.click(await screen.findByRole("button", { name: /Acara baru/i }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("impor .ics mengirim base64 dan menampilkan jumlah", async () => {
+    const backend = setup();
+    const input = screen.getByTestId("ics-input") as HTMLInputElement;
+    const file = new File(["BEGIN:VCALENDAR"], "a.ics", { type: "text/calendar" });
+    fireEvent.change(input, { target: { files: [file] } });
+    await waitFor(() => expect(backend.importIcs).toHaveBeenCalledWith(btoa("BEGIN:VCALENDAR")));
+    expect(await screen.findByText("3 acara diimpor.")).toBeTruthy();
+  });
+
+  it("splitAttendees", () => {
+    expect(splitAttendees(" a@x.test, ;b@y.test\n")).toEqual(["a@x.test", "b@y.test"]);
   });
 });

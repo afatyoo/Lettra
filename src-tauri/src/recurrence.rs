@@ -276,6 +276,7 @@ mod tests {
             rules,
             excluded: Vec::new(),
             overrides: serde_json::Value::Null,
+            ..Default::default()
         }
     }
 

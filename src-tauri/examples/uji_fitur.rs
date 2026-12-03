@@ -96,7 +96,7 @@ async fn main() {
     let besok = (Utc::now() + Duration::days(1)).format("%Y-%m-%dT10:00:00").to_string();
     let ev = calendar::save(&s, &db, &calacc, &calendar::EventInput {
         id: None, calendar_id: cal.clone(), title: "Standup uji".into(), description: "".into(), location: "Ruang A".into(),
-        start: besok.clone(), time_zone: Some("Asia/Jakarta".into()), duration: "PT30M".into(), all_day: false, repeat: "weekly".into(), repeat_count: Some(3),
+        start: besok.clone(), time_zone: Some("Asia/Jakarta".into()), duration: "PT30M".into(), all_day: false, repeat: "weekly".into(), repeat_count: Some(3), ..Default::default()
     }).await;
     h.cek("buat acara mingguan 3 kali", ev.is_ok(), format!("{ev:?}"));
     if let Ok(e) = &ev {
@@ -110,7 +110,7 @@ async fn main() {
         }
         let ubah = calendar::save(&s, &db, &calacc, &calendar::EventInput {
             id: Some(e.id.clone()), calendar_id: cal.clone(), title: "Standup diubah".into(), description: "catatan".into(), location: "".into(),
-            start: besok.clone(), time_zone: Some("Asia/Jakarta".into()), duration: "PT45M".into(), all_day: false, repeat: "none".into(), repeat_count: None,
+            start: besok.clone(), time_zone: Some("Asia/Jakarta".into()), duration: "PT45M".into(), all_day: false, repeat: "none".into(), repeat_count: None, ..Default::default()
         }).await;
         h.cek("ubah acara (judul, durasi, tidak berulang)", ubah.as_ref().map(|x| x.title == "Standup diubah" && x.duration == "PT45M" && x.rules.is_empty()).unwrap_or(false), format!("{ubah:?}"));
         let d = calendar::delete(&s, &db, &calacc, &e.id).await;
@@ -119,7 +119,7 @@ async fn main() {
     let tgl = (Utc::now() + Duration::days(3)).format("%Y-%m-%dT00:00:00").to_string();
     let sehari = calendar::save(&s, &db, &calacc, &calendar::EventInput {
         id: None, calendar_id: cal, title: "Libur uji".into(), description: "".into(), location: "".into(),
-        start: tgl, time_zone: None, duration: "P1D".into(), all_day: true, repeat: "none".into(), repeat_count: None,
+        start: tgl, time_zone: None, duration: "P1D".into(), all_day: true, repeat: "none".into(), repeat_count: None, ..Default::default()
     }).await;
     h.cek("buat acara seharian", sehari.as_ref().map(|x| x.all_day).unwrap_or(false), format!("{sehari:?}"));
     if let Ok(e) = &sehari {

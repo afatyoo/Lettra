@@ -7,7 +7,7 @@ import type { AccountInfo, Backend, Capabilities, Email, LabelDef, Opened, Saved
 import { Composer, draftKey, emptyDraft, escapeHtml, type Draft } from "./Composer";
 import { Avatar, Reader } from "./Reader";
 import { Contacts } from "./Contacts";
-import { Calendar } from "./Calendar";
+import { Calendar, type CalendarRequest } from "./Calendar";
 import { FolderRow } from "./FolderRow";
 import { Toast } from "./Toast";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
@@ -54,6 +54,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const [syncing, setSyncing] = useState(false);
   const [limit, setLimit] = useState(500);
   const [section, setSection] = useState<"mail" | "contacts" | "calendar">("mail");
+  // Permintaan dari email ke kalender: lompat ke tanggal, atau buka form acara terisi.
+  const [calendarRequest, setCalendarRequest] = useState<CalendarRequest | null>(null);
   const [caps, setCaps] = useState<Capabilities | null>(null);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolder, setNewFolder] = useState("");
@@ -505,7 +507,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
       {section === "contacts" ? (
         <Contacts backend={backend} onCompose={(email) => { setSection("mail"); setDraft({ ...emptyDraft, to: email, html: signatureHtml() }); }} />
       ) : section === "calendar" ? (
-        <Calendar backend={backend} />
+        <Calendar backend={backend} request={calendarRequest} />
       ) : (
         <>
           <section className="list" aria-label="Daftar email">
@@ -668,7 +670,9 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
           </div>
         ) : selected ? (
           <Reader key={selected.id} backend={backend} email={selected} thread={thread} onSelect={open}
-            onStar={() => act("flag", selected, !selected.flagged)} onLoaded={setContent} />
+            onStar={() => act("flag", selected, !selected.flagged)} onLoaded={setContent}
+            onShowCalendar={(dateLocal) => { setCalendarRequest({ date: dateLocal, seq: Date.now() }); setSection("calendar"); }}
+            onCreateEvent={(d) => { setCalendarRequest({ draft: d, seq: Date.now() }); setSection("calendar"); }} />
         ) : (
           <div className="placeholder"><div><IconMail size={44} stroke={1.2} /><p>Pilih email untuk dibaca</p></div></div>
         )}

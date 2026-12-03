@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { IconAlertTriangle, IconDownload, IconEye, IconFile, IconPrinter, IconStar } from "@tabler/icons-react";
 import { ImagePreview } from "./ImagePreview";
+import { Invitation } from "./Invitation";
 import { SourceDialog } from "./SourceDialog";
 import { assessLink } from "./linkSafety";
 import type { EmailSource, Preview } from "../data/backend";
@@ -14,8 +15,10 @@ export function Avatar({ name, size = 32 }: { name: string; size?: number }) {
 
 const sizeLabel = (n: number) => (n > 1024 * 1024 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
-export function Reader({ backend, email, thread, onSelect, onStar, onLoaded }: {
+export function Reader({ backend, email, thread, onSelect, onStar, onLoaded, onShowCalendar, onCreateEvent }: {
   backend: Backend; email: Email; thread: Email[]; onSelect: (m: Email) => void; onStar: () => void; onLoaded: (o: Opened | null) => void;
+  onShowCalendar?: (dateLocal: string) => void;
+  onCreateEvent?: (draft: { title: string; description: string }) => void;
 }) {
   const [content, setContent] = useState<Opened | null>(null);
   const [remote, setRemote] = useState(false);
@@ -83,6 +86,9 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded }: {
           setNote("Menyimpan .eml…");
           backend.saveEml(email.id).then((p) => setNote(`Disimpan di ${p}`)).catch((e) => setNote(String(e)));
         }}>Simpan .eml</button>
+        {onCreateEvent && (
+          <button className="link" onClick={() => onCreateEvent({ title: email.subject, description: (content?.text || email.preview).slice(0, 2000) })}>Buat acara dari email</button>
+        )}
         {content && content.attachments.filter((a) => !a.cid).length >= 2 && (
           <button className="link" onClick={() => {
             setNote("Menyimpan lampiran…");
@@ -144,6 +150,9 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded }: {
           }}>Selalu tampilkan dari pengirim ini</button>
         </p>
       )}
+      {content?.invitations?.map((inv) => (
+        <Invitation key={inv.blobId} backend={backend} invitation={inv} onShowCalendar={onShowCalendar} />
+      ))}
       {content ? <MailFrame html={content.html} allowRemote={remote} onOpenLink={(url) => {
         const verdict = assessLink("", url);
         if (verdict.level === "warn") { setConfirmLink(url); return; }

@@ -6,6 +6,11 @@ import {
   monthGrid,
   monthRangeUtc,
   toDateInput,
+  weekDays,
+  weekRangeUtc,
+  dayRangeUtc,
+  layoutDay,
+  floorHalfHour,
 } from "./calendarGrid";
 
 describe("monthGrid", () => {
@@ -62,5 +67,77 @@ describe("minutesToDuration", () => {
     expect(minutesToDuration(45)).toBe("PT45M");
     expect(minutesToDuration(1440)).toBe("P1D");
     expect(minutesToDuration(1560)).toBe("P1DT2H");
+  });
+});
+
+const lokal = (y: number, m: number, d: number, h = 0, min = 0) => new Date(y, m, d, h, min);
+const ev = (id: string, s: Date, e: Date, allDay = false) => ({ id, startUtc: s.toISOString(), endUtc: e.toISOString(), allDay });
+
+describe("weekDays dan rentang", () => {
+  it("minggu Senin pertama, melewati batas bulan", () => {
+    const days = weekDays(lokal(2026, 11, 31));
+    expect(days.map(toDateInput)).toEqual(["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02", "2027-01-03"]);
+    expect(weekDays(lokal(2027, 0, 3))[0].getDate()).toBe(28);
+  });
+
+  it("rentang minggu dan hari menutupi hari lokal", () => {
+    const w = weekRangeUtc(lokal(2026, 11, 3));
+    expect(w.from).toBe(lokal(2026, 10, 30).toISOString());
+    expect(w.to).toBe(lokal(2026, 11, 7).toISOString());
+    const d = dayRangeUtc(lokal(2026, 11, 3, 15));
+    expect(d.from).toBe(lokal(2026, 11, 3).toISOString());
+    expect(d.to).toBe(lokal(2026, 11, 4).toISOString());
+  });
+});
+
+describe("layoutDay", () => {
+  const hari = lokal(2026, 11, 3);
+
+  it("tanpa tumpang tindih satu kolom", () => {
+    const { timed } = layoutDay([ev("a", lokal(2026, 11, 3, 9), lokal(2026, 11, 3, 10)), ev("b", lokal(2026, 11, 3, 10), lokal(2026, 11, 3, 11))], hari);
+    expect(timed.map((p) => [p.item.id, p.top, p.height, p.column, p.columns])).toEqual([["a", 540, 60, 0, 1], ["b", 600, 60, 0, 1]]);
+  });
+
+  it("dua acara bertumpuk berbagi dua kolom", () => {
+    const { timed } = layoutDay([ev("a", lokal(2026, 11, 3, 9), lokal(2026, 11, 3, 11)), ev("b", lokal(2026, 11, 3, 10), lokal(2026, 11, 3, 12))], hari);
+    expect(timed.map((p) => [p.item.id, p.column, p.columns])).toEqual([["a", 0, 2], ["b", 1, 2]]);
+  });
+
+  it("rantai tiga: kolom bebas dipakai ulang", () => {
+    const { timed } = layoutDay([
+      ev("a", lokal(2026, 11, 3, 9), lokal(2026, 11, 3, 10)),
+      ev("b", lokal(2026, 11, 3, 9, 30), lokal(2026, 11, 3, 11)),
+      ev("c", lokal(2026, 11, 3, 10, 15), lokal(2026, 11, 3, 12)),
+    ], hari);
+    const by = Object.fromEntries(timed.map((p) => [p.item.id, p]));
+    expect(by.a.column).toBe(0);
+    expect(by.b.column).toBe(1);
+    expect(by.c.column).toBe(0);
+    expect(timed.every((p) => p.columns === 2)).toBe(true);
+  });
+
+  it("acara melewati tengah malam dipotong ke hari itu", () => {
+    const { timed } = layoutDay([ev("a", lokal(2026, 11, 2, 22), lokal(2026, 11, 3, 2)), ev("b", lokal(2026, 11, 3, 23), lokal(2026, 11, 4, 1))], hari);
+    expect(timed[0].top).toBe(0);
+    expect(timed[0].height).toBe(120);
+    expect(timed[1].top).toBe(1380);
+    expect(timed[1].height).toBe(60);
+  });
+
+  it("tinggi minimum 20 menit dan acara seharian dipisah", () => {
+    const { timed, allDay } = layoutDay([
+      ev("a", lokal(2026, 11, 3, 9), lokal(2026, 11, 3, 9, 5)),
+      ev("libur", lokal(2026, 11, 3), lokal(2026, 11, 4), true),
+      ev("kemarin", lokal(2026, 11, 2, 8), lokal(2026, 11, 2, 9)),
+    ], hari);
+    expect(timed).toHaveLength(1);
+    expect(timed[0].height).toBe(20);
+    expect(allDay.map((a) => a.id)).toEqual(["libur"]);
+  });
+
+  it("floorHalfHour", () => {
+    expect(toDateInput(floorHalfHour(lokal(2026, 11, 3, 9, 47)))).toBe("2026-12-03");
+    expect(floorHalfHour(lokal(2026, 11, 3, 9, 47)).getMinutes()).toBe(30);
+    expect(floorHalfHour(lokal(2026, 11, 3, 9, 12)).getMinutes()).toBe(0);
   });
 });

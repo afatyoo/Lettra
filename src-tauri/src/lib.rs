@@ -9,6 +9,7 @@ pub mod desktop;
 pub mod discovery;
 pub mod folders;
 pub mod identity;
+pub mod invitation;
 pub mod jmap;
 pub mod mail_remote;
 pub mod mailto;
@@ -16,6 +17,7 @@ pub mod labels;
 pub mod ops;
 pub mod quota;
 pub mod recurrence;
+pub mod reminders;
 pub mod sieve;
 pub mod sieve_remote;
 pub mod safe_url;
@@ -70,6 +72,8 @@ pub fn run() {
             commands::event_get,
             commands::event_save,
             commands::event_delete,
+            commands::invitation_respond,
+            commands::import_ics_data,
             commands::vacation_get,
             commands::vacation_set,
             commands::folder_create,

@@ -49,4 +49,11 @@ describe("penjaga tata letak", () => {
     expect(Number(label![1])).toBeGreaterThanOrEqual(76);
     expect(css).toMatch(/\.account-row > input \{[^}]*min-width: 0/);
   });
+  it("Kalender boleh menyusut supaya grid jam minggu/hari bisa digulir", () => {
+    // Tanpa min-height 0 wadah kalender ikut setinggi 24 jam dan seluruh halaman memanjang.
+    const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+    expect(css).toMatch(/\.calendar, \.cal-main \{[^}]*min-height: 0/);
+    expect(css).toMatch(/\.week-body \{[^}]*overflow-y: auto/);
+    expect(css).toMatch(/\.cal-views button \{[^}]*white-space: nowrap/);
+  });
 });

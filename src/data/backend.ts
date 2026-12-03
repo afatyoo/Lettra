@@ -11,7 +11,10 @@ export type Email = {
 };
 
 export type Attachment = { blobId: string; name: string; mime: string; size: number; cid?: string };
-export type Opened = { html: string; text: string; links: string[]; hasRemote: boolean; attachments: Attachment[]; messageId: string; receiptRequested?: boolean; unsubscribe?: { url: string; oneClick: boolean } | null; linkPairs?: { text: string; href: string }[] };
+export type Opened = { html: string; text: string; links: string[]; hasRemote: boolean; attachments: Attachment[]; messageId: string; receiptRequested?: boolean; unsubscribe?: { url: string; oneClick: boolean } | null; linkPairs?: { text: string; href: string }[]; invitations?: InvitationInfo[] };
+export type InvitationInfo = { blobId: string; uid: string; title: string; startLocal: string; timeZone: string | null; duration: string; allDay: boolean; location: string; organizer: string; method: string; myStatus: string | null; myParticipantId: string | null; alreadyInCalendar: boolean; eventId: string | null; error: string | null };
+export type Participant = { id: string; name: string; email: string; role: "owner" | "attendee" | string; status: string };
+export type EventAlert = { id: string; offsetSeconds: number; absolute: string | null };
 export type Pending = { id: number; to: string; subject: string; error: string | null };
 export type View = { mailbox: string | null; starred?: boolean; label?: string };
 export type Snapshot = { folders: Folder[]; emails: Email[]; outbox: Pending[]; addresses: string[] };
@@ -21,8 +24,8 @@ export type Contact = { id: string; uid?: string; name: string; emails: Labeled[
 export type ContactInput = { id?: string | null; name: string; emails: Labeled[]; phones: Labeled[]; organization: string };
 export type Calendar = { id: string; name: string; color: string | null; isDefault: boolean; isVisible: boolean; canWrite: boolean };
 export type Occurrence = { eventId: string; calendarId: string; title: string; startUtc: string; endUtc: string; allDay: boolean; color: string | null; recurring: boolean; localStart: string };
-export type EventInput = { id?: string | null; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; repeat: string; repeatCount: number | null };
-export type CalendarEvent = { id: string; uid?: string; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; rules: unknown[]; excluded: string[]; overrides: unknown };
+export type EventInput = { id?: string | null; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; repeat: string; repeatCount: number | null; attendees?: string[]; alertMinutes?: number | null };
+export type CalendarEvent = { id: string; uid?: string; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; rules: unknown[]; excluded: string[]; overrides: unknown; participants?: Participant[]; organizerEmail?: string; alerts?: EventAlert[] };
 export type Vacation = { enabled: boolean; fromDate: string | null; toDate: string | null; subject: string; textBody: string };
 export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean; sieve?: boolean };
 export type RuleCondition =
@@ -80,6 +83,10 @@ export interface Backend {
   getEvent(id: string): Promise<CalendarEvent>;
   saveEvent(input: EventInput): Promise<CalendarEvent>;
   deleteEvent(id: string): Promise<void>;
+  /** Jawab undangan di email: accepted, tentative, declined. */
+  invitationRespond(blobId: string, status: string): Promise<CalendarEvent>;
+  /** Impor isi berkas .ics (base64). Mengembalikan jumlah acara yang dibuat. */
+  importIcs(dataBase64: string): Promise<number>;
   vacation(): Promise<Vacation>;
   setVacation(value: Vacation): Promise<void>;
   createFolder(name: string): Promise<string>;
@@ -161,6 +168,8 @@ export function liveBackend(account: string, server?: string): Backend {
     getEvent: (id) => invoke("event_get", { id }),
     saveEvent: (input) => invoke("event_save", { input }),
     deleteEvent: (id) => invoke("event_delete", { id }),
+    invitationRespond: (blobId, status) => invoke("invitation_respond", { blobId, status }),
+    importIcs: (dataBase64) => invoke("import_ics_data", { dataBase64 }),
     vacation: () => invoke("vacation_get"),
     setVacation: (vacation) => invoke("vacation_set", { vacation }),
     createFolder: (name) => invoke("folder_create", { name }),
@@ -319,6 +328,17 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     return out.sort((a, b) => a.startUtc.localeCompare(b.startUtc));
   };
 
+  const demoInvitation = (blobId: string): InvitationInfo => {
+    const uid = "rapat-proyek@contoh.test";
+    const ev = demoEvents.find((e) => e.uid === uid);
+    const me = ev?.participants?.find((p) => p.id === "me");
+    return {
+      blobId, uid, title: "Rapat proyek Lettra", startLocal: "2026-12-10T09:00:00", timeZone: "Asia/Jakarta", duration: "PT1H", allDay: false,
+      location: "Ruang 3", organizer: "budi@contoh.test", method: "request", myStatus: me?.status ?? "needs-action", myParticipantId: "me",
+      alreadyInCalendar: !!ev, eventId: ev?.id ?? null, error: null,
+    };
+  };
+
   const searchContacts = (query?: string) => {
     const q = (query ?? "").trim().toLowerCase();
     const list = [...contacts].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
@@ -353,6 +373,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
       return {
         html: m.html, text: m.preview, links: [], hasRemote: false, messageId: "",
         attachments: m.attachments.map((a) => ({ blobId: a.name, name: a.name, mime: "", size: parseInt(a.size, 10) * 1024 })),
+        invitations: m.attachments.filter((a) => a.name.toLowerCase().endsWith(".ics")).map((a) => demoInvitation(a.name)),
       };
     },
     async action(kind, id, value, mailbox) {
@@ -390,12 +411,37 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
         start: input.start, timeZone: input.timeZone, duration: input.duration, allDay: input.allDay,
         rules: input.repeat === "none" ? [] : [{ frequency: input.repeat, count: input.repeatCount }],
         excluded: [], overrides: null,
+        participants: (input.attendees ?? []).length > 0
+          ? [{ id: "p1", name: "", email: account, role: "owner", status: "accepted" }, ...(input.attendees ?? []).map((email, i) => ({ id: `p${i + 2}`, name: "", email, role: "attendee", status: "needs-action" }))]
+          : demoEvents.find((e) => e.id === id)?.participants ?? [],
+        organizerEmail: account,
+        alerts: input.alertMinutes == null ? [] : [{ id: "a1", offsetSeconds: -input.alertMinutes * 60, absolute: null }],
       };
       demoEvents = demoEvents.some((e) => e.id === id) ? demoEvents.map((e) => (e.id === id ? saved : e)) : [...demoEvents, saved];
       changed();
       return saved;
     },
     async deleteEvent(id) { demoEvents = demoEvents.filter((e) => e.id !== id); changed(); },
+    async invitationRespond(blobId, status) {
+      if (!["accepted", "tentative", "declined"].includes(status)) throw "Jawaban tidak dikenal";
+      const inv = demoInvitation(blobId);
+      let ev = demoEvents.find((e) => e.uid === inv.uid);
+      if (!ev) {
+        ev = { id: `ev${demoEvents.length + 1}`, uid: inv.uid, calendarId: "cal1", title: inv.title, description: "", location: inv.location,
+          start: inv.startLocal, timeZone: inv.timeZone, duration: inv.duration, allDay: false, rules: [], excluded: [], overrides: null,
+          organizerEmail: "budi@contoh.test",
+          participants: [{ id: "o", name: "Budi", email: "budi@contoh.test", role: "owner", status: "accepted" }, { id: "me", name: "", email: account, role: "attendee", status: "needs-action" }] };
+        demoEvents = [...demoEvents, ev];
+      }
+      const updated: CalendarEvent = { ...ev, participants: (ev.participants ?? []).map((p) => (p.id === "me" ? { ...p, status } : p)) };
+      demoEvents = demoEvents.map((e) => (e.id === updated.id ? updated : e));
+      changed();
+      return updated;
+    },
+    async importIcs(dataBase64) {
+      if (!dataBase64) throw "Berkas kosong";
+      return 0;
+    },
     async vacation() { return { ...demoVacation }; },
     async setVacation(value) { demoVacation = { ...value }; },
     async createFolder(name) {
