@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { IconMail } from "@tabler/icons-react";
+import { LettraMark } from "./LettraMark";
 
 export function Login({ onLogin, onDemo, initialError }: {
   initialError?: string;
@@ -29,7 +29,7 @@ export function Login({ onLogin, onDemo, initialError }: {
   return (
     <div className="login">
       <form className="login-card" onSubmit={submit}>
-        <div className="logo"><IconMail size={24} /></div>
+        <div className="logo"><LettraMark size={22} /></div>
         <h1>Masuk ke Lettra</h1>
         <p>Login dilanjutkan di browser.</p>
         <label className="login-field"><span>Alamat email</span>

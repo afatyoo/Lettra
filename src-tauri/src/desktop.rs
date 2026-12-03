@@ -80,7 +80,10 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "quit" => app.exit(0),
             _ => {}
         });
-    if let Some(icon) = app.default_window_icon() {
+    if cfg!(target_os = "macos") {
+        // Gambar templat: glif hitam transparan, macOS yang mewarnai sesuai tema bilah menu.
+        builder = builder.icon(tauri::include_image!("icons/tray.png")).icon_as_template(true);
+    } else if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }
     if cfg!(target_os = "macos") {
