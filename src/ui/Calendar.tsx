@@ -6,6 +6,7 @@ import {
 } from "./calendarGrid";
 import { WeekView } from "./WeekView";
 import { STATUS_TEXT } from "./Invitation";
+import { locale, t } from "../i18n";
 
 /** Permintaan dari layar email: lompat ke tanggal, atau buka form acara yang sudah terisi. */
 export type CalendarRequest = { seq: number; date?: string; draft?: { title: string; description: string } };
@@ -69,8 +70,8 @@ function jam(occurrence: Occurrence): string {
 function rentangTeks(occurrence: Occurrence): string {
   const mulai = new Date(occurrence.startUtc);
   const selesai = new Date(occurrence.endUtc);
-  const tanggal = mulai.toLocaleDateString("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
-  if (occurrence.allDay) return `${tanggal} · sepanjang hari`;
+  const tanggal = mulai.toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  if (occurrence.allDay) return t("{tanggal} · sepanjang hari", { tanggal });
   const akhir = hhmm(selesai);
   return `${tanggal} · ${jam(occurrence)}–${akhir}`;
 }
@@ -198,11 +199,11 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
     pilihTanggal(new Date(selected.getFullYear(), selected.getMonth(), selected.getDate() + langkah * hari));
   }
 
-  const unit = view === "month" ? "Bulan" : view === "week" ? "Minggu" : "Hari";
+  const unit = view === "month" ? t("Bulan") : view === "week" ? t("Minggu") : t("Hari");
   const days = view === "week" ? weekDays(selected) : [new Date(selected.getFullYear(), selected.getMonth(), selected.getDate())];
   const judul = view === "month" ? formatMonthTitle(cursor)
-    : view === "day" ? selected.toLocaleDateString("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric" })
-    : `${days[0].getDate()} – ${days[6].toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })}`;
+    : view === "day" ? selected.toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long", year: "numeric" })
+    : `${days[0].getDate()} – ${days[6].toLocaleDateString(locale(), { day: "numeric", month: "long", year: "numeric" })}`;
 
   function formBaru(mulai?: Date): FormState {
     const tulis = calendars.find((c) => c.canWrite) ?? calendars[0];
@@ -280,11 +281,11 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
     const mulai = new Date(`${form.startDate}T${jamMulai}:00`).getTime();
     const selesai = new Date(`${form.endDate}T${jamSelesai}:00`).getTime();
     if (!Number.isFinite(mulai) || !Number.isFinite(selesai)) {
-      setError("Tanggal atau waktu tidak valid");
+      setError(t("Tanggal atau waktu tidak valid"));
       return;
     }
     if (selesai <= mulai) {
-      setError("Waktu selesai harus setelah waktu mulai.");
+      setError(t("Waktu selesai harus setelah waktu mulai."));
       return;
     }
     const input: EventInput = {
@@ -334,7 +335,7 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
     setNotice("");
     setError("");
     if (file.size > 2 * 1024 * 1024) {
-      setError("Berkas paling besar 2 MB");
+      setError(t("Berkas paling besar 2 MB"));
       return;
     }
     setBusy(true);
@@ -343,7 +344,7 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
       let bin = "";
       for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
       const n = await backend.importIcs(btoa(bin));
-      setNotice(`${n} acara diimpor.`);
+      setNotice(t("{n} acara diimpor.", { n }));
       load();
     } catch (e) {
       setError(String(e));
@@ -362,29 +363,29 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
   const peserta = (detailEvent?.participants ?? []).filter((p) => p.email);
 
   return (
-    <section className="calendar" aria-label="Kalender">
+    <section className="calendar" aria-label={t("Kalender")}>
       <div className="cal-main">
         <div className="bar">
-          <button className="btn-line" onClick={() => { const n = new Date(); setCursor(new Date(n.getFullYear(), n.getMonth(), 1)); setSelected(n); }}>Hari ini</button>
-          <button className="icon-btn" aria-label={`${unit} sebelumnya`} onClick={() => geser(-1)}><IconChevronLeft size={17} /></button>
-          <button className="icon-btn" aria-label={`${unit} berikutnya`} onClick={() => geser(1)}><IconChevronRight size={17} /></button>
+          <button className="btn-line" onClick={() => { const n = new Date(); setCursor(new Date(n.getFullYear(), n.getMonth(), 1)); setSelected(n); }}>{t("Hari ini")}</button>
+          <button className="icon-btn" aria-label={t("{unit} sebelumnya", { unit })} onClick={() => geser(-1)}><IconChevronLeft size={17} /></button>
+          <button className="icon-btn" aria-label={t("{unit} berikutnya", { unit })} onClick={() => geser(1)}><IconChevronRight size={17} /></button>
           <h2 className="cal-title">{judul}</h2>
           <span className="grow" />
-          <div className="cal-views" role="group" aria-label="Tampilan">
+          <div className="cal-views" role="group" aria-label={t("Tampilan")}>
             {VIEWS.map((v) => (
-              <button key={v.value} className={view === v.value ? "on" : ""} aria-pressed={view === v.value} onClick={() => setView(v.value)}>{v.text}</button>
+              <button key={v.value} className={view === v.value ? "on" : ""} aria-pressed={view === v.value} onClick={() => setView(v.value)}>{t(v.text)}</button>
             ))}
           </div>
-          <button className="icon-btn" aria-label="Impor .ics" title="Impor .ics" disabled={busy} onClick={() => fileRef.current?.click()}><IconFileImport size={17} /></button>
+          <button className="icon-btn" aria-label={t("Impor .ics")} title={t("Impor .ics")} disabled={busy} onClick={() => fileRef.current?.click()}><IconFileImport size={17} /></button>
           <input ref={fileRef} type="file" accept=".ics,text/calendar" hidden data-testid="ics-input"
             onChange={(e) => { const f = e.target.files?.[0]; if (f) void impor(f); }} />
-          <button className="btn-dark" onClick={() => { setForm(formBaru()); setError(""); }}><IconPlus size={15} /> Acara baru</button>
+          <button className="btn-dark" onClick={() => { setForm(formBaru()); setError(""); }}><IconPlus size={15} /> {" "}{t("Acara baru")}</button>
         </div>
         {error && !form && !detail && <p className="error" role="alert">{error}</p>}
         {notice && <p className="note" role="status">{notice}</p>}
         {view === "month" ? (
           <>
-            <div className="cal-weekdays">{WEEKDAYS.map((d) => <span key={d}>{d}</span>)}</div>
+            <div className="cal-weekdays">{WEEKDAYS.map((d) => <span key={d}>{t(d)}</span>)}</div>
             <div className="cal-grid">
               {grid.map((day) => {
                 const list = perHari.get(toDateInput(day)) ?? [];
@@ -396,21 +397,21 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
                     tabIndex={0}
                     className={`cal-cell ${luar ? "luar" : ""} ${isSameDay(day, today) ? "hari-ini" : ""} ${isSameDay(day, selected) ? "dipilih" : ""}`}
                     onClick={() => setSelected(day)}
-                    onKeyDown={(e) => { if (e.key === "Enter") setSelected(day); }}
-                    aria-label={day.toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" })}
+                    onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelected(day); } }}
+                    aria-label={day.toLocaleDateString(locale(), { day: "numeric", month: "long", year: "numeric" })}
                   >
                     <span className="cal-date">{day.getDate()}</span>
                     {list.slice(0, 3).map((occurrence) => (
                       <span key={`${occurrence.eventId}-${occurrence.localStart}`} className="cal-chip"
                         role="button" tabIndex={0}
                         onClick={(e) => { e.stopPropagation(); bukaDetail(occurrence); }}
-                        onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); bukaDetail(occurrence); } }}>
+                        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); bukaDetail(occurrence); } }}>
                         <span className="cal-dot" style={{ background: occurrence.color ?? "var(--accent)" }} />
                         {!occurrence.allDay && <span className="cal-chip-time">{jam(occurrence)}</span>}
                         <span className="cal-chip-title">{occurrence.title}</span>
                       </span>
                     ))}
-                    {list.length > 3 && <span className="cal-more">+{list.length - 3} lagi</span>}
+                    {list.length > 3 && <span className="cal-more">+{list.length - 3} {" "}{t("lagi")}</span>}
                   </div>
                 );
               })}
@@ -422,15 +423,15 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
         )}
       </div>
 
-      <aside className="cal-agenda" aria-label="Agenda hari terpilih">
-        <h3>{selected.toLocaleDateString("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</h3>
-        {hariIni.length === 0 && <p className="note">Tidak ada acara.</p>}
+      <aside className="cal-agenda" aria-label={t("Agenda hari terpilih")}>
+        <h3>{selected.toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</h3>
+        {hariIni.length === 0 && <p className="note">{t("Tidak ada acara.")}</p>}
         {hariIni.map((occurrence) => (
           <button key={`${occurrence.eventId}-${occurrence.localStart}`} className="cal-agenda-item" onClick={() => bukaDetail(occurrence)}>
             <span className="cal-dot" style={{ background: occurrence.color ?? "var(--accent)" }} />
             <span>
               <b>{occurrence.title}</b>
-              <small>{occurrence.allDay ? "Sepanjang hari" : `${jam(occurrence)}–${hhmm(new Date(occurrence.endUtc))}`}</small>
+              <small>{occurrence.allDay ? t("Sepanjang hari") : `${jam(occurrence)}–${hhmm(new Date(occurrence.endUtc))}`}</small>
             </span>
           </button>
         ))}
@@ -438,38 +439,38 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
 
       {detail && (
         <div className="overlay" onClick={() => setDetail(null)}>
-          <div className="cal-dialog" role="dialog" aria-modal="true" aria-label="Rincian acara" onClick={(e) => e.stopPropagation()}>
+          <div className="cal-dialog" role="dialog" aria-modal="true" aria-label={t("Rincian acara")} onClick={(e) => e.stopPropagation()}>
             <h3>{detail.title}</h3>
             <p className="cal-line"><IconClock size={14} /> {rentangTeks(detail)}</p>
             {detailEvent?.location && <p className="cal-line"><IconMapPin size={14} /> {detailEvent.location}</p>}
             {peserta.length > 0 && (
-              <div className="cal-people" aria-label="Peserta">
-                <p className="cal-line"><IconUsers size={14} /> Peserta</p>
+              <div className="cal-people" aria-label={t("Peserta")}>
+                <p className="cal-line"><IconUsers size={14} /> {" "}{t("Peserta")}</p>
                 <ul>
                   {peserta.map((p) => (
                     <li key={p.id}>
-                      <span className="cal-person">{p.name || p.email}{p.role === "owner" && <small> · penyelenggara</small>}</span>
-                      <span className={`cal-status s-${p.status}`}>{STATUS_TEXT[p.status] ?? p.status}</span>
+                      <span className="cal-person">{p.name || p.email}{p.role === "owner" && <small> {" "}{t("· penyelenggara")}</small>}</span>
+                      <span className={`cal-status s-${p.status}`}>{STATUS_TEXT[p.status] ? t(STATUS_TEXT[p.status]) : p.status}</span>
                     </li>
                   ))}
                 </ul>
               </div>
             )}
-            {detail.recurring && <p className="note">Perubahan berlaku untuk seluruh seri.</p>}
+            {detail.recurring && <p className="note">{t("Perubahan berlaku untuk seluruh seri.")}</p>}
             {error && <p className="error" role="alert">{error}</p>}
             <div className="cal-dialog-foot">
-              <button className="btn-line" onClick={() => formUbah(detail, detailEvent)}>Ubah</button>
+              <button className="btn-line" onClick={() => formUbah(detail, detailEvent)}>{t("Ubah")}</button>
               {confirm ? (
                 <>
-                  <span className="note">Yakin hapus?</span>
-                  <button className="btn-line danger" disabled={busy} onClick={() => void hapus(detail)}>Ya, hapus</button>
-                  <button className="btn-line" onClick={() => setConfirm(false)}>Batal</button>
+                  <span className="note">{t("Yakin hapus?")}</span>
+                  <button className="btn-line danger" disabled={busy} onClick={() => void hapus(detail)}>{t("Ya, hapus")}</button>
+                  <button className="btn-line" onClick={() => setConfirm(false)}>{t("Batal")}</button>
                 </>
               ) : (
-                <button className="btn-line" onClick={() => setConfirm(true)}><IconTrash size={14} /> Hapus</button>
+                <button className="btn-line" onClick={() => setConfirm(true)}><IconTrash size={14} /> {" "}{t("Hapus")}</button>
               )}
               <span className="grow" />
-              <button className="btn-dark" onClick={() => setDetail(null)}>Tutup</button>
+              <button className="btn-dark" onClick={() => setDetail(null)}>{t("Tutup")}</button>
             </div>
           </div>
         </div>
@@ -477,10 +478,10 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
 
       {form && (
         <div className="overlay" onClick={() => setForm(null)}>
-          <div className="cal-dialog" role="dialog" aria-modal="true" aria-label={form.id ? "Ubah acara" : "Acara baru"} onClick={(e) => e.stopPropagation()}>
-            <h3>{form.id ? "Ubah acara" : "Acara baru"}</h3>
+          <div className="cal-dialog" role="dialog" aria-modal="true" aria-label={form.id ? t("Ubah acara") : t("Acara baru")} onClick={(e) => e.stopPropagation()}>
+            <h3>{form.id ? t("Ubah acara") : t("Acara baru")}</h3>
             <div className="field">
-              <label htmlFor="ev-title">Judul</label>
+              <label htmlFor="ev-title">{t("Judul")}</label>
               <input id="ev-title" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
             </div>
             <label className="cal-check">
@@ -491,40 +492,41 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
                   end.setDate(end.getDate() + 1);
                   setForm({ ...form, allDay, endDate: allDay ? toDateInput(end) : form.endDate, endTime: allDay ? "00:00" : form.endTime });
                 }} />
-              Semua hari
+              
+              {t("Semua hari")}
             </label>
             <div className="cal-row">
               <div className="field">
-                <label htmlFor="ev-start">Mulai</label>
+                <label htmlFor="ev-start">{t("Mulai")}</label>
                 <input id="ev-start" type="date" value={form.startDate} onChange={(e) => setForm({ ...form, startDate: e.target.value })} />
               </div>
               {!form.allDay && (
                 <div className="field">
-                  <label htmlFor="ev-start-time">Jam mulai</label>
+                  <label htmlFor="ev-start-time">{t("Jam mulai")}</label>
                   <input id="ev-start-time" type="time" value={form.startTime} onChange={(e) => setForm({ ...form, startTime: e.target.value })} />
                 </div>
               )}
             </div>
             <div className="cal-row">
               <div className="field">
-                <label htmlFor="ev-end">Selesai</label>
+                <label htmlFor="ev-end">{t("Selesai")}</label>
                 <input id="ev-end" type="date" value={form.endDate} onChange={(e) => setForm({ ...form, endDate: e.target.value })} />
               </div>
               {!form.allDay && (
                 <div className="field">
-                  <label htmlFor="ev-end-time">Jam selesai</label>
+                  <label htmlFor="ev-end-time">{t("Jam selesai")}</label>
                   <input id="ev-end-time" type="time" value={form.endTime} onChange={(e) => setForm({ ...form, endTime: e.target.value })} />
                 </div>
               )}
             </div>
             <div className="field">
-              <label htmlFor="ev-loc">Lokasi</label>
+              <label htmlFor="ev-loc">{t("Lokasi")}</label>
               <input id="ev-loc" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} />
             </div>
             <div className="field">
-              <label htmlFor="ev-people">Peserta</label>
+              <label htmlFor="ev-people">{t("Peserta")}</label>
               <input id="ev-people" list="ev-people-list" value={form.attendees} disabled={!form.canEditAttendees}
-                placeholder="alamat@contoh.co.id, dipisah koma"
+                placeholder={t("alamat@contoh.co.id, dipisah koma")}
                 onChange={(e) => setForm({ ...form, attendees: e.target.value })} />
               <datalist id="ev-people-list">
                 {addresses.map((a) => {
@@ -533,48 +535,48 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
                 })}
               </datalist>
             </div>
-            <p className="note cal-hint">{form.canEditAttendees ? "Server yang akan mengirim undangan." : "Peserta diatur oleh penyelenggara."}</p>
+            <p className="note cal-hint">{form.canEditAttendees ? t("Server yang akan mengirim undangan.") : t("Peserta diatur oleh penyelenggara.")}</p>
             <div className="field">
-              <label htmlFor="ev-desc">Deskripsi</label>
+              <label htmlFor="ev-desc">{t("Deskripsi")}</label>
               <textarea id="ev-desc" rows={3} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
             </div>
             <div className="cal-row">
               <div className="field">
-                <label htmlFor="ev-repeat">Ulangi</label>
+                <label htmlFor="ev-repeat">{t("Ulangi")}</label>
                 <select id="ev-repeat" value={form.repeat} onChange={(e) => setForm({ ...form, repeat: e.target.value })}>
-                  {REPEAT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.text}</option>)}
+                  {REPEAT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{t(o.text)}</option>)}
                 </select>
               </div>
               {form.repeat !== "none" && (
                 <div className="field">
-                  <label htmlFor="ev-count">Berapa kali</label>
+                  <label htmlFor="ev-count">{t("Berapa kali")}</label>
                   <input id="ev-count" type="number" min={1} max={500} value={form.repeatCount}
                     onChange={(e) => setForm({ ...form, repeatCount: e.target.value })} />
                 </div>
               )}
             </div>
             <div className="field">
-              <label htmlFor="ev-alert">Pengingat</label>
+              <label htmlFor="ev-alert">{t("Pengingat")}</label>
               <select id="ev-alert" value={form.alert} onChange={(e) => setForm({ ...form, alert: e.target.value })}>
-                {ALERT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.text}</option>)}
+                {ALERT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{t(o.text)}</option>)}
               </select>
             </div>
             <div className="cal-row">
               <div className="field">
-                <label htmlFor="ev-cal">Kalender</label>
+                <label htmlFor="ev-cal">{t("Kalender")}</label>
                 <select id="ev-cal" value={form.calendarId} onChange={(e) => setForm({ ...form, calendarId: e.target.value })}>
                   {calendars.filter((c) => c.canWrite).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                 </select>
               </div>
               <div className="field">
-                <label htmlFor="ev-zone">Zona waktu</label>
+                <label htmlFor="ev-zone">{t("Zona waktu")}</label>
                 <input id="ev-zone" value={form.timeZone} onChange={(e) => setForm({ ...form, timeZone: e.target.value })} />
               </div>
             </div>
             {error && <p className="error" role="alert">{error}</p>}
             <div className="cal-dialog-foot">
-              <button className="btn-dark" disabled={busy} onClick={() => void simpan()}>Simpan</button>
-              <button className="btn-line" disabled={busy} onClick={() => { setForm(null); setError(""); }}>Batal</button>
+              <button className="btn-dark" disabled={busy} onClick={() => void simpan()}>{t("Simpan")}</button>
+              <button className="btn-line" disabled={busy} onClick={() => { setForm(null); setError(""); }}>{t("Batal")}</button>
             </div>
           </div>
         </div>

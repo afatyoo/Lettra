@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { IconMail, IconPencil, IconSearch, IconTrash, IconUsers } from "@tabler/icons-react";
 import type { Contact, ContactInput } from "../data/backend";
 import { Avatar } from "./Reader";
+import { t } from "../i18n";
 
 /** Anggota grup sebagai kontak orang (uid yang tidak ditemukan dilewati). */
 export function groupMembers(group: Contact, people: Contact[]): Contact[] {
@@ -16,7 +17,7 @@ export function groupAddresses(members: Contact[]): { addresses: string[]; missi
   for (const m of members) {
     const first = m.emails.find((e) => e.value.trim())?.value.trim();
     if (first) addresses.push(first);
-    else missing.push(m.name || "(tanpa nama)");
+    else missing.push(m.name || t("(tanpa nama)"));
   }
   return { addresses, missing };
 }
@@ -40,32 +41,32 @@ export function GroupView({ group, people, busy, confirm, onOpen, onCompose, onE
         <span className="group-icon"><IconUsers size={22} /></span>
         <div>
           <h2>{group.name}</h2>
-          <small>{members.length} anggota</small>
+          <small>{members.length} {" "}{t("anggota")}</small>
         </div>
       </div>
       <div className="contact-block">
-        <div className="contact-block-head"><IconUsers size={14} /> Anggota</div>
-        {members.length === 0 && <p className="note">Grup ini belum punya anggota.</p>}
+        <div className="contact-block-head"><IconUsers size={14} /> {" "}{t("Anggota")}</div>
+        {members.length === 0 && <p className="note">{t("Grup ini belum punya anggota.")}</p>}
         {members.map((m) => (
           <button key={m.id} className="contact-item group-member" onClick={() => onOpen(m)}>
             <Avatar name={m.name || m.emails[0]?.value || "?"} size={24} />
-            <span>{m.name || m.emails[0]?.value || "(tanpa nama)"}</span>
-            <small>{m.emails[0]?.value ?? "tanpa email"}</small>
+            <span>{m.name || m.emails[0]?.value || t("(tanpa nama)")}</span>
+            <small>{m.emails[0]?.value ?? t("tanpa email")}</small>
           </button>
         ))}
       </div>
-      {missing.length > 0 && <p className="note">Tanpa alamat email, tidak ikut dikirimi: {missing.join(", ")}.</p>}
+      {missing.length > 0 && <p className="note">{t("Tanpa alamat email, tidak ikut dikirimi:")}{" "}{missing.join(", ")}.</p>}
       <div className="contact-actions">
-        <button className="btn-dark" disabled={addresses.length === 0} onClick={() => onCompose(addresses.join(", "))}><IconMail size={14} /> Kirim email ke grup</button>
-        <button className="btn-line" onClick={onEdit}><IconPencil size={14} /> Ubah</button>
+        <button className="btn-dark" disabled={addresses.length === 0} onClick={() => onCompose(addresses.join(", "))}><IconMail size={14} /> {" "}{t("Kirim email ke grup")}</button>
+        <button className="btn-line" onClick={onEdit}><IconPencil size={14} /> {" "}{t("Ubah")}</button>
         {confirm ? (
           <>
-            <span className="note">Yakin hapus grup?</span>
-            <button className="btn-line danger" disabled={busy} onClick={onDelete}>Ya, hapus</button>
-            <button className="btn-line" onClick={() => onConfirm(false)}>Batal</button>
+            <span className="note">{t("Yakin hapus grup?")}</span>
+            <button className="btn-line danger" disabled={busy} onClick={onDelete}>{t("Ya, hapus")}</button>
+            <button className="btn-line" onClick={() => onConfirm(false)}>{t("Batal")}</button>
           </>
         ) : (
-          <button className="btn-line" onClick={() => onConfirm(true)}><IconTrash size={14} /> Hapus</button>
+          <button className="btn-line" onClick={() => onConfirm(true)}><IconTrash size={14} /> {" "}{t("Hapus")}</button>
         )}
       </div>
     </div>
@@ -98,23 +99,23 @@ export function GroupForm({ form, people, busy, error, onChange, onSave, onCance
 
   return (
     <div className="contact-form">
-      <h2>{form.id ? "Ubah grup" : "Grup baru"}</h2>
+      <h2>{form.id ? t("Ubah grup") : t("Grup baru")}</h2>
       <div className="field">
-        <label htmlFor="group-name">Nama grup</label>
+        <label htmlFor="group-name">{t("Nama grup")}</label>
         <input id="group-name" value={form.name} onChange={(e) => onChange({ ...form, name: e.target.value })} />
       </div>
       <div className="contact-rows">
-        <div className="contact-rows-head">Anggota ({chosen.size})</div>
+        <div className="contact-rows-head">{t("Anggota (")}{chosen.size})</div>
         <label className="search member-search">
           <IconSearch size={15} />
-          <input placeholder="Cari orang…" aria-label="Cari anggota" value={cari} onChange={(e) => setCari(e.target.value)} />
+          <input placeholder={t("Cari orang…")} aria-label={t("Cari anggota")} value={cari} onChange={(e) => setCari(e.target.value)} />
         </label>
-        <div className="member-list" role="group" aria-label="Pilih anggota">
-          {shown.length === 0 && <p className="note">Tidak ada orang yang cocok.</p>}
+        <div className="member-list" role="group" aria-label={t("Pilih anggota")}>
+          {shown.length === 0 && <p className="note">{t("Tidak ada orang yang cocok.")}</p>}
           {shown.map((p) => (
             <label key={p.id} className="member-option">
               <input type="checkbox" checked={chosen.has(p.uid!)} onChange={(e) => toggle(p.uid!, e.target.checked)} />
-              <span>{p.name || p.emails[0]?.value || "(tanpa nama)"}</span>
+              <span>{p.name || p.emails[0]?.value || t("(tanpa nama)")}</span>
               <small>{p.emails[0]?.value ?? ""}</small>
             </label>
           ))}
@@ -122,8 +123,8 @@ export function GroupForm({ form, people, busy, error, onChange, onSave, onCance
       </div>
       {error && <p className="error" role="alert">{error}</p>}
       <div className="contact-form-foot">
-        <button className="btn-dark" disabled={busy} onClick={onSave}>Simpan</button>
-        <button className="btn-line" disabled={busy} onClick={onCancel}>Batal</button>
+        <button className="btn-dark" disabled={busy} onClick={onSave}>{t("Simpan")}</button>
+        <button className="btn-line" disabled={busy} onClick={onCancel}>{t("Batal")}</button>
       </div>
     </div>
   );

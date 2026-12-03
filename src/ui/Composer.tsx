@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { IconBold, IconItalic, IconLink, IconList, IconMaximize, IconMinus, IconPaperclip, IconSend, IconTrash, IconX } from "@tabler/icons-react";
 import type { Backend, Identity, Upload } from "../data/backend";
 import { extractCidImages, fileSizeLabel, mentionsAttachment } from "./composeHelpers";
+import { t } from "../i18n";
 
 export type Draft = { to: string; cc: string; bcc?: string; subject: string; html: string; inReplyTo: string | null; files?: Upload[] };
 
@@ -158,7 +159,7 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
     const added: Upload[] = [];
     for (const f of Array.from(list)) {
       total += f.size;
-      if (total > MAX_ATTACH) { setError("Total lampiran maksimal 20 MB."); return; }
+      if (total > MAX_ATTACH) { setError(t("Total lampiran maksimal 20 MB.")); return; }
       added.push({ name: f.name, mime: f.type || "application/octet-stream", data: await readBase64(f) });
     }
     setSize(total);
@@ -198,22 +199,22 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
   }
 
   return (
-    <div className={`composer ${min ? "min" : ""} ${big ? "big" : ""}`} role="dialog" aria-label="Email baru"
+    <div className={`composer ${min ? "min" : ""} ${big ? "big" : ""}`} role="dialog" aria-label={t("Email baru")}
       onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") send(); }}>
       <div className="composer-head">
-        <b>Email baru<small>dari {backend.account}</small></b>
-        <button className="icon-btn" aria-label="Kecilkan" onClick={() => setMin(!min)}><IconMinus size={16} /></button>
-        <button className="icon-btn" aria-label="Perbesar" onClick={() => { setBig(!big); setMin(false); }}><IconMaximize size={15} /></button>
-        <button className="icon-btn" aria-label="Tutup, draft disimpan" title="Tutup, draft disimpan" onClick={() => { save(); void saveToServer(); onClose(); }}><IconX size={16} /></button>
+        <b>{t("Email baru")}<small>{t("dari {account}", { account: backend.account })}</small></b>
+        <button className="icon-btn" aria-label={t("Kecilkan")} onClick={() => setMin(!min)}><IconMinus size={16} /></button>
+        <button className="icon-btn" aria-label={t("Perbesar")} onClick={() => { setBig(!big); setMin(false); }}><IconMaximize size={15} /></button>
+        <button className="icon-btn" aria-label={t("Tutup, draft disimpan")} title={t("Tutup, draft disimpan")} onClick={() => { save(); void saveToServer(); onClose(); }}><IconX size={16} /></button>
       </div>
-      <Recipients id="to" label="Kepada" value={to} onChange={setTo} addresses={addresses} autoFocus={!draft.to}
-        extra={!showCc && <button className="cc" onClick={() => setShowCc(true)}>Cc Bcc</button>} />
+      <Recipients id="to" label={t("Kepada")} value={to} onChange={setTo} addresses={addresses} autoFocus={!draft.to}
+        extra={!showCc && <button className="cc" onClick={() => setShowCc(true)}>{t("Cc Bcc")}</button>} />
       {showCc && <>
-        <Recipients id="cc" label="Cc" value={cc} onChange={setCc} addresses={addresses} />
-        <Recipients id="bcc" label="Bcc" value={bcc} onChange={setBcc} addresses={addresses} />
+        <Recipients id="cc" label={t("Cc")} value={cc} onChange={setCc} addresses={addresses} />
+        <Recipients id="bcc" label={t("Bcc")} value={bcc} onChange={setBcc} addresses={addresses} />
       </>}
-      <div className="field"><label htmlFor="subj">Subjek</label><input id="subj" value={subject} onChange={(e) => setSubject(e.target.value)} /></div>
-      <div ref={editor} className="editor" contentEditable role="textbox" aria-multiline="true" aria-label="Isi email"
+      <div className="field"><label htmlFor="subj">{t("Subjek")}</label><input id="subj" value={subject} onChange={(e) => setSubject(e.target.value)} /></div>
+      <div ref={editor} className="editor" contentEditable role="textbox" aria-multiline="true" aria-label={t("Isi email")}
         onInput={() => { body.current = editor.current!.innerHTML; save(); }}
         onDrop={(e) => e.preventDefault()}
         onPaste={(e) => {
@@ -222,8 +223,8 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
             e.preventDefault();
             const berkas = gambar.getAsFile();
             if (!berkas) return;
-            if (berkas.size > MAX_IMAGE) { setError("Gambar paling besar 2 MB."); return; }
-            if (size + berkas.size > MAX_ATTACH) { setError("Total lampiran maksimal 20 MB."); return; }
+            if (berkas.size > MAX_IMAGE) { setError(t("Gambar paling besar 2 MB.")); return; }
+            if (size + berkas.size > MAX_ATTACH) { setError(t("Total lampiran maksimal 20 MB.")); return; }
             void readBase64(berkas).then((data) => {
               const cid = `img-${Date.now()}`;
               document.execCommand("insertHTML", false, `<img data-cid="${cid}" src="data:${berkas.type};base64,${data}">`);
@@ -239,20 +240,20 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
       {files.length > 0 && (
         <div className="files">
           {files.map((f, i) => (
-            <span key={i}>{f.name}<button aria-label={`Hapus ${f.name}`} onClick={() => { setSize(size - Math.floor((f.data.length * 3) / 4)); setFiles(files.filter((_, j) => j !== i)); }}><IconX size={12} /></button></span>
+            <span key={i}>{f.name}<button aria-label={t("Hapus {name}", { name: f.name })} onClick={() => { setSize(size - Math.floor((f.data.length * 3) / 4)); setFiles(files.filter((_, j) => j !== i)); }}><IconX size={12} /></button></span>
           ))}
         </div>
       )}
       {link !== null && (
         <form className="linkbar" onSubmit={(e) => { e.preventDefault(); applyLink(); }}>
-          <input autoFocus placeholder="https://" value={link} onChange={(e) => setLink(e.target.value)} aria-label="Alamat tautan" />
-          <button type="submit" className="tool primary">Sisipkan</button>
+          <input autoFocus placeholder={t("https://")} value={link} onChange={(e) => setLink(e.target.value)} aria-label={t("Alamat tautan")} />
+          <button type="submit" className="tool primary">{t("Sisipkan")}</button>
         </form>
       )}
       <div className="composer-options">
         {identities.length > 1 && (
-          <label className="opt">Dari
-            <select value={fromId} aria-label="Dari"
+          <label className="opt">{t("Dari")}
+            <select value={fromId} aria-label={t("Dari")}
               onChange={(e) => {
                 setFromId(e.target.value);
                 const next = identities.find((i) => i.id === e.target.value);
@@ -262,45 +263,45 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
             </select>
           </label>
         )}
-        <label className="opt">Tunda kirim
-          <select value={hold} aria-label="Tunda kirim" onChange={(e) => setHold(Number(e.target.value))}>
-            {HOLDS.map((h) => <option key={h.value} value={h.value}>{h.text}</option>)}
+        <label className="opt">{t("Tunda kirim")}
+          <select value={hold} aria-label={t("Tunda kirim")} onChange={(e) => setHold(Number(e.target.value))}>
+            {HOLDS.map((h) => <option key={h.value} value={h.value}>{t(h.text)}</option>)}
           </select>
         </label>
-        <label className="opt check"><input type="checkbox" checked={receipt} onChange={(e) => setReceipt(e.target.checked)} aria-label="Minta tanda baca" /> Minta tanda baca</label>
-        <label className="opt check"><input type="checkbox" checked={priority === "high"} onChange={(e) => setPriority(e.target.checked ? "high" : "normal")} aria-label="Prioritas tinggi" /> Prioritas tinggi</label>
-        {!showReplyTo && <button type="button" className="link" onClick={() => setShowReplyTo(true)}>Balas ke</button>}
-        {images.length > 0 && <span className="note">{images.length} gambar ditempel · {fileSizeLabel(images.reduce((n, i) => n + Math.floor((i.data.length * 3) / 4), 0))}</span>}
+        <label className="opt check"><input type="checkbox" checked={receipt} onChange={(e) => setReceipt(e.target.checked)} aria-label={t("Minta tanda baca")} /> {" "}{t("Minta tanda baca")}</label>
+        <label className="opt check"><input type="checkbox" checked={priority === "high"} onChange={(e) => setPriority(e.target.checked ? "high" : "normal")} aria-label={t("Prioritas tinggi")} /> {" "}{t("Prioritas tinggi")}</label>
+        {!showReplyTo && <button type="button" className="link" onClick={() => setShowReplyTo(true)}>{t("Balas ke")}</button>}
+        {images.length > 0 && <span className="note">{t("{n} gambar ditempel ·", { n: images.length })}{" "}{fileSizeLabel(images.reduce((n, i) => n + Math.floor((i.data.length * 3) / 4), 0))}</span>}
       </div>
       {showReplyTo && (
         <div className="field">
-          <label htmlFor="reply-to">Balas ke</label>
-          <input id="reply-to" value={replyTo} onChange={(e) => setReplyTo(e.target.value)} placeholder="nama@contoh.test" />
+          <label htmlFor="reply-to">{t("Balas ke")}</label>
+          <input id="reply-to" value={replyTo} onChange={(e) => setReplyTo(e.target.value)} placeholder={t("nama@contoh.test")} />
         </div>
       )}
       {askAttachment && (
         <div className="composer-confirm" role="alert">
-          <span>Anda menyebut lampiran tapi belum melampirkan berkas.</span>
-          <button className="btn-line" onClick={() => { setAskAttachment(false); void send(); }}>Kirim tanpa lampiran</button>
-          <button className="btn-line" onClick={() => setAskAttachment(false)}>Kembali</button>
+          <span>{t("Anda menyebut lampiran tapi belum melampirkan berkas.")}</span>
+          <button className="btn-line" onClick={() => { setAskAttachment(false); void send(); }}>{t("Kirim tanpa lampiran")}</button>
+          <button className="btn-line" onClick={() => setAskAttachment(false)}>{t("Kembali")}</button>
         </div>
       )}
       {error && <p className="error composer-error" role="alert">{error}</p>}
       <div className="composer-foot">
-        <button className="send" onClick={send} disabled={busy}>Kirim <IconSend size={15} /></button>
-        <button className="icon-btn" aria-label="Tebal" onMouseDown={(e) => e.preventDefault()} onClick={() => format("bold")}><IconBold size={17} /></button>
-        <button className="icon-btn" aria-label="Miring" onMouseDown={(e) => e.preventDefault()} onClick={() => format("italic")}><IconItalic size={17} /></button>
-        <button className="icon-btn" aria-label="Daftar" onMouseDown={(e) => e.preventDefault()} onClick={() => format("insertUnorderedList")}><IconList size={17} /></button>
-        <button className="icon-btn" aria-label="Tautan" onMouseDown={(e) => e.preventDefault()} onClick={() => {
+        <button className="send" onClick={send} disabled={busy}>{t("Kirim")}{" "}<IconSend size={15} /></button>
+        <button className="icon-btn" aria-label={t("Tebal")} onMouseDown={(e) => e.preventDefault()} onClick={() => format("bold")}><IconBold size={17} /></button>
+        <button className="icon-btn" aria-label={t("Miring")} onMouseDown={(e) => e.preventDefault()} onClick={() => format("italic")}><IconItalic size={17} /></button>
+        <button className="icon-btn" aria-label={t("Daftar")} onMouseDown={(e) => e.preventDefault()} onClick={() => format("insertUnorderedList")}><IconList size={17} /></button>
+        <button className="icon-btn" aria-label={t("Tautan")} onMouseDown={(e) => e.preventDefault()} onClick={() => {
           const s = window.getSelection();
           range.current = s && s.rangeCount && editor.current?.contains(s.anchorNode) ? s.getRangeAt(0).cloneRange() : null;
           if (range.current) setLink("");
         }}><IconLink size={17} /></button>
-        <label className="icon-btn" aria-label="Lampirkan berkas" title="Lampirkan berkas">
+        <label className="icon-btn" aria-label={t("Lampirkan berkas")} title={t("Lampirkan berkas")}>
           <IconPaperclip size={17} /><input type="file" multiple hidden onChange={(e) => { attach(e.target.files); e.target.value = ""; }} />
         </label>
         <span className="grow" />
-        <button className="icon-btn" aria-label="Buang draft" title="Buang draft" onClick={() => void discardEverywhere()}><IconTrash size={17} /></button>
+        <button className="icon-btn" aria-label={t("Buang draft")} title={t("Buang draft")} onClick={() => void discardEverywhere()}><IconTrash size={17} /></button>
       </div>
     </div>
   );

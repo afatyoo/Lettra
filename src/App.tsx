@@ -6,8 +6,11 @@ import { nextAfterLogout } from "./ui/accountFlow";
 import { Login } from "./ui/Login";
 import { Mailbox } from "./ui/Mailbox";
 import { applyDensity, applyTheme } from "./ui/theme";
+import { t, useLang } from "./i18n";
 
 export default function App() {
+  const lang = useLang();
+  useEffect(() => { document.documentElement.lang = lang; }, [lang]);
   const [backend, setBackend] = useState<Backend | null>(null);
   const [checking, setChecking] = useState(isTauri());
   const [error, setError] = useState("");
@@ -30,7 +33,7 @@ export default function App() {
       .catch(() => {});
   }, [backend]);
 
-  if (checking) return <div className="login">Membuka…</div>;
+  if (checking) return <div className="login">{t("Membuka…")}</div>;
   if (!backend) {
     return (
       <Login
@@ -38,7 +41,7 @@ export default function App() {
         onDemo={() => setBackend(demoBackend())}
         onLogin={async (email, server) => {
           if (!isTauri()) {
-            throw "Login hanya bisa dari aplikasi Lettra. Jalankan pnpm tauri dev, atau pakai data contoh di browser.";
+            throw t("Login hanya bisa dari aplikasi Lettra. Jalankan pnpm tauri dev, atau pakai data contoh di browser.");
           }
           const a = await invoke<AccountInfo>("login", { email, server });
           setBackend(liveBackend(a.email, a.server));

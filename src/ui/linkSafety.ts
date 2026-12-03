@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 /** Penilaian sederhana untuk tautan mencurigakan di email. */
 
 export type LinkVerdict = { level: "ok" | "warn"; reasons: string[] };
@@ -18,18 +19,18 @@ export function assessLink(text: string, href: string): LinkVerdict {
   try {
     parsed = new URL(href);
   } catch {
-    return { level: "warn", reasons: ["Alamat tautan tidak valid"] };
+    return { level: "warn", reasons: [t("Alamat tautan tidak valid")] };
   }
   const tujuan = host(href);
-  if (parsed.protocol === "http:") reasons.push("Tautan tidak memakai HTTPS");
-  if (/^[\d.]+$/.test(tujuan) || tujuan.startsWith("[")) reasons.push("Tautan menuju alamat IP");
-  if (tujuan.includes("xn--")) reasons.push("Nama domain memakai punycode");
-  if (parsed.username || parsed.password) reasons.push("Alamat menyembunyikan bagian sebelum @");
+  if (parsed.protocol === "http:") reasons.push(t("Tautan tidak memakai HTTPS"));
+  if (/^[\d.]+$/.test(tujuan) || tujuan.startsWith("[")) reasons.push(t("Tautan menuju alamat IP"));
+  if (tujuan.includes("xn--")) reasons.push(t("Nama domain memakai punycode"));
+  if (parsed.username || parsed.password) reasons.push(t("Alamat menyembunyikan bagian sebelum @"));
 
   const teks = text.trim();
   if (teks && URL_TEXT.test(teks)) {
     const tampil = host(teks.startsWith("http") ? teks : `https://${teks}`);
-    if (tampil && tampil !== tujuan) reasons.push("Teks tautan berbeda dengan alamat tujuan");
+    if (tampil && tampil !== tujuan) reasons.push(t("Teks tautan berbeda dengan alamat tujuan"));
   }
   return { level: reasons.length ? "warn" : "ok", reasons };
 }

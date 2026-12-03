@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { IconFolder, IconDots } from "@tabler/icons-react";
 import type { Folder } from "../data/backend";
+import { t } from "../i18n";
 
 /**
  * Satu baris folder di sidebar. Folder sistem (punya `role`) tidak bisa diubah
@@ -22,7 +23,7 @@ export function FolderRow({ folder, active, onOpen, onRename, onDelete }: {
   async function simpanNama() {
     const nama = draft.trim();
     if (!nama) {
-      setError("Nama folder harus diisi");
+      setError(t("Nama folder harus diisi"));
       return;
     }
     setBusy(true);
@@ -55,7 +56,7 @@ export function FolderRow({ folder, active, onOpen, onRename, onDelete }: {
       <div className="folder-edit">
         <input
           autoFocus
-          aria-label="Nama folder"
+          aria-label={t("Nama folder")}
           value={draft}
           disabled={busy}
           onChange={(e) => { setDraft(e.target.value); setError(""); }}
@@ -65,8 +66,8 @@ export function FolderRow({ folder, active, onOpen, onRename, onDelete }: {
           }}
         />
         <div className="folder-edit-actions">
-          <button className="link" disabled={busy} onClick={() => void simpanNama()}>Simpan</button>
-          <button className="link" onClick={() => { setMode("idle"); setDraft(folder.name); setError(""); }}>Batal</button>
+          <button className="link" disabled={busy} onClick={() => void simpanNama()}>{t("Simpan")}</button>
+          <button className="link" onClick={() => { setMode("idle"); setDraft(folder.name); setError(""); }}>{t("Batal")}</button>
         </div>
         {error && <p className="error" role="alert">{error}</p>}
       </div>
@@ -80,22 +81,22 @@ export function FolderRow({ folder, active, onOpen, onRename, onDelete }: {
         {folder.unread > 0 && <span className="count">{folder.unread}</span>}
       </button>
       {bisaUbah && (
-        <button className="folder-more icon-btn" aria-label={`Menu ${folder.name}`}
+        <button className="folder-more icon-btn" aria-label={t("Menu {name}", { name: folder.name })}
           onClick={() => setMode(mode === "menu" ? "idle" : "menu")}>
           <IconDots size={15} />
         </button>
       )}
       {bisaUbah && mode === "menu" && (
         <div className="folder-menu">
-          <button className="link" onClick={() => { setDraft(folder.name); setMode("rename"); setError(""); }}>Ubah nama</button>
-          <button className="link" onClick={() => { setMode("confirm"); setError(""); }}>Hapus</button>
+          <button className="link" onClick={() => { setDraft(folder.name); setMode("rename"); setError(""); }}>{t("Ubah nama")}</button>
+          <button className="link" onClick={() => { setMode("confirm"); setError(""); }}>{t("Hapus")}</button>
         </div>
       )}
       {bisaUbah && mode === "confirm" && (
         <div className="folder-menu">
-          <span className="note">Hapus?</span>
-          <button className="link danger" disabled={busy} onClick={() => void hapus()}>Ya</button>
-          <button className="link" onClick={() => setMode("idle")}>Batal</button>
+          <span className="note">{t("Hapus?")}</span>
+          <button className="link danger" disabled={busy} onClick={() => void hapus()}>{t("Ya")}</button>
+          <button className="link" onClick={() => setMode("idle")}>{t("Batal")}</button>
           {error && <p className="error" role="alert">{error}</p>}
         </div>
       )}

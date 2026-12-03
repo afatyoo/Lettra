@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { IconCalendarEvent } from "@tabler/icons-react";
 import type { Backend, InvitationInfo } from "../data/backend";
+import { locale, t } from "../i18n";
 
 export const STATUS_TEXT: Record<string, string> = {
   accepted: "Menerima",
@@ -27,8 +28,8 @@ export function durationMinutes(d: string): number {
 export function invitationTime(inv: Pick<InvitationInfo, "startLocal" | "duration" | "allDay" | "timeZone">): string {
   const start = new Date(inv.startLocal.length === 16 ? `${inv.startLocal}:00` : inv.startLocal);
   if (Number.isNaN(start.getTime())) return inv.startLocal;
-  const tanggal = start.toLocaleDateString("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
-  if (inv.allDay) return `${tanggal} · sepanjang hari`;
+  const tanggal = start.toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  if (inv.allDay) return t("{tanggal} · sepanjang hari", { tanggal });
   const end = new Date(start.getTime() + durationMinutes(inv.duration) * 60000);
   const jam = (d: Date) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   const zona = inv.timeZone ? ` (${inv.timeZone})` : "";
@@ -47,11 +48,11 @@ export function Invitation({ backend, invitation, onShowCalendar }: {
 
   if (invitation.error) {
     return (
-      <div className="invite" role="group" aria-label="Undangan">
+      <div className="invite" role="group" aria-label={t("Undangan")}>
         <IconCalendarEvent size={20} />
         <div className="invite-main">
-          <b>{invitation.title || "Undangan kalender"}</b>
-          <p className="error" role="alert">Undangan tidak bisa dibaca: {invitation.error}</p>
+          <b>{invitation.title || t("Undangan kalender")}</b>
+          <p className="error" role="alert">{t("Undangan tidak bisa dibaca:")}{" "}{invitation.error}</p>
         </div>
       </div>
     );
@@ -74,27 +75,28 @@ export function Invitation({ backend, invitation, onShowCalendar }: {
   }
 
   return (
-    <div className="invite" role="group" aria-label="Undangan">
+    <div className="invite" role="group" aria-label={t("Undangan")}>
       <IconCalendarEvent size={20} />
       <div className="invite-main">
-        <b>{invitation.title || "(tanpa judul)"}</b>
+        <b>{invitation.title || t("(tanpa judul)")}</b>
         <span>{invitationTime(invitation)}</span>
         {invitation.location && <span>{invitation.location}</span>}
-        {invitation.organizer && <span>Penyelenggara: {invitation.organizer}</span>}
+        {invitation.organizer && <span>{t("Penyelenggara:")}{" "}{invitation.organizer}</span>}
         {cancelled ? (
-          <p className="note">Acara dibatalkan oleh penyelenggara.</p>
+          <p className="note">{t("Acara dibatalkan oleh penyelenggara.")}</p>
         ) : (
           <>
             <div className="invite-actions">
               {CHOICES.map((c) => (
                 <button key={c.status} className={status === c.status && answered ? "btn-dark" : "btn-line"} aria-pressed={status === c.status && answered}
-                  disabled={busy} onClick={() => void jawab(c.status)}>{c.label}</button>
+                  disabled={busy} onClick={() => void jawab(c.status)}>{t(c.label)}</button>
               ))}
             </div>
             {answered && status && (
               <p className="note">
-                Balasan Anda: {STATUS_TEXT[status] ?? status}
-                {onShowCalendar && <>{" · "}<button className="link" onClick={() => onShowCalendar(invitation.startLocal)}>Lihat di kalender</button></>}
+                
+                {t("Balasan Anda:")}{" "}{STATUS_TEXT[status] ? t(STATUS_TEXT[status]) : status}
+                {onShowCalendar && <>{" · "}<button className="link" onClick={() => onShowCalendar(invitation.startLocal)}>{t("Lihat di kalender")}</button></>}
               </p>
             )}
           </>

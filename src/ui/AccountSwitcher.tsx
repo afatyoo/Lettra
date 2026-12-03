@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { IconCheck, IconChevronDown, IconPlus, IconSettings } from "@tabler/icons-react";
 import type { AccountInfo, AccountSummary, Backend } from "../data/backend";
 import { Avatar } from "./Reader";
+import { t } from "../i18n";
 
 /** Pemilih akun di bagian atas sidebar: ganti akun, tambah akun, kelola akun. */
 export function AccountSwitcher({ backend, collapsed, onAccount, onManage }: {
@@ -41,28 +42,28 @@ export function AccountSwitcher({ backend, collapsed, onAccount, onManage }: {
   return (
     <div className="account-switcher" ref={root}>
       <button className="account-current" aria-haspopup="menu" aria-expanded={open} title={backend.account}
-        aria-label={`Akun ${backend.account}`} onClick={() => setOpen(!open)}>
+        aria-label={t("Akun {account}", { account: backend.account })} onClick={() => setOpen(!open)}>
         <Avatar name={backend.account} size={collapsed ? 26 : 24} />
         {!collapsed && <span className="account-email">{backend.account}</span>}
-        {!collapsed && lainBelumDibaca > 0 && <span className="count" aria-label={`${lainBelumDibaca} belum dibaca di akun lain`}>{lainBelumDibaca}</span>}
+        {!collapsed && lainBelumDibaca > 0 && <span className="count" aria-label={t("{lainBelumDibaca} belum dibaca di akun lain", { lainBelumDibaca })}>{lainBelumDibaca}</span>}
         {!collapsed && <IconChevronDown size={14} />}
       </button>
       {open && (
-        <div className="account-menu" role="menu" aria-label="Akun">
+        <div className="account-menu" role="menu" aria-label={t("Akun")}>
           {list.map((a) => (
             <button key={a.email} role="menuitem" className="account-item" onClick={() => pilih(a.email)}>
               <Avatar name={a.email} size={22} />
               <span className="account-email">{a.email}</span>
               {a.unread > 0 && <span className="count">{a.unread}</span>}
-              {a.email === backend.account && <IconCheck size={14} aria-label="Akun aktif" />}
+              {a.email === backend.account && <IconCheck size={14} aria-label={t("Akun aktif")} />}
             </button>
           ))}
           <div className="account-sep" />
           <button role="menuitem" className="account-item" onClick={() => { setOpen(false); setError(""); setAdding(true); }}>
-            <IconPlus size={15} /> <span>Tambah akun…</span>
+            <IconPlus size={15} /> <span>{t("Tambah akun…")}</span>
           </button>
           <button role="menuitem" className="account-item" onClick={() => { setOpen(false); onManage(); }}>
-            <IconSettings size={15} /> <span>Kelola akun…</span>
+            <IconSettings size={15} /> <span>{t("Kelola akun…")}</span>
           </button>
         </div>
       )}
@@ -86,7 +87,7 @@ function AddAccountDialog({ backend, onClose, onAdded }: { backend: Backend; onC
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!email.includes("@")) { setError("Isi alamat email yang benar."); return; }
+    if (!email.includes("@")) { setError(t("Isi alamat email yang benar.")); return; }
     setBusy(true);
     setError("");
     try {
@@ -100,19 +101,19 @@ function AddAccountDialog({ backend, onClose, onAdded }: { backend: Backend; onC
 
   return (
     <div className="overlay" onClick={onClose}>
-      <form className="account-form" role="dialog" aria-modal="true" aria-label="Tambah akun" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
-        <h3>Tambah akun</h3>
-        <label className="account-row"><span>Email</span>
-          <input type="email" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} placeholder="nama@perusahaan.co.id" />
+      <form className="account-form" role="dialog" aria-modal="true" aria-label={t("Tambah akun")} onClick={(e) => e.stopPropagation()} onSubmit={submit}>
+        <h3>{t("Tambah akun")}</h3>
+        <label className="account-row"><span>{t("Email")}</span>
+          <input type="email" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} placeholder={t("nama@perusahaan.co.id")} />
         </label>
-        <label className="account-row"><span>Server</span>
-          <input value={server} onChange={(e) => setServer(e.target.value)} placeholder="Kosongkan untuk deteksi otomatis" />
+        <label className="account-row"><span>{t("Server")}</span>
+          <input value={server} onChange={(e) => setServer(e.target.value)} placeholder={t("Kosongkan untuk deteksi otomatis")} />
         </label>
         {error && <p className="error" role="alert">{error}</p>}
-        {busy && <p className="note">Login dilanjutkan di browser.</p>}
+        {busy && <p className="note">{t("Login dilanjutkan di browser.")}</p>}
         <div className="dialog-actions">
-          <button type="button" className="btn-line" onClick={onClose}>Batal</button>
-          <button type="submit" className="btn-dark" disabled={busy}>Masuk</button>
+          <button type="button" className="btn-line" onClick={onClose}>{t("Batal")}</button>
+          <button type="submit" className="btn-dark" disabled={busy}>{t("Masuk")}</button>
         </div>
       </form>
     </div>

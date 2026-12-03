@@ -22,13 +22,15 @@ The user interface is currently in Indonesian only.
 * One-click unsubscribe
 * Contacts, and a calendar with month, week and day views, attendees, reminders, meeting invitations (accept, maybe, decline) and .ics import
 * Contact groups, vCard import and export, duplicate merging
+* Interface in Indonesian or English, chosen in Settings
+* Keyboard reachable controls, labelled for screen readers, colours checked against WCAG AA contrast
 * Offline queue for actions, outgoing mail, contacts and calendar events
 * Email HTML is sanitized in Rust and rendered in a script-free iframe, remote images are blocked by default
 * Light and dark mode
 
 ## Not done yet
 
-Translations, signed installers and auto update. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
+Signed installers and auto update. Messages from the Rust side (server errors) are still in Indonesian only. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
 
 ## Running
 

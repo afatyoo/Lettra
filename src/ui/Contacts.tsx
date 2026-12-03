@@ -4,6 +4,7 @@ import type { Backend, Contact, ContactInput, Labeled } from "../data/backend";
 import { Avatar } from "./Reader";
 import { GroupForm, GroupView } from "./ContactGroups";
 import { MergeContacts } from "./MergeContacts";
+import { t } from "../i18n";
 
 type Tab = "individual" | "group";
 
@@ -24,7 +25,7 @@ const LABELS: { value: string; text: string }[] = [
 const emptyInput: ContactInput = { id: null, name: "", emails: [{ value: "", label: "work" }], phones: [], organization: "" };
 
 function labelText(label?: string | null) {
-  return LABELS.find((l) => l.value === label)?.text ?? "Lainnya";
+  return t(LABELS.find((l) => l.value === label)?.text ?? "Lainnya");
 }
 
 /** Satu baris isian berulang (email atau telepon). */
@@ -43,11 +44,11 @@ function Rows({ title, rows, field, add, onChange }: {
           <input value={row.value} aria-label={`${title} ${index + 1}`}
             placeholder={field === "emails" ? "nama@contoh.test" : "+62 812 0000 0000"}
             onChange={(e) => onChange(field, rows.map((r, i) => (i === index ? { ...r, value: e.target.value } : r)))} />
-          <select value={row.label ?? "other"} aria-label={`Label ${title} ${index + 1}`}
+          <select value={row.label ?? "other"} aria-label={t("Label {title} {v1}", { title, v1: index + 1 })}
             onChange={(e) => onChange(field, rows.map((r, i) => (i === index ? { ...r, label: e.target.value } : r)))}>
-            {LABELS.map((l) => <option key={l.value} value={l.value}>{l.text}</option>)}
+            {LABELS.map((l) => <option key={l.value} value={l.value}>{t(l.text)}</option>)}
           </select>
-          <button type="button" className="icon-btn" aria-label={`Hapus ${title} ${index + 1}`}
+          <button type="button" className="icon-btn" aria-label={t("Hapus {title} {v1}", { title, v1: index + 1 })}
             onClick={() => onChange(field, rows.filter((_, i) => i !== index))}>
             <IconX size={14} />
           </button>
@@ -85,8 +86,8 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
   useEffect(() => () => { if (exportUrl) URL.revokeObjectURL(exportUrl); }, [exportUrl]);
 
   useEffect(() => {
-    const t = setTimeout(() => load(query.trim()), query ? 200 : 0);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => load(query.trim()), query ? 200 : 0);
+    return () => clearTimeout(timer);
   }, [query, load]);
 
   useEffect(() => {
@@ -129,11 +130,11 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
     // Periksa yang paling sering salah sebelum menunggu jawaban server.
     const emails = form.emails.map((e) => e.value.trim()).filter(Boolean);
     if (form.kind === "group" && !form.name.trim()) {
-      setError("Nama grup harus diisi");
+      setError(t("Nama grup harus diisi"));
       return;
     }
     if (form.kind !== "group" && !form.name.trim() && emails.length === 0) {
-      setError("Isi nama atau alamat email");
+      setError(t("Isi nama atau alamat email"));
       return;
     }
     setBusy(true);
@@ -168,11 +169,11 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
   async function impor(file: File) {
     setNotice("");
     setError("");
-    if (file.size > 2 * 1024 * 1024) { setError("Berkas paling besar 2 MB"); return; }
+    if (file.size > 2 * 1024 * 1024) { setError(t("Berkas paling besar 2 MB")); return; }
     setBusy(true);
     try {
       const r = await backend.importVcf(await fileToBase64(file));
-      setNotice(`${r.created} kontak diimpor${r.skipped ? `, ${r.skipped} dilewati` : ""}.`);
+      setNotice(r.skipped ? t("{created} kontak diimpor, {skipped} dilewati.", { created: r.created, skipped: r.skipped }) : t("{created} kontak diimpor.", { created: r.created }));
       load(query.trim());
     } catch (e) {
       setError(String(e));
@@ -187,7 +188,7 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
     setError("");
     try {
       const text = await backend.exportVcf();
-      if (!text) { setNotice("Belum ada kontak untuk diekspor."); return; }
+      if (!text) { setNotice(t("Belum ada kontak untuk diekspor.")); return; }
       const url = URL.createObjectURL(new Blob([text], { type: "text/vcard" }));
       setExportUrl(url);
       const a = document.createElement("a");
@@ -196,7 +197,7 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
       document.body.appendChild(a);
       a.click();
       a.remove();
-      setNotice(`${text.match(/BEGIN:VCARD/g)?.length ?? 0} kontak diekspor ke kontak.vcf.`);
+      setNotice(t("{v0} kontak diekspor ke kontak.vcf.", { v0: text.match(/BEGIN:VCARD/g)?.length ?? 0 }));
     } catch (e) {
       setError(String(e));
     }
@@ -211,40 +212,40 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
   }
 
   return (
-    <section className="contacts" aria-label="Kontak">
+    <section className="contacts" aria-label={t("Kontak")}>
       <div className="contacts-list">
         <div className="bar">
           <label className="search">
             <IconSearch size={16} />
-            <input placeholder="Cari kontak…" value={query} aria-label="Cari kontak" onChange={(e) => setQuery(e.target.value)} />
-            {query && <button aria-label="Hapus pencarian" onClick={() => setQuery("")}><IconX size={14} /></button>}
+            <input placeholder={t("Cari kontak…")} value={query} aria-label={t("Cari kontak")} onChange={(e) => setQuery(e.target.value)} />
+            {query && <button aria-label={t("Hapus pencarian")} onClick={() => setQuery("")}><IconX size={14} /></button>}
           </label>
-          <button className="btn-line" onClick={startNew}><IconPlus size={15} /> {tab === "group" ? "Grup baru" : "Kontak baru"}</button>
+          <button className="btn-line" onClick={startNew}><IconPlus size={15} /> {tab === "group" ? t("Grup baru") : t("Kontak baru")}</button>
         </div>
         <div className="contacts-tools">
-          <div className="cal-views" role="group" aria-label="Jenis kontak">
-            <button className={tab === "individual" ? "on" : ""} aria-pressed={tab === "individual"} onClick={() => pilihTab("individual")}>Orang</button>
-            <button className={tab === "group" ? "on" : ""} aria-pressed={tab === "group"} onClick={() => pilihTab("group")}>Grup</button>
+          <div className="cal-views" role="group" aria-label={t("Jenis kontak")}>
+            <button className={tab === "individual" ? "on" : ""} aria-pressed={tab === "individual"} onClick={() => pilihTab("individual")}>{t("Orang")}</button>
+            <button className={tab === "group" ? "on" : ""} aria-pressed={tab === "group"} onClick={() => pilihTab("group")}>{t("Grup")}</button>
           </div>
           <span className="grow" />
-          <button className="icon-btn" aria-label="Impor vCard" title="Impor vCard" disabled={busy} onClick={() => fileRef.current?.click()}><IconUpload size={16} /></button>
+          <button className="icon-btn" aria-label={t("Impor vCard")} title={t("Impor vCard")} disabled={busy} onClick={() => fileRef.current?.click()}><IconUpload size={16} /></button>
           <input ref={fileRef} type="file" accept=".vcf,text/vcard" hidden data-testid="vcf-input"
             onChange={(e) => { const f = e.target.files?.[0]; if (f) void impor(f); }} />
-          <button className="icon-btn" aria-label="Ekspor vCard" title="Ekspor vCard" onClick={() => void ekspor()}><IconDownload size={16} /></button>
-          <button className="icon-btn merge-btn" aria-label={dupes.length ? `Gabungkan duplikat (${dupes.length})` : "Gabungkan duplikat"} title="Gabungkan duplikat"
+          <button className="icon-btn" aria-label={t("Ekspor vCard")} title={t("Ekspor vCard")} onClick={() => void ekspor()}><IconDownload size={16} /></button>
+          <button className="icon-btn merge-btn" aria-label={dupes.length ? t("Gabungkan duplikat ({length})", { length: dupes.length }) : t("Gabungkan duplikat")} title={t("Gabungkan duplikat")}
             onClick={() => setMerging(true)}>
             <IconGitMerge size={16} />{dupes.length > 0 && <span className="count">{dupes.length}</span>}
           </button>
         </div>
         {notice && <p className="note contacts-notice" role="status">{notice}</p>}
         <div className="contacts-scroll">
-          {list.length === 0 && <p className="note">{query ? "Tidak ada yang cocok." : tab === "group" ? "Belum ada grup." : "Belum ada kontak."}</p>}
+          {list.length === 0 && <p className="note">{query ? t("Tidak ada yang cocok.") : tab === "group" ? t("Belum ada grup.") : t("Belum ada kontak.")}</p>}
           {list.map((c) => (
             <button key={c.id} className={`contact-card ${c.id === selectedId ? "selected" : ""}`} onClick={() => { setSelectedId(c.id); setForm(null); setConfirm(false); setError(""); }}>
               <Avatar name={c.name || c.emails[0]?.value || "?"} size={32} />
               <span className="contact-card-text">
-                <b>{c.name || c.emails[0]?.value || "(tanpa nama)"}</b>
-                <small>{c.kind === "group" ? `${c.members?.length ?? 0} anggota` : c.emails[0]?.value ?? c.organization}</small>
+                <b>{c.name || c.emails[0]?.value || t("(tanpa nama)")}</b>
+                <small>{c.kind === "group" ? t("{v0} anggota", { v0: c.members?.length ?? 0 }) : c.emails[0]?.value ?? c.organization}</small>
               </span>
             </button>
           ))}
@@ -258,21 +259,21 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
             onSave={() => void save()} onCancel={() => { setForm(null); setError(""); }} />
         ) : form ? (
           <div className="contact-form">
-            <h2>{form.id ? "Ubah kontak" : "Kontak baru"}</h2>
+            <h2>{form.id ? t("Ubah kontak") : t("Kontak baru")}</h2>
             <div className="field">
-              <label htmlFor="contact-name">Nama</label>
+              <label htmlFor="contact-name">{t("Nama")}</label>
               <input id="contact-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
             </div>
             <div className="field">
-              <label htmlFor="contact-org">Organisasi</label>
+              <label htmlFor="contact-org">{t("Organisasi")}</label>
               <input id="contact-org" value={form.organization} onChange={(e) => setForm({ ...form, organization: e.target.value })} />
             </div>
-            <Rows title="Email" rows={form.emails} field="emails" add="Tambah email" onChange={change} />
-            <Rows title="Telepon" rows={form.phones} field="phones" add="Tambah telepon" onChange={change} />
+            <Rows title={t("Email")} rows={form.emails} field="emails" add={t("Tambah email")} onChange={change} />
+            <Rows title={t("Telepon")} rows={form.phones} field="phones" add={t("Tambah telepon")} onChange={change} />
             {error && <p className="error" role="alert">{error}</p>}
             <div className="contact-form-foot">
-              <button className="btn-dark" disabled={busy} onClick={() => void save()}>Simpan</button>
-              <button className="btn-line" disabled={busy} onClick={() => { setForm(null); setError(""); }}>Batal</button>
+              <button className="btn-dark" disabled={busy} onClick={() => void save()}>{t("Simpan")}</button>
+              <button className="btn-line" disabled={busy} onClick={() => { setForm(null); setError(""); }}>{t("Batal")}</button>
             </div>
           </div>
         ) : selected && selected.kind === "group" ? (
@@ -284,25 +285,25 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
             <div className="contact-head">
               <Avatar name={selected.name || selected.emails[0]?.value || "?"} size={44} />
               <div>
-                <h2>{selected.name || selected.emails[0]?.value || "(tanpa nama)"}</h2>
+                <h2>{selected.name || selected.emails[0]?.value || t("(tanpa nama)")}</h2>
                 {selected.organization && <small>{selected.organization}</small>}
               </div>
             </div>
             {selected.emails.length > 0 && (
               <div className="contact-block">
-                <div className="contact-block-head"><IconMail size={14} /> Email</div>
+                <div className="contact-block-head"><IconMail size={14} /> {" "}{t("Email")}</div>
                 {selected.emails.map((e) => (
                   <div className="contact-item" key={e.value}>
                     <span>{e.value}</span>
                     <small>{labelText(e.label)}</small>
-                    <button className="link" onClick={() => onCompose(e.value)}>Kirim email</button>
+                    <button className="link" onClick={() => onCompose(e.value)}>{t("Kirim email")}</button>
                   </div>
                 ))}
               </div>
             )}
             {selected.phones.length > 0 && (
               <div className="contact-block">
-                <div className="contact-block-head"><IconPhone size={14} /> Telepon</div>
+                <div className="contact-block-head"><IconPhone size={14} /> {" "}{t("Telepon")}</div>
                 {selected.phones.map((p) => (
                   <div className="contact-item" key={p.value}>
                     <span>{p.value}</span>
@@ -312,25 +313,25 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
               </div>
             )}
             <div className="contact-actions">
-              <button className="btn-line" onClick={() => startEdit(selected)}><IconPencil size={14} /> Ubah</button>
+              <button className="btn-line" onClick={() => startEdit(selected)}><IconPencil size={14} /> {" "}{t("Ubah")}</button>
               {confirm ? (
                 <>
-                  <span className="note">Yakin hapus?</span>
-                  <button className="btn-line danger" disabled={busy} onClick={() => void remove(selected)}>Ya, hapus</button>
-                  <button className="btn-line" onClick={() => setConfirm(false)}>Batal</button>
+                  <span className="note">{t("Yakin hapus?")}</span>
+                  <button className="btn-line danger" disabled={busy} onClick={() => void remove(selected)}>{t("Ya, hapus")}</button>
+                  <button className="btn-line" onClick={() => setConfirm(false)}>{t("Batal")}</button>
                 </>
               ) : (
-                <button className="btn-line" onClick={() => setConfirm(true)}><IconTrash size={14} /> Hapus</button>
+                <button className="btn-line" onClick={() => setConfirm(true)}><IconTrash size={14} /> {" "}{t("Hapus")}</button>
               )}
             </div>
           </div>
         ) : (
-          <div className="placeholder"><div><IconAddressBook size={44} stroke={1.2} /><p>Pilih kontak untuk dilihat</p></div></div>
+          <div className="placeholder"><div><IconAddressBook size={44} stroke={1.2} /><p>{t("Pilih kontak untuk dilihat")}</p></div></div>
         )}
       </div>
       {merging && (
         <MergeContacts backend={backend} groups={dupes} onClose={() => setMerging(false)}
-          onMerged={() => { setNotice("Kontak digabungkan."); load(query.trim()); backend.duplicates().then((d) => { setDupes(d); if (d.length === 0) setMerging(false); }).catch(() => {}); }} />
+          onMerged={() => { setNotice(t("Kontak digabungkan.")); load(query.trim()); backend.duplicates().then((d) => { setDupes(d); if (d.length === 0) setMerging(false); }).catch(() => {}); }} />
       )}
     </section>
   );

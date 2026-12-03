@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { t } from "../i18n";
 
 export function Toast({ message, actionLabel, onAction, onDone, duration = 6000 }: {
   message: string;
@@ -18,7 +19,7 @@ export function Toast({ message, actionLabel, onAction, onDone, duration = 6000 
       {actionLabel && onAction && (
         <button className="link" onClick={onAction}>{actionLabel}</button>
       )}
-      <button className="icon-btn" aria-label="Tutup pemberitahuan" onClick={onDone}>×</button>
+      <button className="icon-btn" aria-label={t("Tutup pemberitahuan")} onClick={onDone}>×</button>
     </div>
   );
 }
