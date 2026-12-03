@@ -471,6 +471,11 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_op_payload(&self, id: i64, payload: &Value) -> Result<()> {
+        self.db.execute("UPDATE ops SET payload=?2 WHERE id=?1", params![id, payload.to_string()]).map_err(e)?;
+        Ok(())
+    }
+
     pub fn delete_op(&self, id: i64) -> Result<()> {
         self.db.execute("DELETE FROM ops WHERE id=?1", [id]).map_err(e)?;
         Ok(())

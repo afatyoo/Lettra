@@ -1,7 +1,19 @@
-import { useCallback, useEffect, useState } from "react";
-import { IconAddressBook, IconMail, IconPencil, IconPhone, IconPlus, IconSearch, IconTrash, IconX } from "@tabler/icons-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { IconAddressBook, IconDownload, IconGitMerge, IconMail, IconPencil, IconPhone, IconPlus, IconSearch, IconTrash, IconUpload, IconX } from "@tabler/icons-react";
 import type { Backend, Contact, ContactInput, Labeled } from "../data/backend";
 import { Avatar } from "./Reader";
+import { GroupForm, GroupView } from "./ContactGroups";
+import { MergeContacts } from "./MergeContacts";
+
+type Tab = "individual" | "group";
+
+/** Isi berkas sebagai base64, dipotong per bagian supaya berkas besar tidak memenuhi tumpukan. */
+export async function fileToBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
 
 const LABELS: { value: string; text: string }[] = [
   { value: "work", text: "Kerja" },
@@ -56,10 +68,21 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const [tab, setTab] = useState<Tab>("individual");
+  const [people, setPeople] = useState<Contact[]>([]);
+  const [dupes, setDupes] = useState<Contact[][]>([]);
+  const [merging, setMerging] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [exportUrl, setExportUrl] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback((q: string) => {
-    backend.contacts(q).then(setList).catch((e) => setError(String(e)));
-  }, [backend]);
+    backend.contacts(q, tab).then(setList).catch((e) => setError(String(e)));
+    backend.contacts("", "individual").then(setPeople).catch(() => {});
+    Promise.resolve().then(() => backend.duplicates()).then(setDupes).catch(() => {});
+  }, [backend, tab]);
+
+  useEffect(() => () => { if (exportUrl) URL.revokeObjectURL(exportUrl); }, [exportUrl]);
 
   useEffect(() => {
     const t = setTimeout(() => load(query.trim()), query ? 200 : 0);
@@ -74,12 +97,24 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
   const selected = list.find((c) => c.id === selectedId) ?? null;
 
   function startNew() {
+    if (tab === "group") {
+      setForm({ id: null, name: "", emails: [], phones: [], organization: "", kind: "group", members: [] });
+      setError("");
+      setConfirm(false);
+      return;
+    }
     setForm({ ...emptyInput, emails: [{ value: "", label: "work" }], phones: [] });
     setError("");
     setConfirm(false);
   }
 
   function startEdit(c: Contact) {
+    if (c.kind === "group") {
+      setForm({ id: c.id, name: c.name, emails: [], phones: [], organization: "", kind: "group", members: c.members ?? [] });
+      setError("");
+      setConfirm(false);
+      return;
+    }
     setForm({ id: c.id, name: c.name, emails: c.emails.length ? c.emails : [{ value: "", label: "work" }], phones: c.phones, organization: c.organization });
     setError("");
     setConfirm(false);
@@ -93,7 +128,11 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
     if (!form) return;
     // Periksa yang paling sering salah sebelum menunggu jawaban server.
     const emails = form.emails.map((e) => e.value.trim()).filter(Boolean);
-    if (!form.name.trim() && emails.length === 0) {
+    if (form.kind === "group" && !form.name.trim()) {
+      setError("Nama grup harus diisi");
+      return;
+    }
+    if (form.kind !== "group" && !form.name.trim() && emails.length === 0) {
       setError("Isi nama atau alamat email");
       return;
     }
@@ -126,6 +165,51 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
     }
   }
 
+  async function impor(file: File) {
+    setNotice("");
+    setError("");
+    if (file.size > 2 * 1024 * 1024) { setError("Berkas paling besar 2 MB"); return; }
+    setBusy(true);
+    try {
+      const r = await backend.importVcf(await fileToBase64(file));
+      setNotice(`${r.created} kontak diimpor${r.skipped ? `, ${r.skipped} dilewati` : ""}.`);
+      load(query.trim());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  }
+
+  async function ekspor() {
+    setNotice("");
+    setError("");
+    try {
+      const text = await backend.exportVcf();
+      if (!text) { setNotice("Belum ada kontak untuk diekspor."); return; }
+      const url = URL.createObjectURL(new Blob([text], { type: "text/vcard" }));
+      setExportUrl(url);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "kontak.vcf";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setNotice(`${text.match(/BEGIN:VCARD/g)?.length ?? 0} kontak diekspor ke kontak.vcf.`);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  function pilihTab(next: Tab) {
+    setTab(next);
+    setSelectedId(null);
+    setForm(null);
+    setConfirm(false);
+    setError("");
+  }
+
   return (
     <section className="contacts" aria-label="Kontak">
       <div className="contacts-list">
@@ -135,16 +219,32 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
             <input placeholder="Cari kontak…" value={query} aria-label="Cari kontak" onChange={(e) => setQuery(e.target.value)} />
             {query && <button aria-label="Hapus pencarian" onClick={() => setQuery("")}><IconX size={14} /></button>}
           </label>
-          <button className="btn-line" onClick={startNew}><IconPlus size={15} /> Kontak baru</button>
+          <button className="btn-line" onClick={startNew}><IconPlus size={15} /> {tab === "group" ? "Grup baru" : "Kontak baru"}</button>
         </div>
+        <div className="contacts-tools">
+          <div className="cal-views" role="group" aria-label="Jenis kontak">
+            <button className={tab === "individual" ? "on" : ""} aria-pressed={tab === "individual"} onClick={() => pilihTab("individual")}>Orang</button>
+            <button className={tab === "group" ? "on" : ""} aria-pressed={tab === "group"} onClick={() => pilihTab("group")}>Grup</button>
+          </div>
+          <span className="grow" />
+          <button className="icon-btn" aria-label="Impor vCard" title="Impor vCard" disabled={busy} onClick={() => fileRef.current?.click()}><IconUpload size={16} /></button>
+          <input ref={fileRef} type="file" accept=".vcf,text/vcard" hidden data-testid="vcf-input"
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) void impor(f); }} />
+          <button className="icon-btn" aria-label="Ekspor vCard" title="Ekspor vCard" onClick={() => void ekspor()}><IconDownload size={16} /></button>
+          <button className="icon-btn merge-btn" aria-label={dupes.length ? `Gabungkan duplikat (${dupes.length})` : "Gabungkan duplikat"} title="Gabungkan duplikat"
+            onClick={() => setMerging(true)}>
+            <IconGitMerge size={16} />{dupes.length > 0 && <span className="count">{dupes.length}</span>}
+          </button>
+        </div>
+        {notice && <p className="note contacts-notice" role="status">{notice}</p>}
         <div className="contacts-scroll">
-          {list.length === 0 && <p className="note">{query ? "Tidak ada kontak yang cocok." : "Belum ada kontak."}</p>}
+          {list.length === 0 && <p className="note">{query ? "Tidak ada yang cocok." : tab === "group" ? "Belum ada grup." : "Belum ada kontak."}</p>}
           {list.map((c) => (
             <button key={c.id} className={`contact-card ${c.id === selectedId ? "selected" : ""}`} onClick={() => { setSelectedId(c.id); setForm(null); setConfirm(false); setError(""); }}>
               <Avatar name={c.name || c.emails[0]?.value || "?"} size={32} />
               <span className="contact-card-text">
                 <b>{c.name || c.emails[0]?.value || "(tanpa nama)"}</b>
-                <small>{c.emails[0]?.value ?? c.organization}</small>
+                <small>{c.kind === "group" ? `${c.members?.length ?? 0} anggota` : c.emails[0]?.value ?? c.organization}</small>
               </span>
             </button>
           ))}
@@ -153,7 +253,10 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
 
       <div className="contacts-detail">
         {error && !form && <p className="error" role="alert">{error}</p>}
-        {form ? (
+        {form && form.kind === "group" ? (
+          <GroupForm form={form} people={people} busy={busy} error={error} onChange={setForm}
+            onSave={() => void save()} onCancel={() => { setForm(null); setError(""); }} />
+        ) : form ? (
           <div className="contact-form">
             <h2>{form.id ? "Ubah kontak" : "Kontak baru"}</h2>
             <div className="field">
@@ -172,6 +275,10 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
               <button className="btn-line" disabled={busy} onClick={() => { setForm(null); setError(""); }}>Batal</button>
             </div>
           </div>
+        ) : selected && selected.kind === "group" ? (
+          <GroupView group={selected} people={people} busy={busy} confirm={confirm} onCompose={onCompose}
+            onOpen={(c) => { pilihTab("individual"); setSelectedId(c.id); }}
+            onEdit={() => startEdit(selected)} onConfirm={setConfirm} onDelete={() => void remove(selected)} />
         ) : selected ? (
           <div className="contact-view">
             <div className="contact-head">
@@ -221,6 +328,10 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
           <div className="placeholder"><div><IconAddressBook size={44} stroke={1.2} /><p>Pilih kontak untuk dilihat</p></div></div>
         )}
       </div>
+      {merging && (
+        <MergeContacts backend={backend} groups={dupes} onClose={() => setMerging(false)}
+          onMerged={() => { setNotice("Kontak digabungkan."); load(query.trim()); backend.duplicates().then((d) => { setDupes(d); if (d.length === 0) setMerging(false); }).catch(() => {}); }} />
+      )}
     </section>
   );
 }

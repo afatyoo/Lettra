@@ -394,6 +394,21 @@ pub fn build_create(input: &EventInput, uid: &str) -> Value {
     obj
 }
 
+/// Acara sementara untuk cache sebelum server menjawab (antrean offline).
+/// Pada acara lama, uid dan peserta yang tidak diubah dipertahankan.
+pub fn local_event(input: &EventInput, id: &str, existing: Option<&Event>) -> Event {
+    let mut v = build_create(input, existing.map(|e| e.uid.as_str()).unwrap_or(""));
+    v["id"] = json!(id);
+    let mut e = parse_event(&v);
+    if let Some(old) = existing {
+        if input.attendees.iter().all(|a| a.trim().is_empty()) {
+            e.participants = old.participants.clone();
+            e.organizer_email = old.organizer_email.clone();
+        }
+    }
+    e
+}
+
 /// Patch untuk `CalendarEvent/set update`. Tanpa `uid` dan tanpa identitas.
 pub fn build_patch(input: &EventInput) -> Value {
     base_fields(input)

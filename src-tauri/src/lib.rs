@@ -4,6 +4,7 @@ pub mod auth;
 pub mod bulk;
 pub mod calendar;
 mod commands;
+pub mod contact_tools;
 pub mod contacts;
 pub mod desktop;
 pub mod discovery;
@@ -73,6 +74,10 @@ pub fn run() {
             commands::event_save,
             commands::event_delete,
             commands::invitation_respond,
+            commands::contacts_import_vcf,
+            commands::contacts_export_vcf,
+            commands::contacts_duplicates,
+            commands::contacts_merge,
             commands::import_ics_data,
             commands::vacation_get,
             commands::vacation_set,

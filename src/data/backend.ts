@@ -15,13 +15,14 @@ export type Opened = { html: string; text: string; links: string[]; hasRemote: b
 export type InvitationInfo = { blobId: string; uid: string; title: string; startLocal: string; timeZone: string | null; duration: string; allDay: boolean; location: string; organizer: string; method: string; myStatus: string | null; myParticipantId: string | null; alreadyInCalendar: boolean; eventId: string | null; error: string | null };
 export type Participant = { id: string; name: string; email: string; role: "owner" | "attendee" | string; status: string };
 export type EventAlert = { id: string; offsetSeconds: number; absolute: string | null };
-export type Pending = { id: number; to: string; subject: string; error: string | null };
+export type Pending = { id: number; to: string; subject: string; error: string | null; kind?: "email" | "kontak" | "acara" | string };
 export type View = { mailbox: string | null; starred?: boolean; label?: string };
 export type Snapshot = { folders: Folder[]; emails: Email[]; outbox: Pending[]; addresses: string[] };
 export type Upload = { name: string; mime: string; data: string; blobId?: string; cid?: string };
 export type Labeled = { value: string; label?: string | null };
-export type Contact = { id: string; uid?: string; name: string; emails: Labeled[]; phones: Labeled[]; organization: string; addressBookId: string };
-export type ContactInput = { id?: string | null; name: string; emails: Labeled[]; phones: Labeled[]; organization: string };
+export type Contact = { id: string; uid?: string; name: string; emails: Labeled[]; phones: Labeled[]; organization: string; addressBookId: string; kind?: "individual" | "group" | string; members?: string[] };
+export type ContactInput = { id?: string | null; name: string; emails: Labeled[]; phones: Labeled[]; organization: string; kind?: "individual" | "group"; members?: string[] };
+export type ImportResult = { created: number; skipped: number };
 export type Calendar = { id: string; name: string; color: string | null; isDefault: boolean; isVisible: boolean; canWrite: boolean };
 export type Occurrence = { eventId: string; calendarId: string; title: string; startUtc: string; endUtc: string; allDay: boolean; color: string | null; recurring: boolean; localStart: string };
 export type EventInput = { id?: string | null; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; repeat: string; repeatCount: number | null; attendees?: string[]; alertMinutes?: number | null };
@@ -75,7 +76,12 @@ export interface Backend {
   saveDraft(draft: DraftPayload): Promise<string>;
   discardDraft(id: string): Promise<void>;
   capabilities(): Promise<Capabilities>;
-  contacts(query?: string): Promise<Contact[]>;
+  contacts(query?: string, kind?: "individual" | "group"): Promise<Contact[]>;
+  importVcf(dataBase64: string): Promise<ImportResult>;
+  /** Teks vCard untuk semua orang (atau id tertentu). Grup dilewati. */
+  exportVcf(ids?: string[]): Promise<string>;
+  duplicates(): Promise<Contact[][]>;
+  mergeContacts(primaryId: string, otherIds: string[]): Promise<Contact>;
   saveContact(input: ContactInput): Promise<Contact>;
   deleteContact(id: string): Promise<void>;
   calendars(): Promise<Calendar[]>;
@@ -160,7 +166,11 @@ export function liveBackend(account: string, server?: string): Backend {
     saveDraft: (draft) => invoke("save_draft", { draft }),
     discardDraft: (id) => invoke("discard_draft", { id }),
     capabilities: () => invoke("capabilities"),
-    contacts: (query) => invoke("contacts_list", { query: query ?? null }),
+    contacts: (query, kind) => invoke("contacts_list", { query: query ?? null, kind: kind ?? null }),
+    importVcf: (dataBase64) => invoke("contacts_import_vcf", { dataBase64 }),
+    exportVcf: (ids) => invoke("contacts_export_vcf", { ids: ids ?? null }),
+    duplicates: () => invoke("contacts_duplicates"),
+    mergeContacts: (primaryId, otherIds) => invoke("contacts_merge", { primaryId, otherIds }),
     saveContact: (input) => invoke("contact_save", { input }),
     deleteContact: (id) => invoke("contact_delete", { id }),
     calendars: () => invoke("calendars_list"),
@@ -270,7 +280,9 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     { id: "k3", name: "Rina Kartika", emails: [{ value: "rina@contoh.test" }], phones: [{ value: "+62 811 0000 0003", label: "private" }], organization: "", addressBookId: "b" },
     { id: "k4", name: "Tim IT", emails: [{ value: "it@contoh.test", label: "work" }], phones: [], organization: "Kantor", addressBookId: "b" },
     { id: "k5", name: "Andi Pratama", emails: [{ value: "andi@contoh.test" }], phones: [], organization: "PT Lain", addressBookId: "b" },
-  ];
+    { id: "k6", name: "Budi S.", emails: [{ value: "BUDI@contoh.test" }, { value: "budi.pribadi@contoh.test", label: "private" }], phones: [], organization: "", addressBookId: "b" },
+    { id: "g1", name: "Tim Proyek", emails: [], phones: [], organization: "", addressBookId: "b", kind: "group", members: ["uid-k1", "uid-k2", "uid-k4"] },
+  ].map((c) => ({ kind: "individual", uid: `uid-${c.id}`, ...c }));
 
   let demoFolders: Folder[] = sampleFolders.map((f) => ({ ...f, total: 0 }));
   let demoLabels: LabelDef[] = [
@@ -388,10 +400,56 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     async saveDraft() { throw "Mode contoh: draft tidak disimpan ke server."; },
     async discardDraft() {},
     async capabilities() { return { contacts: true, calendars: true, vacation: true, sieve: true }; },
-    async contacts(query) { return searchContacts(query); },
+    async contacts(query, kind) {
+      const list = searchContacts(query);
+      return kind ? list.filter((c) => (c.kind ?? "individual") === kind) : list;
+    },
+    async importVcf(dataBase64) {
+      const text = atob(dataBase64);
+      const cards = text.split(/BEGIN:VCARD/i).slice(1);
+      let created = 0;
+      let skipped = 0;
+      for (const card of cards) {
+        const fn = /^FN:(.*)$/im.exec(card)?.[1]?.trim() ?? "";
+        const email = /^EMAIL[^:]*:(.*)$/im.exec(card)?.[1]?.trim() ?? "";
+        if ((!fn && !email) || (email && contacts.some((c) => c.emails.some((e) => e.value.toLowerCase() === email.toLowerCase())))) { skipped += 1; continue; }
+        const id = `k${contacts.length + 1}`;
+        contacts = [...contacts, { id, uid: `uid-${id}`, name: fn || email, emails: email ? [{ value: email }] : [], phones: [], organization: "", addressBookId: "b", kind: "individual" }];
+        created += 1;
+      }
+      changed();
+      return { created, skipped };
+    },
+    async exportVcf(ids) {
+      return contacts.filter((c) => c.kind !== "group" && (!ids || ids.includes(c.id)))
+        .map((c) => ["BEGIN:VCARD", "VERSION:3.0", `FN:${c.name}`, ...c.emails.map((e) => `EMAIL:${e.value}`), "END:VCARD"].join("\r\n") + "\r\n").join("");
+    },
+    async duplicates() {
+      const people = contacts.filter((c) => c.kind !== "group");
+      const groups: Contact[][] = [];
+      const used = new Set<string>();
+      for (const a of people) {
+        if (used.has(a.id)) continue;
+        const keys = new Set(a.emails.map((e) => e.value.toLowerCase()));
+        const same = people.filter((b) => b.id !== a.id && !used.has(b.id) && b.emails.some((e) => keys.has(e.value.toLowerCase())));
+        if (same.length) { [a, ...same].forEach((c) => used.add(c.id)); groups.push([a, ...same]); }
+      }
+      return groups;
+    },
+    async mergeContacts(primaryId, otherIds) {
+      const primary = contacts.find((c) => c.id === primaryId);
+      if (!primary) throw "Kontak utama tidak ditemukan";
+      const others = contacts.filter((c) => otherIds.includes(c.id));
+      const emails = [...primary.emails];
+      for (const o of others) for (const e of o.emails) if (!emails.some((x) => x.value.toLowerCase() === e.value.toLowerCase())) emails.push(e);
+      const merged: Contact = { ...primary, emails, organization: primary.organization || others.find((o) => o.organization)?.organization || "" };
+      contacts = contacts.filter((c) => !otherIds.includes(c.id)).map((c) => (c.id === primaryId ? merged : c));
+      changed();
+      return merged;
+    },
     async saveContact(input) {
       const id = input.id ?? `k${contacts.length + 1}`;
-      const saved: Contact = { id, name: input.name, emails: input.emails, phones: input.phones, organization: input.organization, addressBookId: "b" };
+      const saved: Contact = { id, uid: contacts.find((c) => c.id === id)?.uid ?? `uid-${id}`, name: input.name, emails: input.kind === "group" ? [] : input.emails, phones: input.kind === "group" ? [] : input.phones, organization: input.organization, addressBookId: "b", kind: input.kind ?? "individual", members: input.members ?? [] };
       contacts = contacts.some((c) => c.id === id) ? contacts.map((c) => (c.id === id ? saved : c)) : [...contacts, saved];
       changed();
       return saved;
