@@ -1,6 +1,12 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as rawInvoke } from "@tauri-apps/api/core";
+import { errorText, translateRust } from "../locales/errors";
 import { listen } from "@tauri-apps/api/event";
 import { folders as sampleFolders, messages as sampleMessages, type Label } from "./sample";
+
+/** Panggil perintah Rust; pesan error diterjemahkan ke bahasa antarmuka. */
+function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  return rawInvoke<T>(cmd, args).catch((e: unknown) => { throw errorText(e); });
+}
 
 export type Folder = { id: string; name: string; role: string | null; unread: number; total: number };
 
@@ -154,7 +160,7 @@ export function liveBackend(account: string, server?: string): Backend {
     labels: [],
     snapshot: (v, limit) => invoke("snapshot", { mailbox: v.mailbox, starred: !!v.starred, limit: limit ?? null }),
     subscribe(onChange, onStatus) {
-      const offs = [listen("changed", onChange), listen<Status>("status", (e) => onStatus(e.payload))];
+      const offs = [listen("changed", onChange), listen<Status>("status", (e) => onStatus({ ...e.payload, message: e.payload.message ? translateRust(e.payload.message) : null }))];
       return () => offs.forEach((p) => p.then((off) => off()));
     },
     open: (id, allowRemote) => invoke("open_email", { id, allowRemote }),

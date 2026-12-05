@@ -15,6 +15,7 @@ pub mod jmap;
 pub mod mail_remote;
 pub mod mailto;
 pub mod labels;
+pub mod lang;
 pub mod ops;
 pub mod quota;
 pub mod recurrence;
@@ -50,6 +51,7 @@ pub fn run() {
         .manage(commands::AppState::default())
         .invoke_handler(tauri::generate_handler![
             commands::login,
+            commands::set_lang,
             commands::restore,
             commands::logout,
             commands::accounts_list,

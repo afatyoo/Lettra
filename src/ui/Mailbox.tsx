@@ -24,6 +24,7 @@ import { groupLabel, longTime, shortTime } from "./format";
 import { LettraMark } from "./LettraMark";
 import { AccountSwitcher } from "./AccountSwitcher";
 import { t } from "../i18n";
+import { translateRust } from "../locales/errors";
 
 const ROLES: Record<string, { name: string; icon: typeof IconInbox; order: number }> = {
   inbox: { name: "Kotak Masuk", icon: IconInbox, order: 0 },
@@ -487,8 +488,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
               <b>{t("Kotak Keluar (")}{outboxCount})</b>
               {data.outbox.map((o) => (
                 <div key={o.id}>
-                  <span title={o.to}>{o.kind === "kontak" ? t("Kontak: ") : o.kind === "acara" ? t("Acara: ") : ""}{o.subject || (o.kind && o.kind !== "email" ? t("(tanpa nama)") : t("(tanpa subjek)"))}</span>
-                  <small>{o.error ?? t("Menunggu dikirim")}</small>
+                  <span title={o.to}>{o.kind === "kontak" ? t("Kontak: ") : o.kind === "acara" ? t("Acara: ") : ""}{(o.kind && o.kind !== "email" ? translateRust(o.subject) : o.subject) || (o.kind && o.kind !== "email" ? t("(tanpa nama)") : t("(tanpa subjek)"))}</span>
+                  <small>{o.error ? translateRust(o.error) : t("Menunggu dikirim")}</small>
                   {o.error && <button className="link" onClick={() => backend.outbox(o.id, true).catch(fail)}>{t("Coba lagi")}</button>}
                   <button className="link" onClick={() => backend.outbox(o.id, false).catch(fail)}>{t("Buang")}</button>
                 </div>

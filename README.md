@@ -30,7 +30,7 @@ The user interface is currently in Indonesian only.
 
 ## Not done yet
 
-Signed installers and auto update. Messages from the Rust side (server errors) are still in Indonesian only. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
+Signed installers and auto update. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
 
 ## Running
 

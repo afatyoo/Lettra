@@ -1,6 +1,7 @@
 //! Integrasi desktop: tooltip tray dan pembaca setelan.
 
 use serde_json::Value;
+use crate::lang::tr;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager};
@@ -60,13 +61,29 @@ fn toggle_main(app: &AppHandle) {
     }
 }
 
+/// Menu tray: Buka Lettra, Email baru, dan Keluar, dalam bahasa aktif.
+fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let open = MenuItem::with_id(app, "open", tr("Buka Lettra", "Open Lettra"), true, None::<&str>)?;
+    let baru = MenuItem::with_id(app, "new", tr("Email baru", "New email"), true, None::<&str>)?;
+    let pisah = PredefinedMenuItem::separator(app)?;
+    let keluar = MenuItem::with_id(app, "quit", tr("Keluar", "Quit"), true, None::<&str>)?;
+    Menu::with_items(app, &[&open, &baru, &pisah, &keluar])
+}
+
+/// Jumlah belum dibaca terakhir, supaya tooltip bisa digambar ulang saat bahasa diganti.
+static LAST_UNREAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Gambar ulang menu dan tooltip tray setelah bahasa diganti.
+pub fn relabel_tray(app: &AppHandle) {
+    if let Some(tray) = app.tray_by_id("main") {
+        if let Ok(menu) = tray_menu(app) { let _ = tray.set_menu(Some(menu)); }
+        let _ = tray.set_tooltip(Some(tray_tooltip(LAST_UNREAD.load(std::sync::atomic::Ordering::Relaxed))));
+    }
+}
+
 /// Ikon tray dengan menu Buka Lettra, Email baru, dan Keluar.
 pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Buka Lettra", true, None::<&str>)?;
-    let baru = MenuItem::with_id(app, "new", "Email baru", true, None::<&str>)?;
-    let pisah = PredefinedMenuItem::separator(app)?;
-    let keluar = MenuItem::with_id(app, "quit", "Keluar", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &baru, &pisah, &keluar])?;
+    let menu = tray_menu(app)?;
 
     let mut builder = TrayIconBuilder::with_id("main")
         .tooltip(tray_tooltip(0))
@@ -101,6 +118,7 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 
 /// Perbarui tooltip, judul (macOS), dan badge jumlah belum dibaca.
 pub fn update_tray(app: &AppHandle, unread: u64) {
+    LAST_UNREAD.store(unread, std::sync::atomic::Ordering::Relaxed);
     if let Some(tray) = app.tray_by_id("main") {
         let _ = tray.set_tooltip(Some(tray_tooltip(unread)));
         #[cfg(target_os = "macos")]
@@ -128,12 +146,13 @@ pub fn deliver_mailto(app: &AppHandle, url: &str) {
     }
 }
 
-/// Teks tooltip tray dalam bahasa Indonesia.
+/// Teks tooltip tray dalam bahasa aktif.
 pub fn tray_tooltip(unread: u64) -> String {
-    if unread == 0 {
-        "Lettra, tidak ada email baru".to_string()
-    } else {
-        format!("Lettra, {unread} belum dibaca")
+    match (unread, crate::lang::is_english()) {
+        (0, false) => "Lettra, tidak ada email baru".to_string(),
+        (0, true) => "Lettra, no new mail".to_string(),
+        (n, false) => format!("Lettra, {n} belum dibaca"),
+        (n, true) => format!("Lettra, {n} unread"),
     }
 }
 
@@ -177,9 +196,15 @@ mod tests {
 
     #[test]
     fn tooltip_tray() {
+        let _g = crate::lang::TEST_LOCK.lock().unwrap();
+        crate::lang::set("id");
         assert_eq!(tray_tooltip(0), "Lettra, tidak ada email baru");
         assert_eq!(tray_tooltip(1), "Lettra, 1 belum dibaca");
         assert_eq!(tray_tooltip(1234), "Lettra, 1234 belum dibaca");
+        crate::lang::set("en");
+        assert_eq!(tray_tooltip(0), "Lettra, no new mail");
+        assert_eq!(tray_tooltip(3), "Lettra, 3 unread");
+        crate::lang::set("id");
     }
 
     #[test]

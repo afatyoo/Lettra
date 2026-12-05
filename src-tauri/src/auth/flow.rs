@@ -106,7 +106,7 @@ async fn wait_code(listener: &TcpListener, state: &str) -> Result<String, String
             continue;
         }
         let result = pkce::parse_callback(&line, state);
-        let body = if result.is_ok() { "Login berhasil. Kembali ke Lettra." } else { "Permintaan ditolak." };
+        let body = if result.is_ok() { crate::lang::tr("Login berhasil. Kembali ke Lettra.", "Signed in. Go back to Lettra.") } else { crate::lang::tr("Permintaan ditolak.", "Request refused.") };
         let reply = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
