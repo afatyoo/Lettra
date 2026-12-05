@@ -1,3 +1,4 @@
+import { locale, t } from "../i18n";
 export function initials(name: string): string {
   const parts = name.trim().split(/\s+/);
   return ((parts[0]?.[0] ?? "") + (parts[1]?.[0] ?? "")).toUpperCase() || "?";
@@ -20,22 +21,22 @@ function dayDiff(d: Date, now = new Date()): number {
 
 export function groupLabel(iso: string): string {
   const diff = dayDiff(new Date(iso));
-  if (diff === 0) return "Hari ini";
-  if (diff === 1) return "Kemarin";
-  if (diff < 7) return "Minggu ini";
-  return "Lebih lama";
+  if (diff === 0) return t("Hari ini");
+  if (diff === 1) return t("Kemarin");
+  if (diff < 7) return t("Minggu ini");
+  return t("Lebih lama");
 }
 
 export function shortTime(iso: string): string {
   const d = new Date(iso);
   const diff = dayDiff(d);
-  if (diff === 0) return d.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" });
-  if (diff < 7) return d.toLocaleDateString("id-ID", { weekday: "short", hour: "2-digit", minute: "2-digit" });
-  return d.toLocaleDateString("id-ID", { day: "numeric", month: "short" });
+  if (diff === 0) return d.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+  if (diff < 7) return d.toLocaleDateString(locale(), { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  return d.toLocaleDateString(locale(), { day: "numeric", month: "short" });
 }
 
 export function longTime(iso: string): string {
-  return new Date(iso).toLocaleString("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  return new Date(iso).toLocaleString(locale(), { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
 /** Ukuran berkas dengan basis 1024 dan satu angka desimal. */

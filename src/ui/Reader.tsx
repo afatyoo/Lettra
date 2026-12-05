@@ -8,6 +8,7 @@ import type { EmailSource, Preview } from "../data/backend";
 import type { Backend, Email, Opened } from "../data/backend";
 import { MailFrame } from "../MailFrame";
 import { avatarColor, initials, longTime, shortTime } from "./format";
+import { t } from "../i18n";
 
 export function Avatar({ name, size = 32 }: { name: string; size?: number }) {
   return <span className="avatar" style={{ ...avatarColor(name), width: size, height: size }}>{initials(name)}</span>;
@@ -49,9 +50,9 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded, onS
   return (
     <div className="reader-scroll">
       <div className="print-only">
-        <h1>{email.subject || "(tanpa subjek)"}</h1>
-        <p>Dari: {email.fromName} &lt;{email.fromEmail}&gt;</p>
-        <p>Kepada: {email.to}</p>
+        <h1>{email.subject || t("(tanpa subjek)")}</h1>
+        <p>{t("Dari:")}{" "}{email.fromName} &lt;{email.fromEmail}&gt;</p>
+        <p>{t("Kepada:")}{" "}{email.to}</p>
         <p>{longTime(email.receivedAt)}</p>
         <pre style={{ whiteSpace: "pre-wrap" }}>{content?.text || email.preview}</pre>
       </div>
@@ -59,43 +60,43 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded, onS
         <Avatar name={email.fromName} size={38} />
         <div className="sender-main">
           <b>{email.fromName}</b>
-          <div>Kepada: {email.to}{email.cc && ` · Cc: ${email.cc}`} · {email.fromEmail}</div>
+          <div>{t("Kepada:")}{" "}{email.to}{email.cc && ` · Cc: ${email.cc}`} · {email.fromEmail}</div>
         </div>
         <div className="sender-side">
           {longTime(email.receivedAt)}
-          <button className={`star ${email.flagged ? "on" : ""}`} aria-label="Bintang" onClick={onStar}>
+          <button className={`star ${email.flagged ? "on" : ""}`} aria-label={t("Bintang")} onClick={onStar}>
             <IconStar size={17} fill={email.flagged ? "currentColor" : "none"} />
           </button>
         </div>
       </div>
-      <h1 className="subject">{email.subject || "(tanpa subjek)"}</h1>
+      <h1 className="subject">{email.subject || t("(tanpa subjek)")}</h1>
       {error && <p className="error" role="alert">{error}</p>}
       <div className="reader-actions">
-        <button className="link" onClick={() => window.print()}><IconPrinter size={14} /> Cetak</button>
+        <button className="link" onClick={() => window.print()}><IconPrinter size={14} /> {" "}{t("Cetak")}</button>
         <button className="link" onClick={() => {
-          setNote("Memuat sumber…");
+          setNote(t("Memuat sumber…"));
           backend.emailSource(email.id).then((src) => { setSource(src); setNote(""); }).catch((e) => setNote(String(e)));
-        }}>Lihat sumber</button>
+        }}>{t("Lihat sumber")}</button>
         <button className="link" onClick={() => {
-          setNote("Memblokir pengirim…");
+          setNote(t("Memblokir pengirim…"));
           backend.sieveBlockSender(email.fromEmail)
-            .then(() => setNote(`Pengirim ${email.fromEmail} diblokir.`))
+            .then(() => setNote(t("Pengirim {fromEmail} diblokir.", { fromEmail: email.fromEmail })))
             .catch((e) => setNote(String(e)));
-        }}>Blokir pengirim</button>
+        }}>{t("Blokir pengirim")}</button>
         <button className="link" onClick={() => {
-          setNote("Menyimpan .eml…");
-          backend.saveEml(email.id).then((p) => setNote(`Disimpan di ${p}`)).catch((e) => setNote(String(e)));
-        }}>Simpan .eml</button>
+          setNote(t("Menyimpan .eml…"));
+          backend.saveEml(email.id).then((p) => setNote(t("Disimpan di {p}", { p }))).catch((e) => setNote(String(e)));
+        }}>{t("Simpan .eml")}</button>
         {onCreateEvent && (
-          <button className="link" onClick={() => onCreateEvent({ title: email.subject, description: (content?.text || email.preview).slice(0, 2000) })}>Buat acara dari email</button>
+          <button className="link" onClick={() => onCreateEvent({ title: email.subject, description: (content?.text || email.preview).slice(0, 2000) })}>{t("Buat acara dari email")}</button>
         )}
         {content && content.attachments.filter((a) => !a.cid).length >= 2 && (
           <button className="link" onClick={() => {
-            setNote("Menyimpan lampiran…");
+            setNote(t("Menyimpan lampiran…"));
             backend.saveAllAttachments(email.id)
-              .then((r) => setNote(`${r.count} lampiran disimpan di ${r.folder}`))
+              .then((r) => setNote(t("{count} lampiran disimpan di {folder}", { count: r.count, folder: r.folder })))
               .catch((e) => setNote(String(e)));
-          }}>Simpan semua</button>
+          }}>{t("Simpan semua")}</button>
         )}
       </div>
       {content && content.attachments.filter((a) => !a.cid).length > 0 && (
@@ -104,11 +105,11 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded, onS
             <div key={a.blobId} className="attachment">
               <button className="attachment-main" onClick={() => {
                 setNote("Mengunduh…");
-                backend.saveAttachment(email.id, a.blobId).then((p) => setNote(`Disimpan di ${p}`)).catch((e) => setNote(String(e)));
+                backend.saveAttachment(email.id, a.blobId).then((p) => setNote(t("Disimpan di {p}", { p }))).catch((e) => setNote(String(e)));
               }}>
                 <IconFile size={20} /><span>{a.name}<small>{sizeLabel(a.size)}</small></span><IconDownload size={15} />
               </button>
-              <button className="icon-btn" aria-label={`Pratinjau ${a.name}`} onClick={() => {
+              <button className="icon-btn" aria-label={t("Pratinjau {name}", { name: a.name })} onClick={() => {
                 backend.attachmentPreview(email.id, a.blobId)
                   .then((data) => setPreview({ data, name: a.name, blobId: a.blobId }))
                   .catch((e) => setNote(String(e)));
@@ -117,37 +118,40 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded, onS
           ))}
         </div>
       )}
-      {note && <p className="note">{note}</p>}
+      {note && <p className="note" role="status">{note}</p>}
       {content?.unsubscribe && (
         <p className="note">
-          Ada tautan berhenti berlangganan.{" "}
+          
+          {t("Ada tautan berhenti berlangganan.")}{" "}
           <button className="link" onClick={() => {
             const link = content.unsubscribe!;
             backend.unsubscribe(link.url, link.oneClick)
-              .then(() => setNote("Berhenti berlangganan berhasil."))
+              .then(() => setNote(t("Berhenti berlangganan berhasil.")))
               .catch((e) => setNote(String(e)));
-          }}>Berhenti berlangganan</button>
+          }}>{t("Berhenti berlangganan")}</button>
         </p>
       )}
       {content?.receiptRequested && !receiptDone && (
         <p className="note receipt">
-          Pengirim meminta tanda baca.{" "}
+          
+          {t("Pengirim meminta tanda baca.")}{" "}
           <button className="link" onClick={() => {
-            setNote("Mengirim tanda baca…");
+            setNote(t("Mengirim tanda baca…"));
             backend.sendReceipt(email.id)
-              .then(() => { setReceiptDone(true); setNote("Tanda baca terkirim."); })
+              .then(() => { setReceiptDone(true); setNote(t("Tanda baca terkirim.")); })
               .catch((e) => setNote(String(e)));
-          }}>Kirim tanda baca</button>{" · "}
-          <button className="link" onClick={() => setReceiptDone(true)}>Abaikan</button>
+          }}>{t("Kirim tanda baca")}</button>{" · "}
+          <button className="link" onClick={() => setReceiptDone(true)}>{t("Abaikan")}</button>
         </p>
       )}
       {content?.hasRemote && !remote && !senderTrusted && (
         <p className="note">
-          Gambar dari luar diblokir.{" "}
-          <button className="link" onClick={() => setRemote(true)}>Tampilkan gambar</button>{" · "}
+          
+          {t("Gambar dari luar diblokir.")}{" "}
+          <button className="link" onClick={() => setRemote(true)}>{t("Tampilkan gambar")}</button>{" · "}
           <button className="link" onClick={() => {
             backend.trustSender(email.fromEmail, true).then((list) => { setTrusted(list); setRemote(true); }).catch((e) => setNote(String(e)));
-          }}>Selalu tampilkan dari pengirim ini</button>
+          }}>{t("Selalu tampilkan dari pengirim ini")}</button>
         </p>
       )}
       {content?.invitations?.map((inv) => (
@@ -157,10 +161,10 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded, onS
         const verdict = assessLink("", url);
         if (verdict.level === "warn") { setConfirmLink(url); return; }
         backend.openLink(url).catch((e) => setNote(String(e)));
-      }} /> : !error && <p className="note">Memuat…</p>}
+      }} /> : !error && <p className="note">{t("Memuat…")}</p>}
       {content && content.linkPairs && content.linkPairs.length > 0 && (
         <details className="links">
-          <summary>Tautan di email ini ({content.linkPairs.length})</summary>
+          <summary>{t("Tautan di email ini (")}{content.linkPairs.length})</summary>
           {content.linkPairs.map((pair) => {
             const verdict = assessLink(pair.text, pair.href);
             return (
@@ -174,9 +178,9 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded, onS
                 {verdict.level === "warn" && <small className="warn-reasons">{verdict.reasons.join(" · ")}</small>}
                 {confirmLink === pair.href && (
                   <div className="confirm-row">
-                    <p className="note">Tautan ini mencurigakan. Tetap buka? {pair.href}</p>
-                    <button className="btn-line danger" onClick={() => { setConfirmLink(null); backend.openLink(pair.href).catch((e) => setNote(String(e))); }}>Ya, buka</button>
-                    <button className="btn-line" onClick={() => setConfirmLink(null)}>Batal</button>
+                    <p className="note">{t("Tautan ini mencurigakan. Tetap buka?")}{" "}{pair.href}</p>
+                    <button className="btn-line danger" onClick={() => { setConfirmLink(null); backend.openLink(pair.href).catch((e) => setNote(String(e))); }}>{t("Ya, buka")}</button>
+                    <button className="btn-line" onClick={() => setConfirmLink(null)}>{t("Batal")}</button>
                   </div>
                 )}
               </div>
@@ -187,11 +191,11 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded, onS
       {source && <SourceDialog source={source} onClose={() => setSource(null)} />}
       {preview && (
         <ImagePreview preview={preview.data} name={preview.name} onClose={() => setPreview(null)}
-          onDownload={() => { backend.saveAttachment(email.id, preview.blobId).then((p) => setNote(`Disimpan di ${p}`)).catch((e) => setNote(String(e))); setPreview(null); }} />
+          onDownload={() => { backend.saveAttachment(email.id, preview.blobId).then((p) => setNote(t("Disimpan di {p}", { p }))).catch((e) => setNote(String(e))); setPreview(null); }} />
       )}
       {thread.length > 1 && (
         <div className="thread">
-          <h3>Dalam percakapan ini</h3>
+          <h3>{t("Dalam percakapan ini")}</h3>
           {thread.filter((m) => m.id !== email.id).map((m) => (
             <button key={m.id} onClick={() => onSelect(m)}>
               <Avatar name={m.fromName} size={24} /><b>{m.fromName}</b><span>{m.preview}</span><time>{shortTime(m.receivedAt)}</time>

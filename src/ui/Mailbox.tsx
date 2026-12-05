@@ -23,6 +23,7 @@ import { SettingsDialog } from "./SettingsDialog";
 import { groupLabel, longTime, shortTime } from "./format";
 import { LettraMark } from "./LettraMark";
 import { AccountSwitcher } from "./AccountSwitcher";
+import { t } from "../i18n";
 
 const ROLES: Record<string, { name: string; icon: typeof IconInbox; order: number }> = {
   inbox: { name: "Kotak Masuk", icon: IconInbox, order: 0 },
@@ -116,17 +117,17 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   useEffect(() => {
     if (!query.trim()) { setResults(null); return; }
     let live = true;
-    const t = setTimeout(() => {
+    const timer = setTimeout(() => {
       backend.searchAdvanced(parseSearch(query))
         .then((r) => live && setResults(r))
-        .catch((e) => { if (live) { setResults([]); setNotice(`Pencarian butuh koneksi. ${e}`); } });
+        .catch((e) => { if (live) { setResults([]); setNotice(t("Pencarian butuh koneksi. {e}", { e })); } });
     }, 300);
-    return () => { live = false; clearTimeout(t); };
+    return () => { live = false; clearTimeout(timer); };
   }, [backend, query]);
 
   const folders = useMemo(() => [...data.folders].sort((a, b) => (ROLES[a.role ?? ""]?.order ?? 9) - (ROLES[b.role ?? ""]?.order ?? 9)), [data.folders]);
   const roleId = (role: string) => folders.find((f) => f.role === role)?.id;
-  const folderName = (f: { name: string; role: string | null }) => ROLES[f.role ?? ""]?.name ?? f.name;
+  const folderName = (f: { name: string; role: string | null }) => (ROLES[f.role ?? ""] ? t(ROLES[f.role ?? ""].name) : f.name);
   const activeId = view.starred || view.label ? null : view.mailbox ?? roleId("inbox") ?? null;
   const current = folders.find((f) => f.id === activeId);
 
@@ -184,7 +185,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
 
   async function simpanFolderBaru() {
     const nama = newFolder.trim();
-    if (!nama) { setFolderError("Nama folder harus diisi"); return; }
+    if (!nama) { setFolderError(t("Nama folder harus diisi")); return; }
     try {
       await backend.createFolder(nama);
       setCreatingFolder(false);
@@ -203,7 +204,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
     backend.actionBulk("move", ids, undefined, mailbox).catch(fail);
     setSelection(clearSelection());
     setToast({
-      text: ids.length === 1 ? `Email dipindahkan ke ${label}.` : `${ids.length} email dipindahkan ke ${label}.`,
+      text: ids.length === 1 ? t("Email dipindahkan ke {label}.", { label }) : t("{length} email dipindahkan ke {label}.", { length: ids.length, label }),
       undo: () => {
         for (const item of before) {
           if (item.mailbox) backend.actionBulk("move", [item.id], undefined, item.mailbox).catch(fail);
@@ -319,10 +320,10 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
           if (selected) setSelection(toggle(selection, selected.id));
           break;
         case "trash":
-          if (ids.length) moveIds(ids, roleId("trash") ?? "", "Sampah");
+          if (ids.length) moveIds(ids, roleId("trash") ?? "", t("Sampah"));
           break;
         case "archive":
-          if (ids.length) moveIds(ids, roleId("archive") ?? "", "Arsip");
+          if (ids.length) moveIds(ids, roleId("archive") ?? "", t("Arsip"));
           break;
         case "reply":
           reply(action.all);
@@ -359,22 +360,22 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   }
 
   const name = backend.account.split("@")[0].replace(/^\w/, (c) => c.toUpperCase());
-  const title = query ? "Hasil pencarian" : view.starred ? "Berbintang" : view.label ? backend.labels.find((l) => l.id === view.label)?.name : current ? folderName(current) : "Kotak Masuk";
+  const title = query ? t("Hasil pencarian") : view.starred ? t("Berbintang") : view.label ? backend.labels.find((l) => l.id === view.label)?.name : current ? folderName(current) : t("Kotak Masuk");
   const outboxCount = data.outbox.length;
 
   return (
     <div className={`app ${collapsed ? "collapsed" : ""}`}>
-      <aside className="side" aria-label="Navigasi">
+      <aside className="side" aria-label={t("Navigasi")}>
         <div className="brand">
           <span className="brand-mark"><LettraMark size={14} /></span>
-          <span className="brand-name">Lettra</span>
-          <button className="icon-btn" aria-label={collapsed ? "Lebarkan sidebar" : "Ciutkan sidebar"} onClick={() => setCollapsed(!collapsed)}>
+          <span className="brand-name">{t("Lettra")}</span>
+          <button className="icon-btn" aria-label={collapsed ? t("Lebarkan sidebar") : t("Ciutkan sidebar")} onClick={() => setCollapsed(!collapsed)}>
             {collapsed ? <IconLayoutSidebarLeftExpand size={18} /> : <IconLayoutSidebarLeftCollapse size={18} />}
           </button>
         </div>
         <AccountSwitcher backend={backend} collapsed={collapsed} onAccount={onAccount}
           onManage={() => { setSettingsTab("akun"); setSettingsOpen(true); }} />
-        <button className="compose-btn" onClick={compose} title="Tulis email">{collapsed ? <IconMail size={16} /> : "Tulis"}</button>
+        <button className="compose-btn" onClick={compose} title={t("Tulis email")}>{collapsed ? <IconMail size={16} /> : t("Tulis")}</button>
 
         {folders.filter((f) => f.role && ROLES[f.role]).map((f) => {
           const Icon = ROLES[f.role!].icon;
@@ -402,36 +403,36 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
             </button>
           );
         })}
-        <button className={`nav-item ${view.starred && !query ? "active" : ""}`} title="Berbintang" onClick={() => go({ mailbox: null, starred: true })}><IconStar size={17} /> <span>Berbintang</span></button>
+        <button className={`nav-item ${view.starred && !query ? "active" : ""}`} title={t("Berbintang")} onClick={() => go({ mailbox: null, starred: true })}><IconStar size={17} /> <span>{t("Berbintang")}</span></button>
         {caps?.contacts && (
-          <button className={`nav-item ${section === "contacts" ? "active" : ""}`} title="Kontak" onClick={() => { setSection("contacts"); setNotice(""); }}>
-            <IconAddressBook size={17} /> <span>Kontak</span>
+          <button className={`nav-item ${section === "contacts" ? "active" : ""}`} title={t("Kontak")} onClick={() => { setSection("contacts"); setNotice(""); }}>
+            <IconAddressBook size={17} /> <span>{t("Kontak")}</span>
           </button>
         )}
         {caps?.calendars && (
-          <button className={`nav-item ${section === "calendar" ? "active" : ""}`} title="Kalender" onClick={() => { setSection("calendar"); setNotice(""); }}>
-            <IconCalendar size={17} /> <span>Kalender</span>
+          <button className={`nav-item ${section === "calendar" ? "active" : ""}`} title={t("Kalender")} onClick={() => { setSection("calendar"); setNotice(""); }}>
+            <IconCalendar size={17} /> <span>{t("Kalender")}</span>
           </button>
         )}
 
         <div className="section section-row">
-          <span>Folder</span>
-          <button className="icon-btn" aria-label="Folder baru"
+          <span>{t("Folder")}</span>
+          <button className="icon-btn" aria-label={t("Folder baru")}
             onClick={() => { setCreatingFolder(true); setNewFolder(""); setFolderError(""); }}>
             <IconPlus size={14} />
           </button>
         </div>
         {creatingFolder && (
           <div className="folder-edit">
-            <input autoFocus aria-label="Nama folder" value={newFolder} placeholder="Nama folder"
+            <input autoFocus aria-label={t("Nama folder")} value={newFolder} placeholder={t("Nama folder")}
               onChange={(e) => { setNewFolder(e.target.value); setFolderError(""); }}
               onKeyDown={(e) => {
                 if (e.key === "Enter") void simpanFolderBaru();
                 if (e.key === "Escape") { setCreatingFolder(false); setNewFolder(""); setFolderError(""); }
               }} />
             <div className="folder-edit-actions">
-              <button className="link" onClick={() => void simpanFolderBaru()}>Simpan</button>
-              <button className="link" onClick={() => { setCreatingFolder(false); setNewFolder(""); setFolderError(""); }}>Batal</button>
+              <button className="link" onClick={() => void simpanFolderBaru()}>{t("Simpan")}</button>
+              <button className="link" onClick={() => { setCreatingFolder(false); setNewFolder(""); setFolderError(""); }}>{t("Batal")}</button>
             </div>
             {folderError && <p className="error" role="alert">{folderError}</p>}
           </div>
@@ -447,8 +448,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
         ))}
 
         <div className="section section-row">
-          <span>Label</span>
-          <button className="icon-btn" aria-label="Label baru" onClick={() => setLabelMenu(true)}><IconPlus size={14} /></button>
+          <span>{t("Label")}</span>
+          <button className="icon-btn" aria-label={t("Label baru")} onClick={() => setLabelMenu(true)}><IconPlus size={14} /></button>
         </div>
         {labelDefs.map((l) => (
           <div key={l.id} className="saved-search">
@@ -456,23 +457,23 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
               onClick={() => go({ mailbox: null, label: l.id })}>
               <IconBookmark size={17} style={{ color: l.color }} /> <span>{l.name}</span>
             </button>
-            <button className="icon-btn" aria-label={`Hapus label ${l.name}`}
+            <button className="icon-btn" aria-label={t("Hapus label {name}", { name: l.name })}
               onClick={() => backend.labelDelete(l.id).then(() => setLabelDefs((old) => old.filter((x) => x.id !== l.id))).catch(fail)}>×</button>
           </div>
         ))}
-        {saved.length > 0 && <div className="section">Pencarian tersimpan</div>}
+        {saved.length > 0 && <div className="section">{t("Pencarian tersimpan")}</div>}
         {saved.map((item) => (
           <div key={item.id} className="saved-search">
             <button className="nav-item" title={item.query} onClick={() => setQuery(item.query)}>
               <IconSearch size={17} /> <span>{item.name}</span>
             </button>
-            <button className="icon-btn" aria-label={`Hapus pencarian ${item.name}`}
+            <button className="icon-btn" aria-label={t("Hapus pencarian {name}", { name: item.name })}
               onClick={() => backend.deleteSearch(item.id).then(() => setSaved((old) => old.filter((x) => x.id !== item.id))).catch(fail)}>×</button>
           </div>
         ))}
 
         {false && <>
-          <div className="section">Label</div>
+          <div className="section">{t("Label")}</div>
           {backend.labels.map((l) => (
             <button key={l.id} className={`nav-item ${view.label === l.id && !query ? "active" : ""}`} title={l.name} onClick={() => go({ mailbox: null, label: l.id })}>
               <IconBookmark size={17} style={{ color: l.color }} /> <span>{l.name}</span>
@@ -483,23 +484,23 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
         <div className="side-foot">
           {outboxCount > 0 && (
             <div className="outbox">
-              <b>Kotak Keluar ({outboxCount})</b>
+              <b>{t("Kotak Keluar (")}{outboxCount})</b>
               {data.outbox.map((o) => (
                 <div key={o.id}>
-                  <span title={o.to}>{o.kind === "kontak" ? "Kontak: " : o.kind === "acara" ? "Acara: " : ""}{o.subject || (o.kind && o.kind !== "email" ? "(tanpa nama)" : "(tanpa subjek)")}</span>
-                  <small>{o.error ?? "Menunggu dikirim"}</small>
-                  {o.error && <button className="link" onClick={() => backend.outbox(o.id, true).catch(fail)}>Coba lagi</button>}
-                  <button className="link" onClick={() => backend.outbox(o.id, false).catch(fail)}>Buang</button>
+                  <span title={o.to}>{o.kind === "kontak" ? t("Kontak: ") : o.kind === "acara" ? t("Acara: ") : ""}{o.subject || (o.kind && o.kind !== "email" ? t("(tanpa nama)") : t("(tanpa subjek)"))}</span>
+                  <small>{o.error ?? t("Menunggu dikirim")}</small>
+                  {o.error && <button className="link" onClick={() => backend.outbox(o.id, true).catch(fail)}>{t("Coba lagi")}</button>}
+                  <button className="link" onClick={() => backend.outbox(o.id, false).catch(fail)}>{t("Buang")}</button>
                 </div>
               ))}
             </div>
           )}
-          {status.message && <p className="status" role="status">{status.offline ? "Offline. " : ""}{status.message}</p>}
-          <button className="nav-item" title="Pengaturan" onClick={() => { setSettingsTab("umum"); setSettingsOpen(true); }}>
-            <IconSettings size={17} /> <span>Pengaturan</span>
+          {status.message && <p className="status" role="status">{status.offline ? t("Offline. ") : ""}{status.message}</p>}
+          <button className="nav-item" title={t("Pengaturan")} onClick={() => { setSettingsTab("umum"); setSettingsOpen(true); }}>
+            <IconSettings size={17} /> <span>{t("Pengaturan")}</span>
           </button>
-          <button className="nav-item" title="Keluar" onClick={logout}>
-            <IconLogout size={17} /> <span>{confirm === "logout" ? "Yakin? Cache dihapus" : status.needLogin ? "Masuk lagi" : "Keluar"}</span>
+          <button className="nav-item" title={t("Keluar")} onClick={logout}>
+            <IconLogout size={17} /> <span>{confirm === "logout" ? t("Yakin? Cache dihapus") : status.needLogin ? t("Masuk lagi") : t("Keluar")}</span>
           </button>
         </div>
       </aside>
@@ -510,17 +511,17 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
         <Calendar backend={backend} request={calendarRequest} />
       ) : (
         <>
-          <section className="list" aria-label="Daftar email">
+          <section className="list" aria-label={t("Daftar email")}>
         <div className="bar">
           <label className="search">
             <IconSearch size={16} />
-            <input id="search" placeholder="Cari…" value={query} onChange={(e) => { setQuery(e.target.value); setNotice(""); }} />
-            {query ? <button aria-label="Hapus pencarian" onClick={() => setQuery("")}><IconX size={14} /></button> : <kbd>⌘K</kbd>}
+            <input id="search" placeholder={t("Cari…")} value={query} onChange={(e) => { setQuery(e.target.value); setNotice(""); }} />
+            {query ? <button aria-label={t("Hapus pencarian")} onClick={() => setQuery("")}><IconX size={14} /></button> : <kbd>{t("⌘K")}</kbd>}
           </label>
-          <button className="icon-btn" aria-label="Filter" title="Pencarian lanjutan" onClick={() => setAdvOpen(true)}>
+          <button className="icon-btn" aria-label={t("Filter")} title={t("Pencarian lanjutan")} onClick={() => setAdvOpen(true)}>
             <IconFileText size={16} />
           </button>
-          <button className="icon-btn" aria-label="Sinkronkan" title="Sinkronkan" disabled={syncing}
+          <button className="icon-btn" aria-label={t("Sinkronkan")} title={t("Sinkronkan")} disabled={syncing}
             onClick={() => { setSyncing(true); backend.sync().catch(fail).finally(() => setSyncing(false)); }}>
             <IconRefresh size={16} className={syncing ? "spin" : ""} />
           </button>
@@ -528,24 +529,24 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
         <div className="list-head">
           <div>
             <h2>{title}</h2>
-            {!query && current && <small>{current.total} pesan · {current.unread} belum dibaca</small>}
+            {!query && current && <small>{current.total} {" "}{t("pesan ·")}{" "}{current.unread} {" "}{t("belum dibaca")}</small>}
           </div>
-          <select className="select" value={filter} onChange={(e) => setFilter(e.target.value as "all" | "unread")} aria-label="Filter">
-            <option value="all">Semua pesan</option>
-            <option value="unread">Belum dibaca</option>
+          <select className="select" value={filter} onChange={(e) => setFilter(e.target.value as "all" | "unread")} aria-label={t("Filter")}>
+            <option value="all">{t("Semua pesan")}</option>
+            <option value="unread">{t("Belum dibaca")}</option>
           </select>
         </div>
         {current && current.unread > 0 && (
           <button className="link mark-read" onClick={() => {
             const id = activeId ?? "";
             backend.markFolderRead(id)
-              .then((n) => setNotice(n === 0 ? "Tidak ada email yang belum dibaca." : `${n} email ditandai dibaca.`))
+              .then((n) => setNotice(n === 0 ? t("Tidak ada email yang belum dibaca.") : t("{n} email ditandai dibaca.", { n })))
               .catch(fail);
-          }}>Tandai semua dibaca</button>
+          }}>{t("Tandai semua dibaca")}</button>
         )}
-        {notice && <p className="notice" role="alert">{notice} <button aria-label="Tutup" onClick={() => setNotice("")}><IconX size={12} /></button></p>}
+        {notice && <p className="notice" role="status">{notice} <button aria-label={t("Tutup pemberitahuan")} onClick={() => setNotice("")}><IconX size={12} /></button></p>}
         <div className="list-scroll">
-          {rows.length === 0 && <div className="empty">{query ? (results ? "Tidak ada email yang cocok." : "Mencari…") : "Tidak ada email di sini."}</div>}
+          {rows.length === 0 && <div className="empty">{query ? (results ? t("Tidak ada email yang cocok.") : t("Mencari…")) : t("Tidak ada email di sini.")}</div>}
           {rows.map((group, index) => {
             const m = group[0];
             const unread = group.some((x) => x.unread);
@@ -576,19 +577,19 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
                   onKeyDown={(e) => e.key === "Enter" && open(m)}>
                 <div className="card-top">
                   <label className="pick" onClick={(e) => e.stopPropagation()}>
-                    <input type="checkbox" checked={selection.ids.has(m.id)} aria-label={`Pilih ${m.subject || "(tanpa subjek)"}`}
+                    <input type="checkbox" checked={selection.ids.has(m.id)} aria-label={t("Pilih {v0}", { v0: m.subject || t("(tanpa subjek)") })}
                       onChange={() => setSelection(toggle(selection, m.id))} />
                   </label>
-                  {unread && <span className="dot" aria-label="Belum dibaca" />}
+                  {unread && <span className="dot" aria-label={t("Belum dibaca")} />}
                   <span className="card-from">{m.fromName}{group.length > 1 && ` (${group.length})`}</span>
                   {m.hasAttachment && <IconPaperclip size={13} />}
                   <span className="card-time">{shortTime(m.receivedAt)}</span>
-                  <button className={`star ${m.flagged ? "on" : ""}`} aria-label={m.flagged ? "Hapus bintang" : "Beri bintang"}
+                  <button className={`star ${m.flagged ? "on" : ""}`} aria-label={m.flagged ? t("Hapus bintang") : t("Beri bintang")}
                     onClick={(e) => { e.stopPropagation(); act("flag", m, !m.flagged); }}>
                     <IconStar size={14} fill={m.flagged ? "currentColor" : "none"} />
                   </button>
                 </div>
-                <div className="card-subject">{m.subject || "(tanpa subjek)"}</div>
+                <div className="card-subject">{m.subject || t("(tanpa subjek)")}</div>
                 <div className="card-preview">{m.preview}</div>
                 {(m.keywords ?? []).some((k) => k.startsWith("$label-")) && (
                   <div className="pills">
@@ -608,28 +609,28 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
               backend.loadOlder(activeId)
                 .then((n) => {
                   if (data.emails.length >= limit) setLimit((old) => old + 500);
-                  if (n === 0) setNotice("Tidak ada email yang lebih lama.");
+                  if (n === 0) setNotice(t("Tidak ada email yang lebih lama."));
                 })
                 .catch(fail);
-            }}>Muat email lama</button>
+            }}>{t("Muat email lama")}</button>
           )}
         </div>
       </section>
 
-      <section className="reader" aria-label="Panel baca">
+      <section className="reader" aria-label={t("Panel baca")}>
         <div className="bar">
           <div className="tools">
-            <button className="tool primary" disabled={!selected} onClick={() => reply(false)} title="Balas (R)"><IconArrowBackUp size={16} /> <span>Balas</span></button>
-            <button className="tool" disabled={!selected} onClick={() => reply(true)} title="Balas semua"><IconArrowBackUpDouble size={16} /> <span>Balas semua</span></button>
-            <button className="tool" disabled={!selected} onClick={forward} title="Teruskan"><IconArrowForwardUp size={16} /> <span>Teruskan</span></button>
-            <button className="tool" disabled={!selected} onClick={() => setLabelMenu(true)} title="Label">Label</button>
+            <button className="tool primary" disabled={!selected} onClick={() => reply(false)} title={t("Balas (R)")}><IconArrowBackUp size={16} /> <span>{t("Balas")}</span></button>
+            <button className="tool" disabled={!selected} onClick={() => reply(true)} title={t("Balas semua")}><IconArrowBackUpDouble size={16} /> <span>{t("Balas semua")}</span></button>
+            <button className="tool" disabled={!selected} onClick={forward} title={t("Teruskan")}><IconArrowForwardUp size={16} /> <span>{t("Teruskan")}</span></button>
+            <button className="tool" disabled={!selected} onClick={() => setLabelMenu(true)} title={t("Label")}>{t("Label")}</button>
             <span className="sep" />
-            <button className="tool" disabled={!selected} onClick={() => selected && (act("seen", selected, false), setSelectedId(null))} title="Tandai belum dibaca"><IconMailOpened size={16} /></button>
-            <button className="tool" disabled={!selected || !roleId("junk")} onClick={() => moveTo(roleId("junk"))} title="Spam"><IconAlertOctagon size={16} /></button>
-            <button className="tool" disabled={!selected || !roleId("archive")} onClick={() => moveTo(roleId("archive"))} title="Arsip (E)"><IconArchive size={16} /></button>
-            <button className="tool" disabled={!selected} onClick={remove} title="Hapus"><IconTrash size={16} />{confirm === "destroy" && <span>Hapus permanen?</span>}</button>
-            <select className="select" aria-label="Pindah ke folder" disabled={!selected} value="" onChange={(e) => moveTo(e.target.value)}>
-              <option value="">Pindah…</option>
+            <button className="tool" disabled={!selected} onClick={() => selected && (act("seen", selected, false), setSelectedId(null))} title={t("Tandai belum dibaca")}><IconMailOpened size={16} /></button>
+            <button className="tool" disabled={!selected || !roleId("junk")} onClick={() => moveTo(roleId("junk"))} title={t("Spam")}><IconAlertOctagon size={16} /></button>
+            <button className="tool" disabled={!selected || !roleId("archive")} onClick={() => moveTo(roleId("archive"))} title={t("Arsip (E)")}><IconArchive size={16} /></button>
+            <button className="tool" disabled={!selected} onClick={remove} title={t("Hapus")}><IconTrash size={16} />{confirm === "destroy" && <span>{t("Hapus permanen?")}</span>}</button>
+            <select className="select" aria-label={t("Pindah ke folder")} disabled={!selected} value="" onChange={(e) => moveTo(e.target.value)}>
+              <option value="">{t("Pindah…")}</option>
               {folders.filter((f) => f.id !== activeId).map((f) => <option key={f.id} value={f.id}>{folderName(f)}</option>)}
             </select>
           </div>
@@ -640,31 +641,31 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
         </div>
         {selection.ids.size > 0 ? (
           <div className="selection-panel">
-            <h2>{selection.ids.size} dipilih</h2>
+            <h2>{selection.ids.size} {" "}{t("dipilih")}</h2>
             <div className="selection-actions">
-              <button className="btn-line" onClick={() => moveIds([...selection.ids], roleId("archive") ?? "", "Arsip")}>Arsip</button>
+              <button className="btn-line" onClick={() => moveIds([...selection.ids], roleId("archive") ?? "", t("Arsip"))}>{t("Arsip")}</button>
               <button className="btn-line" onClick={() => {
                 if (activeId === roleId("trash")) { setConfirm("destroyBulk"); return; }
-                moveIds([...selection.ids], roleId("trash") ?? "", "Sampah");
-              }}>Hapus</button>
-              <button className="btn-line" onClick={() => flagIds("seen", [...selection.ids], true)}>Tandai dibaca</button>
-              <button className="btn-line" onClick={() => flagIds("seen", [...selection.ids], false)}>Tandai belum dibaca</button>
-              <button className="btn-line" onClick={() => flagIds("flag", [...selection.ids], true)}>Bintang</button>
-              <select className="select" aria-label="Pindah ke folder" value=""
+                moveIds([...selection.ids], roleId("trash") ?? "", t("Sampah"));
+              }}>{t("Hapus")}</button>
+              <button className="btn-line" onClick={() => flagIds("seen", [...selection.ids], true)}>{t("Tandai dibaca")}</button>
+              <button className="btn-line" onClick={() => flagIds("seen", [...selection.ids], false)}>{t("Tandai belum dibaca")}</button>
+              <button className="btn-line" onClick={() => flagIds("flag", [...selection.ids], true)}>{t("Bintang")}</button>
+              <select className="select" aria-label={t("Pindah ke folder")} value=""
                 onChange={(e) => {
                   const f = folders.find((x) => x.id === e.target.value);
                   if (f) moveIds([...selection.ids], f.id, folderName(f));
                 }}>
-                <option value="">Pindah…</option>
+                <option value="">{t("Pindah…")}</option>
                 {folders.filter((f) => f.id !== activeId).map((f) => <option key={f.id} value={f.id}>{folderName(f)}</option>)}
               </select>
-              <button className="btn-line" onClick={() => setSelection(clearSelection())}>Batal pilih</button>
+              <button className="btn-line" onClick={() => setSelection(clearSelection())}>{t("Batal pilih")}</button>
             </div>
             {confirm === "destroyBulk" && (
               <div className="confirm-row">
-                <p className="note">Email di Sampah akan dihapus permanen dan tidak bisa diurungkan.</p>
-                <button className="btn-danger" onClick={() => destroyIds([...selection.ids])}>Ya, hapus permanen</button>
-                <button className="btn-line" onClick={() => setConfirm(null)}>Batal</button>
+                <p className="note">{t("Email di Sampah akan dihapus permanen dan tidak bisa diurungkan.")}</p>
+                <button className="btn-danger" onClick={() => destroyIds([...selection.ids])}>{t("Ya, hapus permanen")}</button>
+                <button className="btn-line" onClick={() => setConfirm(null)}>{t("Batal")}</button>
               </div>
             )}
           </div>
@@ -674,7 +675,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
             onShowCalendar={(dateLocal) => { setCalendarRequest({ date: dateLocal, seq: Date.now() }); setSection("calendar"); }}
             onCreateEvent={(d) => { setCalendarRequest({ draft: d, seq: Date.now() }); setSection("calendar"); }} />
         ) : (
-          <div className="placeholder"><div><IconMail size={44} stroke={1.2} /><p>Pilih email untuk dibaca</p></div></div>
+          <div className="placeholder"><div><IconMail size={44} stroke={1.2} /><p>{t("Pilih email untuk dibaca")}</p></div></div>
         )}
           </section>
         </>
@@ -685,7 +686,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
           {searchChips(parseSearch(query)).map((chip) => (
             <span key={chip.key} className="search-chip">
               {chip.text}
-              <button aria-label={`Hapus filter ${chip.text}`} onClick={() => {
+              <button aria-label={t("Hapus filter {text}", { text: chip.text })} onClick={() => {
                 const next = parseSearch(query);
                 delete (next as Record<string, unknown>)[chip.key];
                 setQuery(formatSearch(next));
@@ -694,14 +695,14 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
           ))}
           {savingSearch ? (
             <>
-              <input autoFocus aria-label="Nama pencarian" value={searchName} onChange={(e) => setSearchName(e.target.value)} />
+              <input autoFocus aria-label={t("Nama pencarian")} value={searchName} onChange={(e) => setSearchName(e.target.value)} />
               <button className="link" onClick={() => {
                 backend.saveSearch(searchName, query).then((item) => { setSaved((old) => [...old, item]); setSavingSearch(false); setSearchName(""); }).catch(fail);
-              }}>Simpan</button>
-              <button className="link" onClick={() => setSavingSearch(false)}>Batal</button>
+              }}>{t("Simpan")}</button>
+              <button className="link" onClick={() => setSavingSearch(false)}>{t("Batal")}</button>
             </>
           ) : (
-            <button className="link" onClick={() => setSavingSearch(true)}>Simpan pencarian</button>
+            <button className="link" onClick={() => setSavingSearch(true)}>{t("Simpan pencarian")}</button>
           )}
         </div>
       )}
@@ -721,57 +722,57 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
           onApply={(q) => { setQuery(q); setAdvOpen(false); }} onClose={() => setAdvOpen(false)} />
       )}
 
-      {toast && <Toast message={toast.text} actionLabel={toast.undo ? "Urungkan" : undefined} onAction={toast.undo} onDone={() => setToast(null)} />}
+      {toast && <Toast message={toast.text} actionLabel={toast.undo ? t("Urungkan") : undefined} onAction={toast.undo} onDone={() => setToast(null)} />}
 
       {menu && (
         <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)} items={[
-          { id: "balas", label: "Balas", onSelect: () => { setSelectedId(menu.email.id); reply(false); } },
-          { id: "balas-semua", label: "Balas semua", onSelect: () => { setSelectedId(menu.email.id); reply(true); } },
-          { id: "teruskan", label: "Teruskan", onSelect: () => { setSelectedId(menu.email.id); forward(); } },
+          { id: "balas", label: t("Balas"), onSelect: () => { setSelectedId(menu.email.id); reply(false); } },
+          { id: "balas-semua", label: t("Balas semua"), onSelect: () => { setSelectedId(menu.email.id); reply(true); } },
+          { id: "teruskan", label: t("Teruskan"), onSelect: () => { setSelectedId(menu.email.id); forward(); } },
           { id: "sep-1", separator: true },
-          { id: "dibaca", label: "Tandai dibaca", onSelect: () => backend.actionBulk("seen", targetIds(menu.email), true).catch(fail) },
-          { id: "belum", label: "Tandai belum dibaca", onSelect: () => backend.actionBulk("seen", targetIds(menu.email), false).catch(fail) },
-          { id: "bintang", label: menu.email.flagged ? "Hapus bintang" : "Beri bintang", onSelect: () => backend.actionBulk("flag", targetIds(menu.email), !menu.email.flagged).catch(fail) },
+          { id: "dibaca", label: t("Tandai dibaca"), onSelect: () => backend.actionBulk("seen", targetIds(menu.email), true).catch(fail) },
+          { id: "belum", label: t("Tandai belum dibaca"), onSelect: () => backend.actionBulk("seen", targetIds(menu.email), false).catch(fail) },
+          { id: "bintang", label: menu.email.flagged ? t("Hapus bintang") : t("Beri bintang"), onSelect: () => backend.actionBulk("flag", targetIds(menu.email), !menu.email.flagged).catch(fail) },
           { id: "sep-2", separator: true },
-          { id: "arsip", label: "Arsipkan", onSelect: () => moveIds(targetIds(menu.email), roleId("archive") ?? "", "Arsip") },
+          { id: "arsip", label: t("Arsipkan"), onSelect: () => moveIds(targetIds(menu.email), roleId("archive") ?? "", t("Arsip")) },
           ...folders.filter((f) => f.id !== activeId).map((f) => ({
             id: `pindah-${f.id}`,
-            label: `Pindahkan ke ${folderName(f)}`,
+            label: t("Pindahkan ke {v0}", { v0: folderName(f) }),
             onSelect: () => moveIds(targetIds(menu.email), f.id, folderName(f)),
           })),
           { id: "sep-3", separator: true },
-          { id: "hapus", label: "Hapus", danger: true, onSelect: () => moveIds(targetIds(menu.email), roleId("trash") ?? "", "Sampah") },
+          { id: "hapus", label: t("Hapus"), danger: true, onSelect: () => moveIds(targetIds(menu.email), roleId("trash") ?? "", t("Sampah")) },
         ] as MenuItem[]} />
       )}
 
       {folderMenu && (
         <ContextMenu x={folderMenu.x} y={folderMenu.y} onClose={() => setFolderMenu(null)} items={[
-          { id: "tandai", label: "Tandai semua dibaca", onSelect: () => backend.markFolderRead(folderMenu.id).then((n) => setNotice(`${n} email ditandai dibaca.`)).catch(fail) },
-          { id: "kosongkan", label: `Kosongkan ${folderMenu.name}`, danger: true, onSelect: () => {
-            backend.emptyFolder(folderMenu.id).then((n) => setToast({ text: `${n} email dihapus permanen.` })).catch(fail);
+          { id: "tandai", label: t("Tandai semua dibaca"), onSelect: () => backend.markFolderRead(folderMenu.id).then((n) => setNotice(t("{n} email ditandai dibaca.", { n }))).catch(fail) },
+          { id: "kosongkan", label: t("Kosongkan {name}", { name: folderMenu.name }), danger: true, onSelect: () => {
+            backend.emptyFolder(folderMenu.id).then((n) => setToast({ text: t("{n} email dihapus permanen.", { n }) })).catch(fail);
           } },
         ] as MenuItem[]} />
       )}
 
       {shortcutsOpen && (
         <div className="overlay" onClick={() => setShortcutsOpen(false)}>
-          <div className="cal-dialog" role="dialog" aria-modal="true" aria-label="Pintasan keyboard" onClick={(e) => e.stopPropagation()}>
-            <h3>Pintasan keyboard</h3>
+          <div className="cal-dialog" role="dialog" aria-modal="true" aria-label={t("Pintasan keyboard")} onClick={(e) => e.stopPropagation()}>
+            <h3>{t("Pintasan keyboard")}</h3>
             <dl className="facts">
-              <dt>j / ↓</dt><dd>Email berikutnya</dd>
-              <dt>k / ↑</dt><dd>Email sebelumnya</dd>
-              <dt>x</dt><dd>Pilih email</dd>
-              <dt># atau Delete</dt><dd>Pindahkan ke Sampah</dd>
-              <dt>e</dt><dd>Arsipkan</dd>
-              <dt>r / a / f</dt><dd>Balas, balas semua, teruskan</dd>
-              <dt>s</dt><dd>Beri atau hapus bintang</dd>
-              <dt>u</dt><dd>Tandai belum dibaca</dd>
-              <dt>g lalu i</dt><dd>Ke Kotak Masuk</dd>
-              <dt>⌘A / Esc</dt><dd>Pilih semua, batalkan pilihan</dd>
-              <dt>?</dt><dd>Dialog ini</dd>
+              <dt>{t("j / ↓")}</dt><dd>{t("Email berikutnya")}</dd>
+              <dt>{t("k / ↑")}</dt><dd>{t("Email sebelumnya")}</dd>
+              <dt>{t("x")}</dt><dd>{t("Pilih email")}</dd>
+              <dt>{t("# atau Delete")}</dt><dd>{t("Pindahkan ke Sampah")}</dd>
+              <dt>{t("e")}</dt><dd>{t("Arsipkan")}</dd>
+              <dt>{t("r / a / f")}</dt><dd>{t("Balas, balas semua, teruskan")}</dd>
+              <dt>{t("s")}</dt><dd>{t("Beri atau hapus bintang")}</dd>
+              <dt>{t("u")}</dt><dd>{t("Tandai belum dibaca")}</dd>
+              <dt>{t("g lalu i")}</dt><dd>{t("Ke Kotak Masuk")}</dd>
+              <dt>{t("⌘A / Esc")}</dt><dd>{t("Pilih semua, batalkan pilihan")}</dd>
+              <dt>?</dt><dd>{t("Dialog ini")}</dd>
             </dl>
             <div className="cal-dialog-foot">
-              <button className="btn-dark" onClick={() => setShortcutsOpen(false)}>Tutup</button>
+              <button className="btn-dark" onClick={() => setShortcutsOpen(false)}>{t("Tutup")}</button>
             </div>
           </div>
         </div>
@@ -779,7 +780,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
 
       {settingsOpen && (
         <SettingsDialog backend={backend} signature={signature} initialSection={settingsTab} onClose={() => setSettingsOpen(false)}
-          onSignatureSaved={(v) => { setSignature(v); setNotice("Tanda tangan disimpan"); }}
+          onSignatureSaved={(v) => { setSignature(v); setNotice(t("Tanda tangan disimpan")); }}
           onAccount={onAccount} />
       )}
 

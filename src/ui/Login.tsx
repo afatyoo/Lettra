@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { LettraMark } from "./LettraMark";
+import { t } from "../i18n";
 
 export function Login({ onLogin, onDemo, initialError }: {
   initialError?: string;
@@ -14,7 +15,7 @@ export function Login({ onLogin, onDemo, initialError }: {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!email.includes("@")) { setError("Masukkan alamat email yang valid."); return; }
+    if (!email.includes("@")) { setError(t("Masukkan alamat email yang valid.")); return; }
     setBusy(true);
     setError("");
     try {
@@ -30,22 +31,22 @@ export function Login({ onLogin, onDemo, initialError }: {
     <div className="login">
       <form className="login-card" onSubmit={submit}>
         <div className="logo"><LettraMark size={22} /></div>
-        <h1>Masuk ke Lettra</h1>
-        <p>Login dilanjutkan di browser.</p>
-        <label className="login-field"><span>Alamat email</span>
-          <input type="email" value={email} onChange={(e) => { setEmail(e.target.value); setError(""); }} placeholder="nama@perusahaan.co.id" autoFocus />
+        <h1>{t("Masuk ke Lettra")}</h1>
+        <p>{t("Login dilanjutkan di browser.")}</p>
+        <label className="login-field"><span>{t("Alamat email")}</span>
+          <input type="email" value={email} onChange={(e) => { setEmail(e.target.value); setError(""); }} placeholder={t("nama@perusahaan.co.id")} autoFocus />
         </label>
         {manual ? (
-          <label className="login-field"><span>Alamat server</span>
-            <input value={server} onChange={(e) => setServer(e.target.value)} placeholder="https://mail.perusahaan.co.id" />
+          <label className="login-field"><span>{t("Alamat server")}</span>
+            <input value={server} onChange={(e) => setServer(e.target.value)} placeholder={t("https://mail.perusahaan.co.id")} />
           </label>
         ) : (
-          <button type="button" className="link" onClick={() => setManual(true)}>Isi alamat server sendiri</button>
+          <button type="button" className="link" onClick={() => setManual(true)}>{t("Isi alamat server sendiri")}</button>
         )}
         {error && <p className="error" role="alert">{error}</p>}
-        <button className="btn-dark" disabled={busy}>{busy ? "Menunggu login di browser…" : "Masuk"}</button>
-        <div className="divider">atau</div>
-        <button type="button" className="btn-line" onClick={onDemo}>Lihat dengan data contoh</button>
+        <button className="btn-dark" disabled={busy}>{busy ? t("Menunggu login di browser…") : t("Masuk")}</button>
+        <div className="divider">{t("atau")}</div>
+        <button type="button" className="btn-line" onClick={onDemo}>{t("Lihat dengan data contoh")}</button>
       </form>
     </div>
   );

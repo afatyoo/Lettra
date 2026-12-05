@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 /** Hitungan tanggal untuk tampilan kalender bulanan. Semua tanggal memakai waktu lokal. */
 
 const MONTHS = [
@@ -33,7 +34,7 @@ export function monthRangeUtc(year: number, month: number): { from: string; to: 
 }
 
 export function formatMonthTitle(date: Date): string {
-  return `${MONTHS[date.getMonth()]} ${date.getFullYear()}`;
+  return `${t(MONTHS[date.getMonth()])} ${date.getFullYear()}`;
 }
 
 /** "YYYY-MM-DD" untuk input tanggal. */

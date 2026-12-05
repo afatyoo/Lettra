@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Occurrence } from "../data/backend";
 import { floorHalfHour, isSameDay, layoutDay, WEEKDAYS } from "./calendarGrid";
+import { locale, t } from "../i18n";
 
 export const HOUR_PX = 48;
 const PX_PER_MIN = HOUR_PX / 60;
@@ -20,8 +21,8 @@ export function WeekView({ days, events, onOpen, onSlot }: {
   const body = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const t = window.setInterval(() => setNow(new Date()), 60000);
-    return () => window.clearInterval(t);
+    const timer = window.setInterval(() => setNow(new Date()), 60000);
+    return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {
@@ -44,13 +45,13 @@ export function WeekView({ days, events, onOpen, onSlot }: {
         <span />
         {days.map((d) => (
           <span key={d.toISOString()} className={isSameDay(d, now) ? "hari-ini" : ""}>
-            {WEEKDAYS[(d.getDay() + 6) % 7]} <b>{d.getDate()}</b>
+            {t(WEEKDAYS[(d.getDay() + 6) % 7])} <b>{d.getDate()}</b>
           </span>
         ))}
       </div>
       {hasAllDay && (
-        <div className="week-allday" aria-label="Sepanjang hari">
-          <span className="week-gutter-label">Sehari</span>
+        <div className="week-allday" aria-label={t("Sepanjang hari")}>
+          <span className="week-gutter-label">{t("Sehari")}</span>
           {columns.map((c) => (
             <div key={c.day.toISOString()} className="week-allday-cell">
               {c.allDay.map((o) => (
@@ -68,7 +69,7 @@ export function WeekView({ days, events, onOpen, onSlot }: {
           ))}
         </div>
         {columns.map((c) => (
-          <div key={c.day.toISOString()} role="gridcell" aria-label={c.day.toLocaleDateString("id-ID", { weekday: "long", day: "numeric", month: "long" })}
+          <div key={c.day.toISOString()} role="gridcell" aria-label={c.day.toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long" })}
             className={`week-col ${isSameDay(c.day, now) ? "hari-ini" : ""}`} style={{ height: 24 * HOUR_PX }}
             onClick={(e) => slot(c.day, e)}>
             {c.timed.map((p) => (

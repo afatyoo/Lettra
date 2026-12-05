@@ -25,6 +25,16 @@ function setup(over: Partial<Backend> = {}) {
 }
 
 describe("SettingsDialog", () => {
+  it("mengganti bahasa antarmuka dari tab Umum", async () => {
+    setup();
+    fireEvent.change(screen.getByLabelText("Bahasa"), { target: { value: "en" } });
+    expect(await screen.findByRole("dialog", { name: "Settings" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "General" })).toBeTruthy();
+    expect((screen.getByLabelText("Language") as HTMLSelectElement).value).toBe("en");
+    fireEvent.change(screen.getByLabelText("Language"), { target: { value: "id" } });
+    expect(await screen.findByRole("dialog", { name: "Pengaturan" })).toBeTruthy();
+  });
+
   it("berupa dialog di tengah dengan daftar bagian standar", () => {
     setup();
     const dialog = screen.getByRole("dialog", { name: "Pengaturan" });

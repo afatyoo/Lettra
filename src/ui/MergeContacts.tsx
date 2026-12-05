@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Backend, Contact } from "../data/backend";
+import { t } from "../i18n";
 
 /** Dialog gabung kontak ganda: pilih kontak utama per kelompok, lalu gabungkan (dua langkah). */
 export function MergeContacts({ backend, groups, onClose, onMerged }: {
@@ -37,19 +38,19 @@ export function MergeContacts({ backend, groups, onClose, onMerged }: {
 
   return (
     <div className="overlay" onClick={onClose}>
-      <div className="cal-dialog merge-dialog" role="dialog" aria-modal="true" aria-label="Gabungkan duplikat" onClick={(e) => e.stopPropagation()}>
-        <h3>Gabungkan duplikat</h3>
-        {groups.length === 0 && <p className="note">Tidak ada kontak ganda.</p>}
+      <div className="cal-dialog merge-dialog" role="dialog" aria-modal="true" aria-label={t("Gabungkan duplikat")} onClick={(e) => e.stopPropagation()}>
+        <h3>{t("Gabungkan duplikat")}</h3>
+        {groups.length === 0 && <p className="note">{t("Tidak ada kontak ganda.")}</p>}
         {groups.map((group, index) => {
           const main = primary[index] ?? group[0].id;
           return (
-            <div key={group.map((c) => c.id).join("|")} className="merge-group" role="radiogroup" aria-label={`Kelompok ${index + 1}`}>
-              <p className="note">Pilih kontak utama. Email dan telepon yang lain disatukan ke kontak ini.</p>
+            <div key={group.map((c) => c.id).join("|")} className="merge-group" role="radiogroup" aria-label={t("Kelompok {v0}", { v0: index + 1 })}>
+              <p className="note">{t("Pilih kontak utama. Email dan telepon yang lain disatukan ke kontak ini.")}</p>
               <div className="merge-people">
                 {group.map((c) => (
                   <label key={c.id} className={`merge-person ${main === c.id ? "on" : ""}`}>
                     <input type="radio" name={`utama-${index}`} checked={main === c.id} onChange={() => { setPrimary({ ...primary, [index]: c.id }); setConfirm(null); }} />
-                    <b>{c.name || "(tanpa nama)"}</b>
+                    <b>{c.name || t("(tanpa nama)")}</b>
                     {c.emails.map((e) => <small key={e.value}>{e.value}</small>)}
                     {c.phones.map((p) => <small key={p.value}>{p.value}</small>)}
                     {c.organization && <small>{c.organization}</small>}
@@ -59,12 +60,12 @@ export function MergeContacts({ backend, groups, onClose, onMerged }: {
               <div className="cal-dialog-foot">
                 {confirm === index ? (
                   <>
-                    <span className="note">{group.length - 1} kontak lain akan dihapus. Lanjut?</span>
-                    <button className="btn-dark" disabled={busy} onClick={() => void gabung(index)}>Ya, gabungkan</button>
-                    <button className="btn-line" onClick={() => setConfirm(null)}>Batal</button>
+                    <span className="note">{group.length - 1} {" "}{t("kontak lain akan dihapus. Lanjut?")}</span>
+                    <button className="btn-dark" disabled={busy} onClick={() => void gabung(index)}>{t("Ya, gabungkan")}</button>
+                    <button className="btn-line" onClick={() => setConfirm(null)}>{t("Batal")}</button>
                   </>
                 ) : (
-                  <button className="btn-line" onClick={() => setConfirm(index)}>Gabungkan</button>
+                  <button className="btn-line" onClick={() => setConfirm(index)}>{t("Gabungkan")}</button>
                 )}
               </div>
             </div>
@@ -73,7 +74,7 @@ export function MergeContacts({ backend, groups, onClose, onMerged }: {
         {error && <p className="error" role="alert">{error}</p>}
         <div className="cal-dialog-foot">
           <span className="grow" />
-          <button className="btn-dark" onClick={onClose}>Tutup</button>
+          <button className="btn-dark" onClick={onClose}>{t("Tutup")}</button>
         </div>
       </div>
     </div>
