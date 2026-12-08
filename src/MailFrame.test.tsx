@@ -1,6 +1,6 @@
 import { render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { LINK_SCRIPT_BODY, MailFrame, buildDoc } from "./MailFrame";
+import { LINK_SCRIPT_BODY, MailFrame, buildDoc, canDarken } from "./MailFrame";
 
 describe("MailFrame", () => {
   it("CSP hanya mengizinkan skrip penahan tautan lewat hash, tanpa unsafe-inline untuk skrip", async () => {
@@ -38,5 +38,17 @@ describe("MailFrame", () => {
 
     window.dispatchEvent(new MessageEvent("message", { data: { lettra: "link", href: "javascript:alert(1)" }, source: frame.contentWindow }));
     expect(open).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("email gelap", () => {
+  it("teks biasa boleh digelapkan, HTML berwarna tidak", () => {
+    expect(canDarken("<p>Halo,<br>apa kabar <b>Budi</b></p>")).toBe(true);
+    expect(canDarken('<p style="color:red">Promo</p>')).toBe(false);
+    expect(canDarken("<table bgcolor=#fff><tr><td>x</td></tr></table>")).toBe(false);
+  });
+  it("dokumen gelap memakai latar gelap", () => {
+    expect(buildDoc("<p>x</p>", false, true)).toContain("background:#18191c");
+    expect(buildDoc("<p>x</p>", false)).not.toContain("#18191c");
   });
 });

@@ -671,3 +671,4 @@ input, textarea { font: inherit; color: inherit; }
 .sig-edit { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .sig-edit textarea { width: 100%; }
 .sig-edit .setting-row input { flex: 1; min-width: 0; }
+.reader-scroll > .mail-body.dark { background: #18191c; }
