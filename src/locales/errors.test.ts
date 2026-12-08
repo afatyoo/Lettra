@@ -23,6 +23,10 @@ describe("pesan dari Rust", () => {
 
   it("pesan yang tidak dikenali tampil apa adanya", () => {
     setLang("en");
+    expect(translateRust('Email "Rapat" sudah dihapus di server, perubahan dibatalkan (dan 2 lainnya)'))
+      .toBe('"Rapat" was already deleted on the server, the change was dropped (and 2 more)');
+    expect(translateRust('Perubahan pada "(tanpa subjek)" ditolak server: forbidden'))
+      .toBe('The server refused the change to "(tanpa subjek)": forbidden');
     expect(translateRust("connection reset by peer")).toBe("connection reset by peer");
   });
 

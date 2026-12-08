@@ -6,7 +6,8 @@ use std::sync::Mutex;
 
 pub type Db = Mutex<Store>;
 const PAGE: usize = 100;
-const STATE: &str = "emailState";
+pub const EMAIL_STATE: &str = "emailState";
+const STATE: &str = EMAIL_STATE;
 
 fn db(d: &Db) -> std::sync::MutexGuard<'_, Store> {
     d.lock().unwrap_or_else(|p| p.into_inner())

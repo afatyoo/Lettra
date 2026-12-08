@@ -7,6 +7,8 @@ import { en } from "./en";
  * dan bagian itu dibawa apa adanya ke teks Inggris.
  */
 export const RUST_EN: [string, string][] = [
+  // Harus paling atas: membungkus pesan lain.
+  ["{msg} (dan {n} lainnya)", "{msg} (and {n} more)"],
   ["Server tidak memberi refresh token", "The server gave no refresh token"],
   ["Akun ini sudah masuk.", "This account is already signed in."],
   ["Login kelamaan, coba lagi", "Sign-in took too long, try again"],
@@ -37,6 +39,8 @@ export const RUST_EN: [string, string][] = [
   ["Alamat Anda sendiri tidak perlu ditambahkan sebagai peserta", "You don't need to add your own address as an attendee"],
   ["Peserta ganda: {a}", "Duplicate attendee: {a}"],
   ["Server menolak ({k}): {d}", "The server refused ({k}): {d}"],
+  ["Email \"{s}\" sudah dihapus di server, perubahan dibatalkan", "\"{s}\" was already deleted on the server, the change was dropped"],
+  ["Perubahan pada \"{s}\" ditolak server: {m}", "The server refused the change to \"{s}\": {m}"],
   ["Server menolak ({k})", "The server refused ({k})"],
   ["Acara tidak ditemukan setelah disimpan", "Event not found after saving"],
   ["Belum masuk", "Not signed in"],
@@ -205,7 +209,11 @@ export function translateRust(message: string): string {
   if (en[message]) return en[message];
   for (const p of PATTERNS) {
     const m = message.match(p.re);
-    if (m) return p.en.replace(/\{(\w+)\}/g, (_, k: string) => m[p.names.indexOf(k) + 1] ?? "");
+    // {msg} membungkus pesan lain, jadi ikut diterjemahkan. Bagian lain (subjek, nama) dibawa apa adanya.
+    if (m) return p.en.replace(/\{(\w+)\}/g, (_, k: string) => {
+      const v = m[p.names.indexOf(k) + 1] ?? "";
+      return k === "msg" ? translateRust(v) : v;
+    });
   }
   return message;
 }
