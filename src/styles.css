@@ -619,3 +619,24 @@ input, textarea { font: inherit; color: inherit; }
 .dialog-main select { height: 32px; padding: 0 8px; }
 .dialog-main select:focus, .dialog-main input:focus, .dialog-main textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
 .dialog-main input[type="checkbox"] { accent-color: var(--accent); }
+.setting-sub { margin: 14px 0 2px; font-size: 13px; }
+.note.empty { padding: 12px; border: 1px dashed var(--border); border-radius: 10px; text-align: center; }
+/* Rincian kontak: kepala dengan tombol di kanan, alamat dalam satu kartu bergaris. */
+.contact-view { max-width: 720px; }
+.contact-head { padding-bottom: 18px; border-bottom: 1px solid var(--border); }
+.contact-head > div:not(.contact-actions) { flex: 1; min-width: 0; }
+.contact-head h2 { font-size: 20px; }
+.contact-head .contact-actions { flex: none; }
+.contact-actions .btn-dark { width: auto; height: 34px; padding: 0 14px; display: inline-flex; align-items: center; gap: 6px; background: var(--accent); color: var(--on-accent); }
+.contact-block { gap: 0; }
+.contact-block-head { margin-bottom: 8px; }
+.contact-item { border-radius: 0; border-bottom-width: 0; padding: 10px 14px; }
+.contact-item:first-of-type { border-radius: 10px 10px 0 0; }
+.contact-item:last-of-type { border-radius: 0 0 10px 10px; border-bottom-width: 1px; }
+.contact-item:only-of-type { border-radius: 10px; }
+.contact-item small { min-width: 64px; text-align: right; }
+.contact-item .link { margin: 0; line-height: 1; }
+.contact-rows .link, .contact-row .link { margin: 0; }
+/* Select di form kontak: panah sendiri, bukan panah naik-turun bawaan. */
+.contact-row select { appearance: none; -webkit-appearance: none; padding-right: 28px; background-image: linear-gradient(45deg, transparent 50%, var(--text-3) 50%), linear-gradient(135deg, var(--text-3) 50%, transparent 50%); background-position: right 14px center, right 9px center; background-size: 5px 5px; background-repeat: no-repeat; }
+.contact-form-foot .btn-dark { background: var(--accent); color: var(--on-accent); }

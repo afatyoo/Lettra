@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { IconBell, IconDatabase, IconFilter, IconInfoCircle, IconPencil, IconPlane, IconSend, IconSettings, IconUser, IconX } from "@tabler/icons-react";
+import { IconBell, IconDatabase, IconFilter, IconInfoCircle, IconPencil, IconPlane, IconSend, IconSettings, IconShieldLock, IconUser, IconX } from "@tabler/icons-react";
 import type { AccountInfo, AccountSummary, Backend, Capabilities, Folder, Identity, LabelDef, QuotaInfo, Rule, SieveState, Vacation } from "../data/backend";
 import { RuleEditor } from "./RuleEditor";
 import { formatBytes } from "./format";
@@ -14,7 +14,7 @@ const SECTIONS: { id: Section; label: string; icon: typeof IconUser }[] = [
   { id: "mengirim", label: "Mengirim", icon: IconSend },
   { id: "aturan", label: "Aturan", icon: IconFilter },
   { id: "penyimpanan", label: "Penyimpanan", icon: IconDatabase },
-  { id: "privasi", label: "Privasi", icon: IconUser },
+  { id: "privasi", label: "Privasi", icon: IconShieldLock },
   { id: "libur", label: "Balasan otomatis", icon: IconPlane },
   { id: "notifikasi", label: "Notifikasi", icon: IconBell },
   { id: "tentang", label: "Tentang", icon: IconInfoCircle },
@@ -473,8 +473,10 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
           {section === "privasi" && (
             <section role="tabpanel" aria-label={t("Privasi")}>
               <h3>{t("Privasi")}</h3>
-              <p className="note">{t("Gambar dari pengirim ini ditampilkan otomatis.")}</p>
-              {trusted.length === 0 && <p className="note">{t("Belum ada pengirim tepercaya.")}</p>}
+              <p className="note">{t("Gambar dari internet di dalam email tidak dimuat otomatis, supaya pengirim tidak bisa melacak kapan email dibuka.")}</p>
+              <h4 className="setting-sub">{t("Pengirim tepercaya")}</h4>
+              <p className="note">{t("Gambar dari pengirim di bawah ini selalu ditampilkan. Tambahkan pengirim lewat tombol tampilkan gambar saat membaca email.")}</p>
+              {trusted.length === 0 && <p className="note empty">{t("Belum ada pengirim tepercaya.")}</p>}
               {trusted.map((alamat) => (
                 <div key={alamat} className="contact-item">
                   <span>{alamat}</span>
