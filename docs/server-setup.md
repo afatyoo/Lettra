@@ -4,7 +4,7 @@
 
 Panduan untuk administrator server email. Lettra berbicara ke server lewat JMAP dan masuk lewat OAuth 2.0 di browser, jadi pengguna tidak perlu mengatur IMAP, SMTP, atau mengetik password di aplikasi.
 
-Panduan ini ditulis untuk [Stalwart](https://stalw.art). Diuji dengan Stalwart 1.2.2 di mesin lokal (HTTP ke `127.0.0.1`). Penyiapan lewat HTTPS publik dan server JMAP lain belum diuji, jadi bagian itu berdasarkan dokumentasi Stalwart.
+Panduan ini ditulis untuk [Stalwart](https://stalw.art). Diuji dengan Stalwart 1.2.2 di mesin lokal (HTTP ke `127.0.0.1`), dan login OAuth sudah dicoba sampai halaman persetujuan di satu server Stalwart publik lewat HTTPS. Sisa alur di server publik dan server JMAP lain belum diuji.
 
 ## Yang dibutuhkan
 
@@ -47,6 +47,21 @@ stalwart-cli --url https://mail.contoh.co.id create OAuthClient --json '{
 Management, Directory, OAuth Clients, tambah client dengan nilai di tabel.
 
 Kalau client belum didaftarkan, server menolak login.
+
+### Nama yang tampil saat login
+
+Stalwart menampilkan nama client di halaman persetujuan ("Authorize access"). Kalau nama atau description kosong, yang tampil "Unnamed application". Login tetap jalan, tapi isi kolom itu dengan `Lettra` supaya pengguna tahu aplikasi mana yang meminta akses.
+
+### Kalau muncul "The redirect_uri parameter is missing or does not match"
+
+Redirect URI yang terdaftar tidak cocok dengan yang dikirim Lettra (`http://127.0.0.1:<port>/callback`). Periksa penulisannya:
+
+- harus `127.0.0.1`, bukan `localhost`
+- harus `http`, bukan `https`
+- tanpa garis miring di akhir dan tanpa spasi
+- tanpa port
+
+Nilai yang dikirim Lettra bisa dilihat di parameter `redirect_uri` pada address bar halaman error itu. Di server publik yang sudah dicoba, entri tanpa port diterima untuk port acak yang dipakai Lettra.
 
 ## 2. Alamat yang diumumkan server
 
