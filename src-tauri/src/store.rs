@@ -108,6 +108,10 @@ const MIGRATIONS: &[&str] = &[
     "DELETE FROM meta WHERE key = 'emailState';",
     // 5: acara sekarang menyimpan peserta dan pengingat; ambil ulang semua acara.
     "DELETE FROM meta WHERE key = 'eventState';",
+    // 6: index untuk percakapan, email berbintang, dan urutan tanggal.
+    "CREATE INDEX IF NOT EXISTS emails_thread ON emails(json_extract(data, '$.threadId'));
+     CREATE INDEX IF NOT EXISTS emails_flagged ON emails(json_extract(data, '$.flagged'), received_at);
+     CREATE INDEX IF NOT EXISTS emails_received ON emails(received_at);",
 ];
 
 fn user_version(db: &Connection) -> Result<i64> {
@@ -229,8 +233,10 @@ impl Store {
     /// Semua email dalam satu percakapan, lintas folder, urut lama ke baru.
     pub fn emails_with_keyword(&self, slug: &str, limit: usize) -> Result<Vec<Email>> {
         let key = format!("$label-{slug}");
-        let all: Vec<Email> = self.rows("SELECT data FROM emails ORDER BY received_at DESC", [])?;
-        Ok(all.into_iter().filter(|e| e.keywords.iter().any(|k| k == &key)).take(limit).collect())
+        self.rows(
+            "SELECT data FROM emails WHERE EXISTS (SELECT 1 FROM json_each(data, '$.keywords') WHERE value = ?1) ORDER BY received_at DESC LIMIT ?2",
+            params![key, limit as i64],
+        )
     }
 
     /// Ubah satu keyword pada email di cache.
@@ -267,6 +273,17 @@ impl Store {
             out.extend(self.email(id)?);
         }
         Ok(out)
+    }
+
+    /// Tanggal email terlama di satu folder.
+    pub fn oldest_in(&self, mailbox_id: &str) -> Result<Option<String>> {
+        self.db
+            .query_row(
+                "SELECT MIN(e.received_at) FROM emails e JOIN email_mailbox m ON m.email_id=e.id WHERE m.mailbox_id=?1",
+                [mailbox_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .map_err(e)
     }
 
     pub fn count_in(&self, mailbox_id: &str) -> Result<usize> {

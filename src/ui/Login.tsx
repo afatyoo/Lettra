@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { LettraMark } from "./LettraMark";
-import { t } from "../i18n";
+import { setLang, t, useLang } from "../i18n";
 
 export function Login({ onLogin, onDemo, initialError }: {
   initialError?: string;
@@ -12,6 +12,7 @@ export function Login({ onLogin, onDemo, initialError }: {
   const [manual, setManual] = useState(import.meta.env.DEV);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError ?? "");
+  const lang = useLang();
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -47,6 +48,10 @@ export function Login({ onLogin, onDemo, initialError }: {
         <button className="btn-dark" disabled={busy}>{busy ? t("Menunggu login di browser…") : t("Masuk")}</button>
         <div className="divider">{t("atau")}</div>
         <button type="button" className="btn-line" onClick={onDemo}>{t("Lihat dengan data contoh")}</button>
+        <div className="login-lang" role="group" aria-label="Language / Bahasa">
+          <button type="button" aria-pressed={lang === "en"} className={lang === "en" ? "on" : ""} onClick={() => setLang("en")}>English</button>
+          <button type="button" aria-pressed={lang === "id"} className={lang === "id" ? "on" : ""} onClick={() => setLang("id")}>Bahasa Indonesia</button>
+        </div>
       </form>
     </div>
   );

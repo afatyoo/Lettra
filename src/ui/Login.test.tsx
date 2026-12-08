@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { Login } from "./Login";
+import { setLang } from "../i18n";
 
 const noop = async () => {};
 
@@ -47,5 +48,13 @@ describe("Login", () => {
     render(<Login onLogin={onLogin} onDemo={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: /^Masuk$/ }));
     await vi.waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Login dibatalkan"));
+  });
+
+  it("bahasa bisa diganti sebelum masuk", () => {
+    render(<Login onLogin={noop} onDemo={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "English" }));
+    expect(screen.getByRole("heading", { name: /Sign in to Lettra/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "English" }).getAttribute("aria-pressed")).toBe("true");
+    setLang("id");
   });
 });

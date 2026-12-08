@@ -4,6 +4,8 @@ export const en: Record<string, string> = {
   "(tanpa judul)": "(no title)",
   "(tanpa nama)": "(no name)",
   "(tanpa subjek)": "(no subject)",
+  "nama@perusahaan.co.id": "name@company.com",
+  "https://mail.perusahaan.co.id": "https://mail.company.com",
   ") akan dinonaktifkan.": ") will be turned off.",
   "/5000 karakter": "/5000 characters",
   "1 hari sebelumnya": "1 day before",
