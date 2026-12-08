@@ -549,20 +549,108 @@ fn drop_temp(store: &Db, p: &Value) -> Result<(), Error> {
     st.delete_events(&[temp.to_string()]).map_err(Error::Rejected)
 }
 
-/// Menjalankan antrean berurutan. Aksi yang ditolak dibatalkan; email gagal kirim
-/// tetap di Kotak Keluar. Mengembalikan pesan penolakan.
+/// Aksi email yang lewat antrean (selain kirim).
+const EMAIL_KINDS: [&str; 6] = ["flag", "seen", "move", "destroy", "label", "junk"];
+
+/// Aksi dengan kunci yang sama atas email yang sama: cukup yang terakhir yang dikirim.
+fn coalesce_key(op: &Op) -> Option<String> {
+    let id = op.payload["id"].as_str()?;
+    match op.kind.as_str() {
+        "flag" | "seen" | "move" | "junk" => Some(format!("{}:{id}", op.kind)),
+        "label" => Some(format!("label:{}:{id}", op.payload["label"].as_str().unwrap_or_default())),
+        _ => None,
+    }
+}
+
+/// Aksi yang tidak perlu dikirim lagi: tertimpa aksi sejenis yang lebih baru
+/// (tandai dibaca lalu belum dibaca, pindah dua kali), atau emailnya dihapus sesudahnya.
+pub fn redundant(ops: &[Op]) -> Vec<i64> {
+    let mut out = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        if !EMAIL_KINDS.contains(&op.kind.as_str()) || op.kind == "destroy" {
+            continue;
+        }
+        let id = op.payload["id"].as_str().unwrap_or_default();
+        let key = coalesce_key(op);
+        let superseded = ops[i + 1..].iter().any(|o| {
+            (key.is_some() && coalesce_key(o) == key) || (o.kind == "destroy" && o.payload["id"].as_str() == Some(id))
+        });
+        if superseded {
+            out.push(op.id);
+        }
+    }
+    out
+}
+
+/// Email yang dihapus di server sejak sync terakhir, tanpa mengubah cache.
+/// `None` kalau tidak bisa dipastikan: antrean lalu dikirim seperti biasa.
+async fn destroyed_on_server(s: &Session, store: &Db) -> Option<std::collections::HashSet<String>> {
+    let mut since = db(store).meta(crate::sync::EMAIL_STATE).ok()??;
+    let mut out = std::collections::HashSet::new();
+    for _ in 0..20 {
+        let r = s.call("Email/changes", json!({ "sinceState": since, "maxChanges": 500 })).await.ok()?;
+        out.extend(r["destroyed"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).map(str::to_string));
+        if r["hasMoreChanges"] != json!(true) {
+            return Some(out);
+        }
+        since = r["newState"].as_str()?.to_string();
+    }
+    Some(out)
+}
+
+/// Subjek email dari cache, untuk pesan ke pengguna.
+fn subject_of(store: &Db, id: &str) -> String {
+    let subject = db(store).email(id).ok().flatten().map(|m| m.subject).unwrap_or_default();
+    if subject.trim().is_empty() { "-".into() } else { subject }
+}
+
+/// Menjalankan antrean berurutan. Sebelum itu antrean diringkas, dan aksi atas email
+/// yang sudah dihapus di server dibuang. Aksi yang ditolak dibatalkan; email gagal kirim
+/// tetap di Kotak Keluar. Mengembalikan pesan untuk pengguna.
 pub async fn flush(s: &Session, store: &Db) -> Result<Vec<String>, Error> {
-    let queued = db(store).ops()?;
+    let mut queued = db(store).ops()?;
+    if queued.is_empty() {
+        return Ok(Vec::new());
+    }
+    let drop = redundant(&queued);
+    if !drop.is_empty() {
+        let st = db(store);
+        for id in &drop {
+            st.delete_op(*id)?;
+        }
+        queued.retain(|o| !drop.contains(&o.id));
+    }
+    let gone = if queued.iter().any(|o| EMAIL_KINDS.contains(&o.kind.as_str())) {
+        destroyed_on_server(s, store).await.unwrap_or_default()
+    } else {
+        Default::default()
+    };
     let mut problems = Vec::new();
+    // Satu email cukup satu pesan, walau ada beberapa aksi atasnya.
+    let mut reported = std::collections::HashSet::new();
     for op in queued {
         // Email yang sudah ditolak menunggu pengguna: kirim ulang atau buang.
         if op.kind == "send" && op.error.is_some() {
             continue;
         }
+        let id = op.payload["id"].as_str().unwrap_or_default();
+        if EMAIL_KINDS.contains(&op.kind.as_str()) && gone.contains(id) {
+            // Menghapus email yang sudah tidak ada berarti tujuannya sudah tercapai.
+            if op.kind != "destroy" && reported.insert(id.to_string()) {
+                problems.push(format!("Email \"{}\" sudah dihapus di server, perubahan dibatalkan", subject_of(store, id)));
+            }
+            db(store).delete_op(op.id)?;
+            continue;
+        }
         match execute(s, store, &op).await {
             Ok(()) => db(store).delete_op(op.id)?,
             Err(Error::Rejected(m)) => {
-                problems.push(m.clone());
+                let shown = if EMAIL_KINDS.contains(&op.kind.as_str()) {
+                    format!("Perubahan pada \"{}\" ditolak server: {m}", subject_of(store, id))
+                } else {
+                    m.clone()
+                };
+                problems.push(shown);
                 let st = db(store);
                 if op.kind == "send" {
                     st.set_op_error(op.id, &m)?;
@@ -578,9 +666,43 @@ pub async fn flush(s: &Session, store: &Db) -> Result<Vec<String>, Error> {
     Ok(problems)
 }
 
+/// Satu pesan untuk status bar: pesan pertama, plus jumlah sisanya.
+pub fn summary(problems: &[String]) -> Option<String> {
+    let first = problems.first()?;
+    Some(if problems.len() > 1 { format!("{first} (dan {} lainnya)", problems.len() - 1) } else { first.clone() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn op(id: i64, kind: &str, payload: Value) -> Op {
+        Op { id, kind: kind.into(), payload, error: None }
+    }
+
+    #[test]
+    fn antrean_diringkas() {
+        let ops = vec![
+            op(1, "seen", json!({ "id": "a", "value": true })),
+            op(2, "move", json!({ "id": "a", "mailbox": "arsip" })),
+            op(3, "seen", json!({ "id": "a", "value": false })),
+            op(4, "move", json!({ "id": "a", "mailbox": "proyek" })),
+            op(5, "label", json!({ "id": "a", "label": "x", "value": true })),
+            op(6, "label", json!({ "id": "a", "label": "y", "value": true })),
+            op(7, "flag", json!({ "id": "b", "value": true })),
+            op(8, "destroy", json!({ "id": "b" })),
+            op(9, "send", json!({ "subject": "s" })),
+            op(10, "flag", json!({ "id": "c", "value": true })),
+        ];
+        assert_eq!(redundant(&ops), vec![1, 2, 7]);
+    }
+
+    #[test]
+    fn ringkasan_pesan() {
+        assert_eq!(summary(&[]), None);
+        assert_eq!(summary(&["a".into()]).unwrap(), "a");
+        assert_eq!(summary(&["a".into(), "b".into(), "c".into()]).unwrap(), "a (dan 2 lainnya)");
+    }
     use crate::store::Email;
 
     #[test]

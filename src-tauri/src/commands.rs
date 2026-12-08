@@ -208,9 +208,7 @@ async fn refresh(app: &AppHandle, a: &Active) {
     match result {
         Ok((problems, fresh, contact_problem, calendar_problem, identity_problem)) => {
             notify(app, a, &fresh);
-            let shown = problems
-                .first()
-                .cloned()
+            let shown = ops::summary(&problems)
                 .or(contact_problem)
                 .or(calendar_problem)
                 .or(identity_problem)
