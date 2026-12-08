@@ -27,8 +27,8 @@ import { AccountSwitcher } from "./AccountSwitcher";
 import { t } from "../i18n";
 import { translateRust } from "../locales/errors";
 
-type ListPrefs = { threads: boolean; pane: "right" | "bottom"; sort: "date" | "from" | "subject"; dir: "desc" | "asc"; group: "date" | "none" };
-const DEFAULT_PREFS: ListPrefs = { threads: true, pane: "right", sort: "date", dir: "desc", group: "date" };
+type ListPrefs = { threads: boolean; pane: "right" | "bottom"; sort: "date" | "from" | "subject"; dir: "desc" | "asc"; group: "date" | "none"; listW: number; listH: number };
+const DEFAULT_PREFS: ListPrefs = { threads: true, pane: "right", sort: "date", dir: "desc", group: "date", listW: 340, listH: 320 };
 function loadPrefs(): ListPrefs {
   try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem("lettra.listView") ?? "{}") }; } catch { return DEFAULT_PREFS; }
 }
@@ -84,6 +84,29 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const [searchName, setSearchName] = useState("");
   const [prefs, setPrefsState] = useState<ListPrefs>(loadPrefs);
   const [viewMenu, setViewMenu] = useState(false);
+  /** Geser garis antara daftar dan panel baca. Lebar/tinggi baru disimpan saat dilepas. */
+  function startResize(e: React.PointerEvent<HTMLDivElement>) {
+    e.preventDefault();
+    const bottom = prefs.pane === "bottom";
+    const list = (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect();
+    const app = (e.currentTarget.closest(".app") as HTMLElement).getBoundingClientRect();
+    let last = bottom ? prefs.listH : prefs.listW;
+    const move = (ev: PointerEvent) => {
+      last = bottom
+        ? Math.round(Math.min(Math.max(ev.clientY - list.top, 140), app.height - 200))
+        : Math.round(Math.min(Math.max(ev.clientX - list.left, 260), app.right - list.left - 360));
+      setPrefsState((old) => ({ ...old, [bottom ? "listH" : "listW"]: last }));
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      document.body.classList.remove("resizing");
+      setPrefs({ [bottom ? "listH" : "listW"]: last });
+    };
+    document.body.classList.add("resizing");
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }
   const setPrefs = (patch: Partial<ListPrefs>) => setPrefsState((old) => {
     const next = { ...old, ...patch };
     localStorage.setItem("lettra.listView", JSON.stringify(next));
@@ -393,7 +416,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const outboxCount = data.outbox.length;
 
   return (
-    <div className={`app ${collapsed ? "collapsed" : ""} ${section !== "mail" ? "app-wide" : ""} ${section === "mail" && prefs.pane === "bottom" ? "pane-bottom" : ""}`}>
+    <div className={`app ${collapsed ? "collapsed" : ""} ${section !== "mail" ? "app-wide" : ""} ${section === "mail" && prefs.pane === "bottom" ? "pane-bottom" : ""}`}
+      style={{ "--list-w": `${prefs.listW}px`, "--list-h": `${prefs.listH}px` } as React.CSSProperties}>
       <nav className="rail" aria-label={t("Aplikasi")}>
         <span className="rail-mark" aria-hidden="true"><LettraMark size={16} /></span>
         <button className={`rail-btn ${section === "mail" ? "on" : ""}`} aria-current={section === "mail" ? "page" : undefined} title={t("Email")} aria-label={t("Email")}
@@ -542,7 +566,9 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
         <Calendar backend={backend} request={calendarRequest} />
       ) : (
         <>
-          <section className="list" aria-label={t("Daftar email")}>
+          <section className={`list ${prefs.pane === "bottom" ? "compact" : ""}`} aria-label={t("Daftar email")}>
+            <div className="pane-resizer" role="separator" aria-orientation={prefs.pane === "bottom" ? "horizontal" : "vertical"} aria-label={t("Ubah ukuran panel")} onPointerDown={startResize}
+              onDoubleClick={() => setPrefs(prefs.pane === "bottom" ? { listH: DEFAULT_PREFS.listH } : { listW: DEFAULT_PREFS.listW })} />
         <div className="bar">
           <label className="search">
             <IconSearch size={16} />

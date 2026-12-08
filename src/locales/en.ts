@@ -105,6 +105,7 @@ export const en: Record<string, string> = {
   "Aplikasi": "Apps",
   "Opsi lainnya": "More options",
   "Opsi kirim": "Send options",
+  "Ubah ukuran panel": "Resize pane",
   "Tanda tangan {n}": "Signature {n}",
   "Daftar tanda tangan": "Signatures",
   "Belum ada tanda tangan.": "No signatures yet.",

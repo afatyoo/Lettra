@@ -84,7 +84,7 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 input, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 6px; }
 
-.app { display: grid; grid-template-columns: 60px 228px 340px 1fr; height: 100%; background: var(--surface); position: relative; }
+.app { display: grid; grid-template-columns: 60px 228px var(--list-w, 340px) 1fr; height: 100%; background: var(--surface); position: relative; }
 
 /* Sidebar */
 .side { border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 16px 12px; overflow-y: auto; }
@@ -193,7 +193,7 @@ input, textarea { font: inherit; color: inherit; }
 .btn-line:hover { background: var(--hover); }
 
 /* Tambahan */
-.app.collapsed { grid-template-columns: 60px 62px 340px 1fr; }
+.app.collapsed { grid-template-columns: 60px 62px var(--list-w, 340px) 1fr; }
 .app.app-wide, .app.app-wide.collapsed { grid-template-columns: 60px 1fr; }
 .app-wide .side { display: none; }
 .collapsed .nav-item span, .collapsed .brand-mark, .collapsed .brand-name, .collapsed .section, .collapsed .outbox, .collapsed .status { display: none; }
@@ -654,7 +654,7 @@ input, textarea { font: inherit; color: inherit; }
 .view-menu-check { width: 16px; display: grid; place-items: center; }
 
 /* Panel baca di bawah daftar. */
-.app.pane-bottom { grid-template-columns: 60px 228px 1fr; grid-template-rows: minmax(180px, 42%) minmax(0, 1fr); }
+.app.pane-bottom { grid-template-columns: 60px 228px 1fr; grid-template-rows: var(--list-h, 320px) minmax(0, 1fr); }
 .app.pane-bottom.collapsed { grid-template-columns: 60px 62px 1fr; }
 .app.pane-bottom > .rail, .app.pane-bottom > .side { grid-row: 1 / -1; }
 .app.pane-bottom > .list { grid-column: 3; grid-row: 1; border-right: 0; border-bottom: 1px solid var(--border); }
@@ -672,3 +672,30 @@ input, textarea { font: inherit; color: inherit; }
 .sig-edit textarea { width: 100%; }
 .sig-edit .setting-row input { flex: 1; min-width: 0; }
 .reader-scroll > .mail-body.dark { background: #18191c; }
+
+/* Garis geser antara daftar dan panel baca. */
+.list { position: relative; }
+.pane-resizer { position: absolute; top: 0; right: -4px; width: 8px; height: 100%; cursor: col-resize; z-index: 5; }
+.pane-resizer:hover, body.resizing .pane-resizer { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+.app.pane-bottom .pane-resizer { top: auto; right: 0; bottom: -4px; width: 100%; height: 8px; cursor: row-resize; }
+body.resizing { user-select: none; cursor: col-resize; }
+body.resizing iframe { pointer-events: none; }
+
+/* Daftar ringkas satu baris per email (panel baca di bawah), seperti Zimbra. */
+.list.compact .card { grid-template-columns: 20px minmax(0, 1fr); gap: 8px; padding: 7px 14px; border-radius: 0; align-items: center; contain-intrinsic-size: 0 34px; }
+.list.compact .card-lead { width: 20px; height: 20px; }
+.list.compact .card-lead .avatar { display: none; }
+.list.compact .pick { display: flex; background: none; }
+.list.compact .card-body { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.list.compact .card-top { display: contents; font-size: 13px; }
+.list.compact .dot { position: absolute; left: 36px; top: 50%; margin-top: -3px; }
+.list.compact .card-body { padding-left: 10px; }
+.list.compact .card-from { order: 1; flex: 0 0 200px; font-size: 13px; }
+.list.compact .card-subject { order: 2; flex: 0 1 auto; max-width: 50%; margin: 0; font-size: 13px; }
+.list.compact .card-preview { order: 3; flex: 1; min-width: 0; display: block; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
+.list.compact .card-preview::before { content: "– "; }
+.list.compact .card-top > svg { order: 4; flex: none; }
+.list.compact .card-time { order: 5; min-width: 72px; text-align: right; }
+.list.compact .star { order: 6; }
+.list.compact .pills { display: none; }
+.list.compact .date-head { padding-top: 6px; padding-bottom: 4px; }
