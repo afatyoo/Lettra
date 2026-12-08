@@ -174,7 +174,7 @@ pub async fn run(s: &Session, store: &Db) -> Result<Vec<Email>, Error> {
 
 /// Email lebih lama dari yang sudah ada di folder. Mengembalikan jumlah yang diambil.
 pub async fn older(s: &Session, store: &Db, mailbox_id: &str) -> Result<usize, Error> {
-    let oldest = db(store).emails_in(mailbox_id, 100_000)?.last().map(|m| m.received_at.clone());
+    let oldest = db(store).oldest_in(mailbox_id)?;
     let mut filter = json!({ "inMailbox": mailbox_id });
     if let Some(o) = oldest {
         filter["before"] = json!(o);
