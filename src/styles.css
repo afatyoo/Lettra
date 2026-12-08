@@ -659,3 +659,15 @@ input, textarea { font: inherit; color: inherit; }
 .app.pane-bottom > .rail, .app.pane-bottom > .side { grid-row: 1 / -1; }
 .app.pane-bottom > .list { grid-column: 3; grid-row: 1; border-right: 0; border-bottom: 1px solid var(--border); }
 .app.pane-bottom > .reader { grid-column: 3; grid-row: 2; }
+
+/* Kumpulan tanda tangan: daftar di kiri, editor di kanan. */
+.sig-lib { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 16px; align-items: start; }
+.sig-list { display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--border); border-radius: 10px; padding: 6px; }
+.sig-list > button { text-align: left; padding: 7px 10px; border-radius: 7px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sig-list > button:hover { background: var(--hover); }
+.sig-list > button.on { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-weight: 600; }
+.sig-list-foot { display: flex; gap: 6px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
+.sig-list-foot .btn-line { flex: 1; height: 30px; padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; font-size: 12px; }
+.sig-edit { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.sig-edit textarea { width: 100%; }
+.sig-edit .setting-row input { flex: 1; min-width: 0; }

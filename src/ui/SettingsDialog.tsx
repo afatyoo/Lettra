@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { IconBell, IconDatabase, IconFilter, IconInfoCircle, IconPencil, IconPlane, IconSend, IconSettings, IconShieldLock, IconUser, IconX } from "@tabler/icons-react";
+import { IconBell, IconDatabase, IconFilter, IconInfoCircle, IconPencil, IconPlane, IconPlus, IconTrash, IconSend, IconSettings, IconShieldLock, IconUser, IconX } from "@tabler/icons-react";
 import type { AccountInfo, AccountSummary, Backend, Capabilities, Folder, Identity, LabelDef, QuotaInfo, Rule, SieveState, Vacation } from "../data/backend";
 import { RuleEditor } from "./RuleEditor";
 import { formatBytes } from "./format";
+import { newSignatureId, parseLibrary, SIGNATURES_KEY, signatureText, type SignatureLibrary } from "./signatures";
 import { getLang, setLang, t, useLang, type Lang } from "../i18n";
 
 type Section = "aturan" | "penyimpanan" | "umum" | "akun" | "tanda-tangan" | "mengirim" | "libur" | "privasi" | "notifikasi" | "tentang";
@@ -36,6 +37,9 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   const [section, setSection] = useState<Section>(initialSection);
   const [accountList, setAccountList] = useState<AccountSummary[]>([]);
   const [draft, setDraft] = useState(signature);
+  const [lib, setLib] = useState<SignatureLibrary>(() => parseLibrary({ signature }, t("Tanda tangan")));
+  const [sigId, setSigId] = useState<string | null>(() => parseLibrary({ signature }, t("Tanda tangan")).list[0]?.id ?? null);
+  const [sigName, setSigName] = useState(() => parseLibrary({ signature }, t("Tanda tangan")).list[0]?.name ?? "");
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState<string | null>(null);
@@ -95,6 +99,43 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   }, [section, version, backend]);
 
   useEffect(() => {
+    // Kumpulan tanda tangan; backend tiruan lama mungkin belum punya settings().
+    const ambil = backend.settings;
+    if (!ambil) return;
+    ambil.call(backend).then((s) => {
+      if (!s || !s[SIGNATURES_KEY]) return;
+      const next = parseLibrary(s, t("Tanda tangan"));
+      setLib(next);
+      const first = next.list[0];
+      setSigId(first?.id ?? null); setSigName(first?.name ?? ""); setDraft(first?.text ?? "");
+    }).catch(() => {});
+  }, [backend]);
+
+  /** Kumpulan dengan isi editor yang sedang dibuka ikut dimasukkan. */
+  function libWithDraft(): SignatureLibrary {
+    if (!sigId) return lib;
+    return { ...lib, list: lib.list.map((x) => (x.id === sigId ? { ...x, name: sigName.trim() || x.name, text: draft } : x)) };
+  }
+  function pilihSig(id: string, from: SignatureLibrary) {
+    const x = from.list.find((y) => y.id === id);
+    setSigId(x?.id ?? null); setSigName(x?.name ?? ""); setDraft(x?.text ?? ""); setSaved(false);
+  }
+  function sigBaru() {
+    const cur = libWithDraft();
+    const x = { id: newSignatureId(), name: t("Tanda tangan {n}", { n: cur.list.length + 1 }), text: "" };
+    const next = { list: [...cur.list, x], newId: cur.newId ?? x.id, replyId: cur.replyId ?? x.id };
+    setLib(next); pilihSig(x.id, next);
+  }
+  function sigHapus() {
+    if (!sigId) return;
+    const list = lib.list.filter((x) => x.id !== sigId);
+    const keep = (id: string | null) => (id === sigId ? null : id);
+    const next = { list, newId: keep(lib.newId), replyId: keep(lib.replyId) };
+    setLib(next);
+    if (list[0]) pilihSig(list[0].id, next); else { setSigId(null); setSigName(""); setDraft(""); }
+  }
+
+  useEffect(() => {
     // Backend tiruan pada test lama belum punya identities(); panggil dengan aman.
     const ambil = backend.identities;
     if (!ambil) return;
@@ -104,7 +145,15 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
       if (!first) return;
       setIdentityId(first.id);
       setIdentityName(first.name);
-      if (list.length > 1 && first.textSignature) setDraft(first.textSignature);
+      // Akun yang dulu menyimpan tanda tangan di identitas server: jadikan isi awal kumpulan.
+      if (list.length > 1 && first.textSignature) {
+        setLib((cur) => {
+          if (cur.list.length) return cur;
+          const x = { id: "default", name: t("Tanda tangan"), text: first.textSignature };
+          setSigId(x.id); setSigName(x.name); setDraft(x.text);
+          return { list: [x], newId: x.id, replyId: x.id };
+        });
+      }
     }).catch(() => {});
   }, [backend]);
 
@@ -164,18 +213,33 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
     setError("");
     setSaved(false);
     try {
-      if (identities.length > 1) {
-        const updated = await backend.identityUpdate(identityId, identityName, draft);
-        setDraft(updated.textSignature);
-      } else {
-        await backend.setSetting("signature", draft);
+      let next = libWithDraft();
+      if (next.list.length === 0 && draft.trim()) {
+        const x = { id: "default", name: sigName.trim() || t("Tanda tangan"), text: draft };
+        next = { list: [x], newId: x.id, replyId: x.id };
+        setSigId(x.id);
       }
-      onSignatureSaved(draft);
+      setLib(next);
+      await backend.setSetting(SIGNATURES_KEY, next.list.length ? JSON.stringify(next) : "");
+      const utama = signatureText(next, "new");
+      await backend.setSetting("signature", utama);
+      // Nama pengirim per identitas tetap disimpan di server bersama tanda tangan email baru.
+      if (identities.length > 1) await backend.identityUpdate(identityId, identityName, utama);
+      onSignatureSaved(utama);
       setSaved(true);
     } catch (e) {
       setError(String(e));
     }
   }
+
+  const editor = (
+    <>
+              <p className="note">{t("Ditempel otomatis di email baru, balasan, dan teruskan.")}</p>
+              <textarea value={draft} maxLength={SIGNATURE_MAX} rows={6} aria-label={t("Isi tanda tangan")}
+                placeholder={t("Nama lengkap\nJabatan · Kantor")} onChange={(e) => { setDraft(e.target.value); setSaved(false); }} />
+              <p className="note">{draft.length}/{SIGNATURE_MAX} {" "}{t("karakter")}</p>
+    </>
+  );
 
   return (
     <div className="overlay" data-testid="settings-overlay" onClick={onClose}>
@@ -294,7 +358,6 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                     if (!next) return;
                     setIdentityId(next.id);
                     setIdentityName(next.name);
-                    setDraft(next.textSignature);
                     setSaved(false);
                   }}>
                     {identities.map((i) => <option key={i.id} value={i.id}>{i.name} &lt;{i.email}&gt;</option>)}
@@ -307,10 +370,44 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                   <input id="sig-name" value={identityName} onChange={(e) => { setIdentityName(e.target.value); setSaved(false); }} />
                 </div>
               )}
-              <p className="note">{t("Ditempel otomatis di email baru, balasan, dan teruskan.")}</p>
-              <textarea value={draft} maxLength={SIGNATURE_MAX} rows={6} aria-label={t("Isi tanda tangan")}
-                placeholder={t("Nama lengkap\nJabatan · Kantor")} onChange={(e) => { setDraft(e.target.value); setSaved(false); }} />
-              <p className="note">{draft.length}/{SIGNATURE_MAX} {" "}{t("karakter")}</p>
+              {(
+                <div className="sig-lib">
+                  <div className="sig-list" role="listbox" aria-label={t("Daftar tanda tangan")}>
+                    {libWithDraft().list.map((x) => (
+                      <button key={x.id} role="option" aria-selected={x.id === sigId} className={x.id === sigId ? "on" : ""}
+                        onClick={() => { const cur = libWithDraft(); setLib(cur); pilihSig(x.id, cur); }}>{x.id === sigId ? (sigName || x.name) : x.name}</button>
+                    ))}
+                    {lib.list.length === 0 && <p className="note">{t("Belum ada tanda tangan.")}</p>}
+                    <div className="sig-list-foot">
+                      <button className="btn-line inline" onClick={sigBaru}><IconPlus size={14} /> {t("Baru")}</button>
+                      <button className="btn-line inline" disabled={!sigId} onClick={sigHapus}><IconTrash size={14} /> {t("Hapus")}</button>
+                    </div>
+                  </div>
+                  <div className="sig-edit">
+                    {sigId && (
+                      <div className="setting-row">
+                        <label htmlFor="sig-title">{t("Nama")}</label>
+                        <input id="sig-title" type="text" value={sigName} onChange={(e) => { setSigName(e.target.value); setSaved(false); }} />
+                      </div>
+                    )}
+                    {editor}
+                  </div>
+                </div>
+              )}
+              {lib.list.length > 0 && (
+                <div className="sig-usage">
+                  <h4 className="setting-sub">{t("Pemakaian")}</h4>
+                  {([["newId", t("Email baru")], ["replyId", t("Balas dan teruskan")]] as const).map(([k, label]) => (
+                    <div className="setting-row" key={k}>
+                      <label htmlFor={`sig-${k}`}>{label}</label>
+                      <select id={`sig-${k}`} value={lib[k] ?? ""} onChange={(e) => { setLib({ ...libWithDraft(), [k]: e.target.value || null }); setSaved(false); }}>
+                        <option value="">{t("Tanpa tanda tangan")}</option>
+                        {libWithDraft().list.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              )}
               {error && <p className="error" role="alert">{error}</p>}
               <div className="row">
                 <button className="btn-dark inline" onClick={save}>{t("Simpan")}</button>

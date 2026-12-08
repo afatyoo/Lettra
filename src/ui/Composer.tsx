@@ -1,3 +1,4 @@
+import type { Signature } from "./signatures";
 import { useEffect, useRef, useState } from "react";
 import { IconBold, IconDots, IconItalic, IconLink, IconList, IconMaximize, IconMinus, IconPaperclip, IconSend, IconTrash, IconX } from "@tabler/icons-react";
 import type { Backend, Identity, Upload } from "../data/backend";
@@ -56,7 +57,7 @@ function Recipients({ id, label, value, onChange, addresses, autoFocus, extra }:
   );
 }
 
-export function Composer({ draft, backend, addresses, onClose }: { draft: Draft; backend: Backend; addresses: string[]; onClose: () => void }) {
+export function Composer({ draft, backend, addresses, onClose, signatures = [] }: { draft: Draft; backend: Backend; addresses: string[]; onClose: () => void; signatures?: Signature[] }) {
   const [to, setTo] = useState(draft.to);
   const [cc, setCc] = useState(draft.cc);
   const [bcc, setBcc] = useState(draft.bcc ?? "");
@@ -251,7 +252,7 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
           <button type="submit" className="tool primary">{t("Sisipkan")}</button>
         </form>
       )}
-      {(showOpts || identities.length > 1 || images.length > 0) && <div className="composer-options">
+      {(showOpts || identities.length > 1 || signatures.length > 1 || images.length > 0) && <div className="composer-options">
         {identities.length > 1 && (
           <label className="opt">{t("Dari")}
             <select value={fromId} aria-label={t("Dari")}
@@ -261,6 +262,18 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
                 pasangTandaTangan(next?.textSignature ?? "");
               }}>
               {identities.map((i) => <option key={i.id} value={i.id}>{i.name} &lt;{i.email}&gt;</option>)}
+            </select>
+          </label>
+        )}
+                {signatures.length > 1 && (
+          <label className="opt">{t("Tanda tangan")}
+            <select aria-label={t("Tanda tangan")} defaultValue="" onChange={(e) => {
+              const x = signatures.find((y) => y.id === e.target.value);
+              pasangTandaTangan(x?.text ?? "");
+            }}>
+              <option value="" disabled>{t("Ganti…")}</option>
+              <option value="none">{t("Tanpa tanda tangan")}</option>
+              {signatures.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
             </select>
           </label>
         )}

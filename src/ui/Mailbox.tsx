@@ -20,6 +20,7 @@ import { readableTextColor } from "./labels";
 import { draftFromMailto } from "./drafts";
 import { planOpenEmail } from "./openEmail";
 import { SettingsDialog } from "./SettingsDialog";
+import { parseLibrary, signatureText, type SignatureLibrary } from "./signatures";
 import { groupLabel, longTime, shortTime } from "./format";
 import { LettraMark } from "./LettraMark";
 import { AccountSwitcher } from "./AccountSwitcher";
@@ -55,6 +56,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const [status, setStatus] = useState<Status>({ offline: false, needLogin: false, message: null });
   const [notice, setNotice] = useState("");
   const [signature, setSignature] = useState("");
+  const [sigLib, setSigLib] = useState<SignatureLibrary>({ list: [], newId: null, replyId: null });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"umum" | "akun">("umum");
   const [collapsed, setCollapsed] = useState(false);
@@ -99,8 +101,11 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   useEffect(() => { reload(); }, [view, reload]);
   useEffect(() => backend.subscribe(reload, setStatus), [backend, reload]);
   useEffect(() => {
-    backend.settings().then((s) => setSignature(s.signature ?? "")).catch(() => {});
-  }, [backend]);
+    loadSignatures();
+  }, [backend]); // eslint-disable-line react-hooks/exhaustive-deps
+  function loadSignatures() {
+    backend.settings().then((s) => { setSignature(s.signature ?? ""); setSigLib(parseLibrary(s, t("Tanda tangan"))); }).catch(() => {});
+  }
   useEffect(() => {
     backend.capabilities().then(setCaps).catch(() => {});
   }, [backend]);
@@ -273,8 +278,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
     setConfirm(null);
   }
 
-  function signatureHtml() {
-    const text = signature.trim();
+  function signatureHtml(kind: "new" | "reply" = "new") {
+    const text = (sigLib.list.length ? signatureText(sigLib, kind) : signature).trim();
     if (!text) return "";
     return `<p><br></p><div data-signature style="color:#6b7280">--<br>${escapeHtml(text).replace(/\n/g, "<br>")}</div>`;
   }
@@ -297,7 +302,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
       to,
       cc: all ? [...(mine ? [] : notMe(selected.to)), ...notMe(selected.cc)].join(", ") : "",
       subject: /^re:/i.test(selected.subject) ? selected.subject : `Re: ${selected.subject}`,
-      html: signatureHtml() + quoted(selected),
+      html: signatureHtml("reply") + quoted(selected),
       inReplyTo: content?.messageId || null,
     });
   }
@@ -306,7 +311,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
     // Lampiran asli ikut diteruskan. Blob-nya sudah ada di akun yang sama,
     // jadi cukup kirim blobId-nya dan server memakai ulang tanpa upload lagi.
     const files = (content?.attachments ?? []).map((a) => ({ name: a.name, mime: a.mime, data: "", blobId: a.blobId }));
-    setDraft({ ...emptyDraft, subject: `Fwd: ${selected.subject}`, html: signatureHtml() + quoted(selected), files });
+    setDraft({ ...emptyDraft, subject: `Fwd: ${selected.subject}`, html: signatureHtml("reply") + quoted(selected), files });
   }
 
   const pendingG = useRef(0);
@@ -835,11 +840,11 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
 
       {settingsOpen && (
         <SettingsDialog backend={backend} signature={signature} initialSection={settingsTab} onClose={() => setSettingsOpen(false)}
-          onSignatureSaved={(v) => { setSignature(v); setNotice(t("Tanda tangan disimpan")); }}
+          onSignatureSaved={(v) => { setSignature(v); loadSignatures(); setNotice(t("Tanda tangan disimpan")); }}
           onAccount={onAccount} />
       )}
 
-      {draft && <Composer key={draft.subject + draft.to + draft.inReplyTo} draft={draft} backend={backend} addresses={data.addresses} onClose={() => setDraft(null)} />}
+      {draft && <Composer key={draft.subject + draft.to + draft.inReplyTo} draft={draft} backend={backend} signatures={sigLib.list} addresses={data.addresses} onClose={() => setDraft(null)} />}
     </div>
   );
 }

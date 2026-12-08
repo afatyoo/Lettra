@@ -1651,8 +1651,10 @@ pub async fn contacts_merge(app: AppHandle, state: State<'_, AppState>, primary_
 }
 
 /// Setelan yang disimpan per akun di tabel `meta`.
-const SETTING_KEYS: [&str; 1] = ["signature"];
+const SETTING_KEYS: [&str; 2] = ["signature", "signatures"];
 const SETTING_MAX: usize = 500;
+/// Kumpulan tanda tangan (JSON) boleh lebih panjang dari setelan biasa.
+const SIGNATURES_MAX: usize = 20_000;
 
 #[tauri::command]
 pub fn settings(state: State<'_, AppState>) -> Result<BTreeMap<String, String>, String> {
@@ -1677,8 +1679,9 @@ pub fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Re
             }
         }
     }
-    if value.chars().count() > SETTING_MAX {
-        return Err(format!("Setelan paling banyak {SETTING_MAX} karakter"));
+    let max = if key == "signatures" { SIGNATURES_MAX } else { SETTING_MAX };
+    if value.chars().count() > max {
+        return Err(format!("Setelan paling banyak {max} karakter"));
     }
     let a = active(&state)?;
     let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
