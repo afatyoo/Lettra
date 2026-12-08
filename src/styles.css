@@ -270,7 +270,8 @@ input, textarea { font: inherit; color: inherit; }
 .contacts { display: flex; flex: 1; min-width: 0; }
 .contacts-list { width: 320px; min-width: 240px; border-right: 1px solid var(--border); display: flex; flex-direction: column; }
 .contacts-list .bar { gap: 8px; }
-.contacts-list .btn-line { white-space: nowrap; }
+.contacts-list .btn-line { white-space: nowrap; flex: none; }
+.contacts-list .bar .search { flex: 1; min-width: 0; }
 .contacts-scroll { overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
 .contact-card {
   display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 9px 10px;
@@ -279,7 +280,7 @@ input, textarea { font: inherit; color: inherit; }
 .contact-card:hover { background: var(--hover); }
 .contact-card.selected { background: var(--selected); }
 .contact-card-text { display: flex; flex-direction: column; min-width: 0; }
-.contact-card-text b { font-size: 13px; font-weight: 600; }
+.contact-card-text b { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .contact-card-text small { color: var(--text-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .contacts-detail { flex: 1; min-width: 0; overflow-y: auto; padding: 24px 28px; }
 .contact-view, .contact-form { max-width: 560px; display: flex; flex-direction: column; gap: 18px; }

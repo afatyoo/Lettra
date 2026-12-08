@@ -383,7 +383,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
           const n = f.role === "drafts" ? f.total : f.role === "inbox" || f.role === "junk" ? f.unread : 0;
           return (
             <button key={f.id} draggable={false}
-              className={`nav-item ${activeId === f.id && !query ? "active" : ""} ${dropTarget === f.id ? "drop" : ""}`}
+              className={`nav-item ${section === "mail" && activeId === f.id && !query ? "active" : ""} ${dropTarget === f.id ? "drop" : ""}`}
               title={folderName(f)} onClick={() => go({ mailbox: f.id })}
               onContextMenu={(e) => {
                 if (!["trash", "junk"].includes(f.role ?? "")) return;
@@ -404,7 +404,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
             </button>
           );
         })}
-        <button className={`nav-item ${view.starred && !query ? "active" : ""}`} title={t("Berbintang")} onClick={() => go({ mailbox: null, starred: true })}><IconStar size={17} /> <span>{t("Berbintang")}</span></button>
+        <button className={`nav-item ${section === "mail" && view.starred && !query ? "active" : ""}`} title={t("Berbintang")} onClick={() => go({ mailbox: null, starred: true })}><IconStar size={17} /> <span>{t("Berbintang")}</span></button>
         {caps?.contacts && (
           <button className={`nav-item ${section === "contacts" ? "active" : ""}`} title={t("Kontak")} onClick={() => { setSection("contacts"); setNotice(""); }}>
             <IconAddressBook size={17} /> <span>{t("Kontak")}</span>
@@ -454,7 +454,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
         </div>
         {labelDefs.map((l) => (
           <div key={l.id} className="saved-search">
-            <button className={`nav-item ${view.label === l.id && !query ? "active" : ""}`} title={l.name}
+            <button className={`nav-item ${section === "mail" && view.label === l.id && !query ? "active" : ""}`} title={l.name}
               onClick={() => go({ mailbox: null, label: l.id })}>
               <IconBookmark size={17} style={{ color: l.color }} /> <span>{l.name}</span>
             </button>
@@ -476,7 +476,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
         {false && <>
           <div className="section">{t("Label")}</div>
           {backend.labels.map((l) => (
-            <button key={l.id} className={`nav-item ${view.label === l.id && !query ? "active" : ""}`} title={l.name} onClick={() => go({ mailbox: null, label: l.id })}>
+            <button key={l.id} className={`nav-item ${section === "mail" && view.label === l.id && !query ? "active" : ""}`} title={l.name} onClick={() => go({ mailbox: null, label: l.id })}>
               <IconBookmark size={17} style={{ color: l.color }} /> <span>{l.name}</span>
             </button>
           ))}
