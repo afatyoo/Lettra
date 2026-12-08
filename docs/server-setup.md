@@ -4,7 +4,7 @@
 
 Panduan untuk administrator server email. Lettra berbicara ke server lewat JMAP dan masuk lewat OAuth 2.0 di browser, jadi pengguna tidak perlu mengatur IMAP, SMTP, atau mengetik password di aplikasi.
 
-Panduan ini ditulis untuk [Stalwart](https://stalw.art). Diuji dengan Stalwart 1.2.2 di mesin lokal (HTTP ke `127.0.0.1`), dan login OAuth sudah dicoba sampai halaman persetujuan di satu server Stalwart publik lewat HTTPS. Sisa alur di server publik dan server JMAP lain belum diuji.
+Panduan ini ditulis untuk [Stalwart](https://stalw.art). Diuji dengan Stalwart 1.2.2 di mesin lokal (HTTP ke `127.0.0.1`), dan login OAuth sampai membaca email sudah berhasil di satu server Stalwart publik lewat HTTPS. Server JMAP lain belum diuji.
 
 ## Yang dibutuhkan
 

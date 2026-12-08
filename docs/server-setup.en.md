@@ -4,7 +4,7 @@
 
 A guide for mail server administrators. Lettra talks to the server over JMAP and signs in with OAuth 2.0 in the browser, so users do not configure IMAP or SMTP and never type a password into the app.
 
-This guide is written for [Stalwart](https://stalw.art). It was tested with Stalwart 1.2.2 on a local machine (plain HTTP to `127.0.0.1`), and OAuth sign-in was tried up to the consent page on one public Stalwart server over HTTPS. The rest of the flow on a public server and other JMAP servers have not been tested.
+This guide is written for [Stalwart](https://stalw.art). It was tested with Stalwart 1.2.2 on a local machine (plain HTTP to `127.0.0.1`), and OAuth sign-in through to reading mail worked on one public Stalwart server over HTTPS. Other JMAP servers have not been tested.
 
 ## Requirements
 
