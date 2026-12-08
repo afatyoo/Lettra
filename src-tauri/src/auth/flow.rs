@@ -9,6 +9,8 @@ use url::Url;
 struct Metadata {
     authorization_endpoint: String,
     token_endpoint: String,
+    #[serde(default)]
+    scopes_supported: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -35,7 +37,7 @@ pub async fn login(
     let redirect = format!("http://127.0.0.1:{port}/callback");
     let verifier = pkce::random_token();
     let state = pkce::random_token();
-    let url = pkce::authorize_url(authorize.as_str(), &redirect, &state, &pkce::challenge(&verifier), email)?;
+    let url = pkce::authorize_url(authorize.as_str(), &redirect, &state, &pkce::challenge(&verifier), email, &pkce::scope_for(&meta.scopes_supported))?;
     open(url.as_str())?;
 
     let code = tokio::time::timeout(Duration::from_secs(300), wait_code(&listener, &state))
