@@ -15,13 +15,15 @@ export function SourceDialog({ source, onClose }: { source: EmailSource; onClose
     <div className="overlay" onClick={onClose}>
       <div className="cal-dialog source" role="dialog" aria-modal="true" aria-label={t("Sumber email")} onClick={(e) => e.stopPropagation()}>
         <h3>{t("Sumber email")}</h3>
-        <table className="source-headers">
-          <tbody>
+        <div className="source-headers-wrap">
+          <table className="source-headers">
+            <tbody>
             {source.headers.map((h, i) => (
               <tr key={`${h.name}-${i}`}><th>{h.name}</th><td>{h.value}</td></tr>
             ))}
-          </tbody>
-        </table>
+            </tbody>
+          </table>
+        </div>
         {source.truncated && <p className="note">{t("Isi dipotong sampai 200.000 karakter pertama.")}</p>}
         <pre className="source-text">{source.text}</pre>
         <div className="cal-dialog-foot">
