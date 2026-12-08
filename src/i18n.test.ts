@@ -31,8 +31,8 @@ describe("t", () => {
 /** Teks yang memang sama di kedua bahasa (nama, simbol, contoh alamat, tombol pintas). */
 const SAME = new Set([
   "&gt;", "&lt;", "Bcc", "Cc", "Cc Bcc", "Email", "Filter", "Folder", "Junk", "Label", "Lettra", "MIT", "Server", "Spam",
-  "e", "s", "u", "x", "work", "github.com/afatyoo/Lettra", "https://", "https://mail.perusahaan.co.id",
-  "j / ↓", "k / ↑", "r / a / f", "⌘A / Esc", "⌘K", "nama@contoh.test", "nama@perusahaan.co.id",
+  "e", "s", "u", "x", "work", "github.com/afatyoo/Lettra", "https://",
+  "j / ↓", "k / ↑", "r / a / f", "⌘A / Esc", "⌘K", "nama@contoh.test",
 ]);
 
 function sources(dir: string): string[] {
