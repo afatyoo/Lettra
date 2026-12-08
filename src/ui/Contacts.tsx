@@ -283,11 +283,24 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
         ) : selected ? (
           <div className="contact-view">
             <div className="contact-head">
-              <Avatar name={selected.name || selected.emails[0]?.value || "?"} size={44} />
+              <Avatar name={selected.name || selected.emails[0]?.value || "?"} size={56} />
               <div>
                 <h2>{selected.name || selected.emails[0]?.value || t("(tanpa nama)")}</h2>
                 {selected.organization && <small>{selected.organization}</small>}
               </div>
+            <div className="contact-actions">
+              {selected.emails[0] && <button className="btn-dark" onClick={() => onCompose(selected.emails[0].value)}><IconMail size={14} /> {" "}{t("Kirim email")}</button>}
+              <button className="btn-line" onClick={() => startEdit(selected)}><IconPencil size={14} /> {" "}{t("Ubah")}</button>
+              {confirm ? (
+                <>
+                  <span className="note">{t("Yakin hapus?")}</span>
+                  <button className="btn-line danger" disabled={busy} onClick={() => void remove(selected)}>{t("Ya, hapus")}</button>
+                  <button className="btn-line" onClick={() => setConfirm(false)}>{t("Batal")}</button>
+                </>
+              ) : (
+                <button className="btn-line" onClick={() => setConfirm(true)}><IconTrash size={14} /> {" "}{t("Hapus")}</button>
+              )}
+            </div>
             </div>
             {selected.emails.length > 0 && (
               <div className="contact-block">
@@ -296,7 +309,7 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
                   <div className="contact-item" key={e.value}>
                     <span>{e.value}</span>
                     <small>{labelText(e.label)}</small>
-                    <button className="link" onClick={() => onCompose(e.value)}>{t("Kirim email")}</button>
+                    <button className="icon-btn" aria-label={t("Kirim email ke {alamat}", { alamat: e.value })} title={t("Kirim email ke {alamat}", { alamat: e.value })} onClick={() => onCompose(e.value)}><IconMail size={15} /></button>
                   </div>
                 ))}
               </div>
@@ -312,18 +325,6 @@ export function Contacts({ backend, onCompose }: { backend: Backend; onCompose: 
                 ))}
               </div>
             )}
-            <div className="contact-actions">
-              <button className="btn-line" onClick={() => startEdit(selected)}><IconPencil size={14} /> {" "}{t("Ubah")}</button>
-              {confirm ? (
-                <>
-                  <span className="note">{t("Yakin hapus?")}</span>
-                  <button className="btn-line danger" disabled={busy} onClick={() => void remove(selected)}>{t("Ya, hapus")}</button>
-                  <button className="btn-line" onClick={() => setConfirm(false)}>{t("Batal")}</button>
-                </>
-              ) : (
-                <button className="btn-line" onClick={() => setConfirm(true)}><IconTrash size={14} /> {" "}{t("Hapus")}</button>
-              )}
-            </div>
           </div>
         ) : (
           <div className="placeholder"><div><IconAddressBook size={44} stroke={1.2} /><p>{t("Pilih kontak untuk dilihat")}</p></div></div>

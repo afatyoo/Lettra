@@ -1,5 +1,6 @@
+import type { Signature } from "./signatures";
 import { useEffect, useRef, useState } from "react";
-import { IconBold, IconItalic, IconLink, IconList, IconMaximize, IconMinus, IconPaperclip, IconSend, IconTrash, IconX } from "@tabler/icons-react";
+import { IconBold, IconDots, IconItalic, IconLink, IconList, IconMaximize, IconMinus, IconPaperclip, IconSend, IconTrash, IconX } from "@tabler/icons-react";
 import type { Backend, Identity, Upload } from "../data/backend";
 import { extractCidImages, fileSizeLabel, mentionsAttachment } from "./composeHelpers";
 import { t } from "../i18n";
@@ -56,7 +57,7 @@ function Recipients({ id, label, value, onChange, addresses, autoFocus, extra }:
   );
 }
 
-export function Composer({ draft, backend, addresses, onClose }: { draft: Draft; backend: Backend; addresses: string[]; onClose: () => void }) {
+export function Composer({ draft, backend, addresses, onClose, signatures = [] }: { draft: Draft; backend: Backend; addresses: string[]; onClose: () => void; signatures?: Signature[] }) {
   const [to, setTo] = useState(draft.to);
   const [cc, setCc] = useState(draft.cc);
   const [bcc, setBcc] = useState(draft.bcc ?? "");
@@ -76,6 +77,7 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
   const [priority, setPriority] = useState("normal");
   const [replyTo, setReplyTo] = useState("");
   const [showReplyTo, setShowReplyTo] = useState(false);
+  const [showOpts, setShowOpts] = useState(false);
   const [askAttachment, setAskAttachment] = useState(false);
   const [images, setImages] = useState<Upload[]>([]);
   const editor = useRef<HTMLDivElement>(null);
@@ -250,7 +252,7 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
           <button type="submit" className="tool primary">{t("Sisipkan")}</button>
         </form>
       )}
-      <div className="composer-options">
+      {(showOpts || identities.length > 1 || signatures.length > 1 || images.length > 0) && <div className="composer-options">
         {identities.length > 1 && (
           <label className="opt">{t("Dari")}
             <select value={fromId} aria-label={t("Dari")}
@@ -263,6 +265,19 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
             </select>
           </label>
         )}
+                {signatures.length > 1 && (
+          <label className="opt">{t("Tanda tangan")}
+            <select aria-label={t("Tanda tangan")} defaultValue="" onChange={(e) => {
+              const x = signatures.find((y) => y.id === e.target.value);
+              pasangTandaTangan(x?.text ?? "");
+            }}>
+              <option value="" disabled>{t("Ganti…")}</option>
+              <option value="none">{t("Tanpa tanda tangan")}</option>
+              {signatures.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </select>
+          </label>
+        )}
+        {showOpts && <>
         <label className="opt">{t("Tunda kirim")}
           <select value={hold} aria-label={t("Tunda kirim")} onChange={(e) => setHold(Number(e.target.value))}>
             {HOLDS.map((h) => <option key={h.value} value={h.value}>{t(h.text)}</option>)}
@@ -271,8 +286,9 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
         <label className="opt check"><input type="checkbox" checked={receipt} onChange={(e) => setReceipt(e.target.checked)} aria-label={t("Minta tanda baca")} /> {" "}{t("Minta tanda baca")}</label>
         <label className="opt check"><input type="checkbox" checked={priority === "high"} onChange={(e) => setPriority(e.target.checked ? "high" : "normal")} aria-label={t("Prioritas tinggi")} /> {" "}{t("Prioritas tinggi")}</label>
         {!showReplyTo && <button type="button" className="link" onClick={() => setShowReplyTo(true)}>{t("Balas ke")}</button>}
+        </>}
         {images.length > 0 && <span className="note">{t("{n} gambar ditempel ·", { n: images.length })}{" "}{fileSizeLabel(images.reduce((n, i) => n + Math.floor((i.data.length * 3) / 4), 0))}</span>}
-      </div>
+      </div>}
       {showReplyTo && (
         <div className="field">
           <label htmlFor="reply-to">{t("Balas ke")}</label>
@@ -300,6 +316,7 @@ export function Composer({ draft, backend, addresses, onClose }: { draft: Draft;
         <label className="icon-btn" aria-label={t("Lampirkan berkas")} title={t("Lampirkan berkas")}>
           <IconPaperclip size={17} /><input type="file" multiple hidden onChange={(e) => { attach(e.target.files); e.target.value = ""; }} />
         </label>
+        <button className={`icon-btn ${showOpts ? "on" : ""}`} aria-label={t("Opsi kirim")} title={t("Opsi kirim")} aria-expanded={showOpts} onClick={() => setShowOpts(!showOpts)}><IconDots size={17} /></button>
         <span className="grow" />
         <button className="icon-btn" aria-label={t("Buang draft")} title={t("Buang draft")} onClick={() => void discardEverywhere()}><IconTrash size={17} /></button>
       </div>

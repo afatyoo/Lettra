@@ -35,10 +35,10 @@ describe("penjaga tata letak", () => {
   });
 
   it("Kontak dan Kalender membentang di kolom 2 sampai akhir grid aplikasi", () => {
-    // .app adalah grid tiga kolom (sidebar, daftar, panel baca). Tanpa penempatan ini wadah
+    // .app adalah grid empat kolom (rail, sidebar, daftar, panel baca). Tanpa penempatan ini wadah
     // tersangkut di satu kolom (340px) dan panel detailnya terjepit.
     const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
-    expect(css).toMatch(/\.app \{[^}]*grid-template-columns: 228px 340px 1fr/);
+    expect(css).toMatch(/\.app \{[^}]*grid-template-columns: 60px 228px var\(--list-w, 340px\) 1fr/);
     expect(css).toMatch(/\.contacts,\s*\.calendar \{[^}]*grid-column: 2 \/ -1/);
   });
   it("form Tambah akun punya label sendiri yang cukup lebar dan input yang boleh menyusut", () => {

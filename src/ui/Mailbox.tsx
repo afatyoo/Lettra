@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  IconAddressBook, IconAlertOctagon, IconCalendar, IconArchive, IconArrowBackUp, IconArrowBackUpDouble, IconArrowForwardUp, IconBookmark, IconFileText, IconInbox, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
-  IconPaperclip, IconPlus, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
+  IconAddressBook, IconAlertOctagon, IconCalendar, IconArchive, IconBookmark, IconFileText, IconInbox, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
+  IconAdjustmentsHorizontal, IconCheck, IconPaperclip, IconPencil, IconPlus, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
 } from "@tabler/icons-react";
 import type { AccountInfo, Backend, Capabilities, Email, LabelDef, Opened, SavedSearch, Snapshot, Status, View } from "../data/backend";
 import { Composer, draftKey, emptyDraft, escapeHtml, type Draft } from "./Composer";
@@ -20,11 +20,18 @@ import { readableTextColor } from "./labels";
 import { draftFromMailto } from "./drafts";
 import { planOpenEmail } from "./openEmail";
 import { SettingsDialog } from "./SettingsDialog";
+import { parseLibrary, signatureText, type SignatureLibrary } from "./signatures";
 import { groupLabel, longTime, shortTime } from "./format";
 import { LettraMark } from "./LettraMark";
 import { AccountSwitcher } from "./AccountSwitcher";
 import { t } from "../i18n";
 import { translateRust } from "../locales/errors";
+
+type ListPrefs = { threads: boolean; pane: "right" | "bottom"; sort: "date" | "from" | "subject"; dir: "desc" | "asc"; group: "date" | "none"; listW: number; listH: number };
+const DEFAULT_PREFS: ListPrefs = { threads: true, pane: "right", sort: "date", dir: "desc", group: "date", listW: 340, listH: 320 };
+function loadPrefs(): ListPrefs {
+  try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem("lettra.listView") ?? "{}") }; } catch { return DEFAULT_PREFS; }
+}
 
 const ROLES: Record<string, { name: string; icon: typeof IconInbox; order: number }> = {
   inbox: { name: "Kotak Masuk", icon: IconInbox, order: 0 },
@@ -49,6 +56,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const [status, setStatus] = useState<Status>({ offline: false, needLogin: false, message: null });
   const [notice, setNotice] = useState("");
   const [signature, setSignature] = useState("");
+  const [sigLib, setSigLib] = useState<SignatureLibrary>({ list: [], newId: null, replyId: null });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"umum" | "akun">("umum");
   const [collapsed, setCollapsed] = useState(false);
@@ -74,6 +82,36 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const [advOpen, setAdvOpen] = useState(false);
   const [savingSearch, setSavingSearch] = useState(false);
   const [searchName, setSearchName] = useState("");
+  const [prefs, setPrefsState] = useState<ListPrefs>(loadPrefs);
+  const [viewMenu, setViewMenu] = useState(false);
+  /** Geser garis antara daftar dan panel baca. Lebar/tinggi baru disimpan saat dilepas. */
+  function startResize(e: React.PointerEvent<HTMLDivElement>) {
+    e.preventDefault();
+    const bottom = prefs.pane === "bottom";
+    const list = (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect();
+    const app = (e.currentTarget.closest(".app") as HTMLElement).getBoundingClientRect();
+    let last = bottom ? prefs.listH : prefs.listW;
+    const move = (ev: PointerEvent) => {
+      last = bottom
+        ? Math.round(Math.min(Math.max(ev.clientY - list.top, 140), app.height - 200))
+        : Math.round(Math.min(Math.max(ev.clientX - list.left, 260), app.right - list.left - 360));
+      setPrefsState((old) => ({ ...old, [bottom ? "listH" : "listW"]: last }));
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      document.body.classList.remove("resizing");
+      setPrefs({ [bottom ? "listH" : "listW"]: last });
+    };
+    document.body.classList.add("resizing");
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }
+  const setPrefs = (patch: Partial<ListPrefs>) => setPrefsState((old) => {
+    const next = { ...old, ...patch };
+    localStorage.setItem("lettra.listView", JSON.stringify(next));
+    return next;
+  });
   const pendingOpen = useRef<string | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -86,8 +124,11 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   useEffect(() => { reload(); }, [view, reload]);
   useEffect(() => backend.subscribe(reload, setStatus), [backend, reload]);
   useEffect(() => {
-    backend.settings().then((s) => setSignature(s.signature ?? "")).catch(() => {});
-  }, [backend]);
+    loadSignatures();
+  }, [backend]); // eslint-disable-line react-hooks/exhaustive-deps
+  function loadSignatures() {
+    backend.settings().then((s) => { setSignature(s.signature ?? ""); setSigLib(parseLibrary(s, t("Tanda tangan"))); }).catch(() => {});
+  }
   useEffect(() => {
     backend.capabilities().then(setCaps).catch(() => {});
   }, [backend]);
@@ -133,12 +174,22 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const current = folders.find((f) => f.id === activeId);
 
   const emails = results ?? data.emails;
-  // Satu baris per percakapan, diwakili email terbaru.
+  // Per percakapan: satu baris per thread, diwakili email terbaru. Per pesan: satu baris per email.
   const rows = useMemo(() => {
-    const groups = new Map<string, Email[]>();
-    for (const m of emails) groups.set(m.threadId || m.id, [...(groups.get(m.threadId || m.id) ?? []), m]);
-    return [...groups.values()].filter((g) => filter === "all" || g.some((m) => m.unread));
-  }, [emails, filter]);
+    let list: Email[][];
+    if (prefs.threads) {
+      const groups = new Map<string, Email[]>();
+      for (const m of emails) groups.set(m.threadId || m.id, [...(groups.get(m.threadId || m.id) ?? []), m]);
+      list = [...groups.values()];
+    } else {
+      list = emails.map((m) => [m]);
+    }
+    list = list.filter((g) => filter === "all" || g.some((m) => m.unread));
+    const key = (m: Email) => prefs.sort === "from" ? (m.fromName || m.fromEmail).toLowerCase() : prefs.sort === "subject" ? m.subject.toLowerCase() : m.receivedAt;
+    const sign = prefs.dir === "asc" ? 1 : -1;
+    return list.sort((a, b) => sign * key(a[0]).localeCompare(key(b[0])) || b[0].receivedAt.localeCompare(a[0].receivedAt));
+  }, [emails, filter, prefs.threads, prefs.sort, prefs.dir]);
+  const dateHeads = prefs.group === "date" && prefs.sort === "date";
   const selected = emails.find((m) => m.id === selectedId) ?? null;
   const [threadMails, setThreadMails] = useState<Email[]>([]);
   const threadId = selected?.threadId;
@@ -250,8 +301,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
     setConfirm(null);
   }
 
-  function signatureHtml() {
-    const text = signature.trim();
+  function signatureHtml(kind: "new" | "reply" = "new") {
+    const text = (sigLib.list.length ? signatureText(sigLib, kind) : signature).trim();
     if (!text) return "";
     return `<p><br></p><div data-signature style="color:#6b7280">--<br>${escapeHtml(text).replace(/\n/g, "<br>")}</div>`;
   }
@@ -274,7 +325,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
       to,
       cc: all ? [...(mine ? [] : notMe(selected.to)), ...notMe(selected.cc)].join(", ") : "",
       subject: /^re:/i.test(selected.subject) ? selected.subject : `Re: ${selected.subject}`,
-      html: signatureHtml() + quoted(selected),
+      html: signatureHtml("reply") + quoted(selected),
       inReplyTo: content?.messageId || null,
     });
   }
@@ -283,7 +334,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
     // Lampiran asli ikut diteruskan. Blob-nya sudah ada di akun yang sama,
     // jadi cukup kirim blobId-nya dan server memakai ulang tanpa upload lagi.
     const files = (content?.attachments ?? []).map((a) => ({ name: a.name, mime: a.mime, data: "", blobId: a.blobId }));
-    setDraft({ ...emptyDraft, subject: `Fwd: ${selected.subject}`, html: signatureHtml() + quoted(selected), files });
+    setDraft({ ...emptyDraft, subject: `Fwd: ${selected.subject}`, html: signatureHtml("reply") + quoted(selected), files });
   }
 
   const pendingG = useRef(0);
@@ -365,7 +416,23 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const outboxCount = data.outbox.length;
 
   return (
-    <div className={`app ${collapsed ? "collapsed" : ""}`}>
+    <div className={`app ${collapsed ? "collapsed" : ""} ${section !== "mail" ? "app-wide" : ""} ${section === "mail" && prefs.pane === "bottom" ? "pane-bottom" : ""}`}
+      style={{ "--list-w": `${prefs.listW}px`, "--list-h": `${prefs.listH}px` } as React.CSSProperties}>
+      <nav className="rail" aria-label={t("Aplikasi")}>
+        <span className="rail-mark" aria-hidden="true"><LettraMark size={16} /></span>
+        <button className={`rail-btn ${section === "mail" ? "on" : ""}`} aria-current={section === "mail" ? "page" : undefined} title={t("Email")} aria-label={t("Email")}
+          onClick={() => { setSection("mail"); setNotice(""); }}><IconMail size={20} /></button>
+        {caps?.calendars && (
+          <button className={`rail-btn ${section === "calendar" ? "on" : ""}`} aria-current={section === "calendar" ? "page" : undefined} title={t("Kalender")} aria-label={t("Kalender")}
+            onClick={() => { setSection("calendar"); setNotice(""); }}><IconCalendar size={20} /></button>
+        )}
+        {caps?.contacts && (
+          <button className={`rail-btn ${section === "contacts" ? "on" : ""}`} aria-current={section === "contacts" ? "page" : undefined} title={t("Kontak")} aria-label={t("Kontak")}
+            onClick={() => { setSection("contacts"); setNotice(""); }}><IconAddressBook size={20} /></button>
+        )}
+        <span className="rail-grow" />
+        <button className="rail-btn" title={t("Pengaturan")} aria-label={t("Pengaturan")} onClick={() => { setSettingsTab("umum"); setSettingsOpen(true); }}><IconSettings size={20} /></button>
+      </nav>
       <aside className="side" aria-label={t("Navigasi")}>
         <div className="brand">
           <span className="brand-mark"><LettraMark size={14} /></span>
@@ -376,7 +443,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
         </div>
         <AccountSwitcher backend={backend} collapsed={collapsed} onAccount={onAccount}
           onManage={() => { setSettingsTab("akun"); setSettingsOpen(true); }} />
-        <button className="compose-btn" onClick={compose} title={t("Tulis email")}>{collapsed ? <IconMail size={16} /> : t("Tulis")}</button>
+        <button className="compose-btn" onClick={compose} title={t("Tulis email")}><IconPencil size={16} />{!collapsed && <span>{t("Email baru")}</span>}</button>
 
         {folders.filter((f) => f.role && ROLES[f.role]).map((f) => {
           const Icon = ROLES[f.role!].icon;
@@ -405,16 +472,6 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
           );
         })}
         <button className={`nav-item ${section === "mail" && view.starred && !query ? "active" : ""}`} title={t("Berbintang")} onClick={() => go({ mailbox: null, starred: true })}><IconStar size={17} /> <span>{t("Berbintang")}</span></button>
-        {caps?.contacts && (
-          <button className={`nav-item ${section === "contacts" ? "active" : ""}`} title={t("Kontak")} onClick={() => { setSection("contacts"); setNotice(""); }}>
-            <IconAddressBook size={17} /> <span>{t("Kontak")}</span>
-          </button>
-        )}
-        {caps?.calendars && (
-          <button className={`nav-item ${section === "calendar" ? "active" : ""}`} title={t("Kalender")} onClick={() => { setSection("calendar"); setNotice(""); }}>
-            <IconCalendar size={17} /> <span>{t("Kalender")}</span>
-          </button>
-        )}
 
         <div className="section section-row">
           <span>{t("Folder")}</span>
@@ -497,9 +554,6 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
             </div>
           )}
           {status.message && <p className="status" role="status">{status.offline ? t("Offline. ") : ""}{status.message}</p>}
-          <button className="nav-item" title={t("Pengaturan")} onClick={() => { setSettingsTab("umum"); setSettingsOpen(true); }}>
-            <IconSettings size={17} /> <span>{t("Pengaturan")}</span>
-          </button>
           <button className="nav-item" title={t("Keluar")} onClick={logout}>
             <IconLogout size={17} /> <span>{confirm === "logout" ? t("Yakin? Cache dihapus") : status.needLogin ? t("Masuk lagi") : t("Keluar")}</span>
           </button>
@@ -512,7 +566,9 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
         <Calendar backend={backend} request={calendarRequest} />
       ) : (
         <>
-          <section className="list" aria-label={t("Daftar email")}>
+          <section className={`list ${prefs.pane === "bottom" ? "compact" : ""}`} aria-label={t("Daftar email")}>
+            <div className="pane-resizer" role="separator" aria-orientation={prefs.pane === "bottom" ? "horizontal" : "vertical"} aria-label={t("Ubah ukuran panel")} onPointerDown={startResize}
+              onDoubleClick={() => setPrefs(prefs.pane === "bottom" ? { listH: DEFAULT_PREFS.listH } : { listW: DEFAULT_PREFS.listW })} />
         <div className="bar">
           <label className="search">
             <IconSearch size={16} />
@@ -536,6 +592,32 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
             <option value="all">{t("Semua pesan")}</option>
             <option value="unread">{t("Belum dibaca")}</option>
           </select>
+          <button className={`icon-btn ${viewMenu ? "on" : ""}`} aria-label={t("Opsi tampilan")} title={t("Opsi tampilan")} aria-expanded={viewMenu} onClick={() => setViewMenu(!viewMenu)}>
+            <IconAdjustmentsHorizontal size={17} />
+          </button>
+          {viewMenu && (
+            <>
+              <div className="view-menu-backdrop" onClick={() => setViewMenu(false)} />
+              <div className="view-menu" role="menu" aria-label={t("Opsi tampilan")}>
+                {([
+                  [t("Tampilkan"), [[t("Per percakapan"), prefs.threads, { threads: true }], [t("Per pesan"), !prefs.threads, { threads: false }]]],
+                  [t("Panel baca"), [[t("Di kanan"), prefs.pane === "right", { pane: "right" }], [t("Di bawah"), prefs.pane === "bottom", { pane: "bottom" }]]],
+                  [t("Urutkan"), [[t("Tanggal"), prefs.sort === "date", { sort: "date", dir: "desc" }], [t("Pengirim"), prefs.sort === "from", { sort: "from", dir: "asc" }], [t("Subjek"), prefs.sort === "subject", { sort: "subject", dir: "asc" }]]],
+                  ["", [[t("Terbaru dulu / Z ke A"), prefs.dir === "desc", { dir: "desc" }], [t("Terlama dulu / A ke Z"), prefs.dir === "asc", { dir: "asc" }]]],
+                  [t("Kelompokkan"), [[t("Per tanggal"), prefs.group === "date", { group: "date" }], [t("Tanpa kelompok"), prefs.group === "none", { group: "none" }]]],
+                ] as [string, [string, boolean, Partial<ListPrefs>][]][]).map(([head, items], i) => (
+                  <div key={i} className="view-menu-group">
+                    {head && <div className="view-menu-head">{head}</div>}
+                    {items.map(([text, on, patch]) => (
+                      <button key={text} role="menuitemradio" aria-checked={on} className={on ? "on" : ""} onClick={() => setPrefs(patch)}>
+                        <span className="view-menu-check">{on && <IconCheck size={14} />}</span>{text}
+                      </button>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </div>
         {current && current.unread > 0 && (
           <button className="link mark-read" onClick={() => {
@@ -553,7 +635,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
             const unread = group.some((x) => x.unread);
             // Judul kelompok hanya muncul sekali, saat labelnya berubah.
             const label = groupLabel(m.receivedAt);
-            const showHead = index === 0 || groupLabel(rows[index - 1][0].receivedAt) !== label;
+            const showHead = dateHeads && (index === 0 || groupLabel(rows[index - 1][0].receivedAt) !== label);
             return (
               <div key={m.id} className="card-wrap">
                 {showHead && <div className="date-head">{label}</div>}
@@ -576,11 +658,15 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
                     open(m);
                   }}
                   onKeyDown={(e) => e.key === "Enter" && open(m)}>
-                <div className="card-top">
+                <div className="card-lead">
+                  <Avatar name={m.fromName || m.fromEmail} size={34} />
                   <label className="pick" onClick={(e) => e.stopPropagation()}>
                     <input type="checkbox" checked={selection.ids.has(m.id)} aria-label={t("Pilih {v0}", { v0: m.subject || t("(tanpa subjek)") })}
                       onChange={() => setSelection(toggle(selection, m.id))} />
                   </label>
+                </div>
+                <div className="card-body">
+                <div className="card-top">
                   {unread && <span className="dot" aria-label={t("Belum dibaca")} />}
                   <span className="card-from">{m.fromName}{group.length > 1 && ` (${group.length})`}</span>
                   {m.hasAttachment && <IconPaperclip size={13} />}
@@ -602,6 +688,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
                   </div>
                 )}
                 </div>
+                </div>
               </div>
             );
           })}
@@ -621,15 +708,12 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
       <section className="reader" aria-label={t("Panel baca")}>
         <div className="bar">
           <div className="tools">
-            <button className="tool primary" disabled={!selected} onClick={() => reply(false)} title={t("Balas (R)")}><IconArrowBackUp size={16} /> <span>{t("Balas")}</span></button>
-            <button className="tool" disabled={!selected} onClick={() => reply(true)} title={t("Balas semua")}><IconArrowBackUpDouble size={16} /> <span>{t("Balas semua")}</span></button>
-            <button className="tool" disabled={!selected} onClick={forward} title={t("Teruskan")}><IconArrowForwardUp size={16} /> <span>{t("Teruskan")}</span></button>
-            <button className="tool" disabled={!selected} onClick={() => setLabelMenu(true)} title={t("Label")}>{t("Label")}</button>
+            <button className="tool" disabled={!selected} onClick={remove} title={t("Hapus")}><IconTrash size={16} /> <span>{confirm === "destroy" ? t("Hapus permanen?") : t("Hapus")}</span></button>
+            <button className="tool" disabled={!selected || !roleId("archive")} onClick={() => moveTo(roleId("archive"))} title={t("Arsip (E)")}><IconArchive size={16} /> <span>{t("Arsip")}</span></button>
+            <button className="tool" disabled={!selected || !roleId("junk")} onClick={() => moveTo(roleId("junk"))} title={t("Spam")}><IconAlertOctagon size={16} /> <span>{t("Spam")}</span></button>
             <span className="sep" />
-            <button className="tool" disabled={!selected} onClick={() => selected && (act("seen", selected, false), setSelectedId(null))} title={t("Tandai belum dibaca")}><IconMailOpened size={16} /></button>
-            <button className="tool" disabled={!selected || !roleId("junk")} onClick={() => moveTo(roleId("junk"))} title={t("Spam")}><IconAlertOctagon size={16} /></button>
-            <button className="tool" disabled={!selected || !roleId("archive")} onClick={() => moveTo(roleId("archive"))} title={t("Arsip (E)")}><IconArchive size={16} /></button>
-            <button className="tool" disabled={!selected} onClick={remove} title={t("Hapus")}><IconTrash size={16} />{confirm === "destroy" && <span>{t("Hapus permanen?")}</span>}</button>
+            <button className="tool" disabled={!selected} onClick={() => selected && (act("seen", selected, false), setSelectedId(null))} title={t("Tandai belum dibaca")}><IconMailOpened size={16} /> <span>{t("Belum dibaca")}</span></button>
+            <button className="tool" disabled={!selected} onClick={() => setLabelMenu(true)} title={t("Label")}><IconBookmark size={16} /> <span>{t("Label")}</span></button>
             <select className="select" aria-label={t("Pindah ke folder")} disabled={!selected} value="" onChange={(e) => moveTo(e.target.value)}>
               <option value="">{t("Pindah…")}</option>
               {folders.filter((f) => f.id !== activeId).map((f) => <option key={f.id} value={f.id}>{folderName(f)}</option>)}
@@ -673,6 +757,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
         ) : selected ? (
           <Reader key={selected.id} backend={backend} email={selected} thread={thread} onSelect={open}
             onStar={() => act("flag", selected, !selected.flagged)} onLoaded={setContent}
+            onReply={() => reply(false)} onReplyAll={() => reply(true)} onForward={forward}
             onShowCalendar={(dateLocal) => { setCalendarRequest({ date: dateLocal, seq: Date.now() }); setSection("calendar"); }}
             onCreateEvent={(d) => { setCalendarRequest({ draft: d, seq: Date.now() }); setSection("calendar"); }} />
         ) : (
@@ -781,11 +866,11 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
 
       {settingsOpen && (
         <SettingsDialog backend={backend} signature={signature} initialSection={settingsTab} onClose={() => setSettingsOpen(false)}
-          onSignatureSaved={(v) => { setSignature(v); setNotice(t("Tanda tangan disimpan")); }}
+          onSignatureSaved={(v) => { setSignature(v); loadSignatures(); setNotice(t("Tanda tangan disimpan")); }}
           onAccount={onAccount} />
       )}
 
-      {draft && <Composer key={draft.subject + draft.to + draft.inReplyTo} draft={draft} backend={backend} addresses={data.addresses} onClose={() => setDraft(null)} />}
+      {draft && <Composer key={draft.subject + draft.to + draft.inReplyTo} draft={draft} backend={backend} signatures={sigLib.list} addresses={data.addresses} onClose={() => setDraft(null)} />}
     </div>
   );
 }

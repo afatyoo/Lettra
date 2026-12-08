@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { IconAlertTriangle, IconDownload, IconEye, IconFile, IconPrinter, IconStar } from "@tabler/icons-react";
+import { IconAlertTriangle, IconArrowBackUp, IconArrowBackUpDouble, IconArrowForwardUp, IconDots, IconDownload, IconEye, IconFile, IconPrinter, IconStar } from "@tabler/icons-react";
 import { ImagePreview } from "./ImagePreview";
 import { Invitation } from "./Invitation";
 import { SourceDialog } from "./SourceDialog";
@@ -16,13 +16,15 @@ export function Avatar({ name, size = 32 }: { name: string; size?: number }) {
 
 const sizeLabel = (n: number) => (n > 1024 * 1024 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
-export function Reader({ backend, email, thread, onSelect, onStar, onLoaded, onShowCalendar, onCreateEvent }: {
+export function Reader({ backend, email, thread, onSelect, onStar, onLoaded, onShowCalendar, onCreateEvent, onReply, onReplyAll, onForward }: {
   backend: Backend; email: Email; thread: Email[]; onSelect: (m: Email) => void; onStar: () => void; onLoaded: (o: Opened | null) => void;
+  onReply?: () => void; onReplyAll?: () => void; onForward?: () => void;
   onShowCalendar?: (dateLocal: string) => void;
   onCreateEvent?: (draft: { title: string; description: string }) => void;
 }) {
   const [content, setContent] = useState<Opened | null>(null);
   const [remote, setRemote] = useState(false);
+  const [more, setMore] = useState(false);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [receiptDone, setReceiptDone] = useState(false);
@@ -56,22 +58,26 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded, onS
         <p>{longTime(email.receivedAt)}</p>
         <pre style={{ whiteSpace: "pre-wrap" }}>{content?.text || email.preview}</pre>
       </div>
+      <h1 className="subject">{email.subject || t("(tanpa subjek)")}</h1>
       <div className="sender">
-        <Avatar name={email.fromName} size={38} />
+        <Avatar name={email.fromName || email.fromEmail} size={40} />
         <div className="sender-main">
-          <b>{email.fromName}</b>
-          <div>{t("Kepada:")}{" "}{email.to}{email.cc && ` · Cc: ${email.cc}`} · {email.fromEmail}</div>
+          <div className="sender-name"><b>{email.fromName || email.fromEmail}</b>{email.fromName && <span>&lt;{email.fromEmail}&gt;</span>}</div>
+          <div className="sender-to">{t("Kepada:")}{" "}{email.to}{email.cc && ` · Cc: ${email.cc}`}</div>
+          <time>{longTime(email.receivedAt)}</time>
         </div>
         <div className="sender-side">
-          {longTime(email.receivedAt)}
-          <button className={`star ${email.flagged ? "on" : ""}`} aria-label={t("Bintang")} onClick={onStar}>
-            <IconStar size={17} fill={email.flagged ? "currentColor" : "none"} />
+          {onReply && <button className="icon-btn" title={t("Balas (R)")} aria-label={t("Balas")} onClick={onReply}><IconArrowBackUp size={18} /></button>}
+          {onReplyAll && <button className="icon-btn" title={t("Balas semua")} aria-label={t("Balas semua")} onClick={onReplyAll}><IconArrowBackUpDouble size={18} /></button>}
+          {onForward && <button className="icon-btn" title={t("Teruskan")} aria-label={t("Teruskan")} onClick={onForward}><IconArrowForwardUp size={18} /></button>}
+          <button className={`icon-btn star ${email.flagged ? "on" : ""}`} aria-label={t("Bintang")} title={t("Bintang")} onClick={onStar}>
+            <IconStar size={18} fill={email.flagged ? "currentColor" : "none"} />
           </button>
+          <button className={`icon-btn ${more ? "on" : ""}`} aria-label={t("Opsi lainnya")} title={t("Opsi lainnya")} aria-expanded={more} onClick={() => setMore(!more)}><IconDots size={18} /></button>
         </div>
       </div>
-      <h1 className="subject">{email.subject || t("(tanpa subjek)")}</h1>
       {error && <p className="error" role="alert">{error}</p>}
-      <div className="reader-actions">
+      <div className={`reader-actions ${more ? "open" : ""}`}>
         <button className="link" onClick={() => window.print()}><IconPrinter size={14} /> {" "}{t("Cetak")}</button>
         <button className="link" onClick={() => {
           setNote(t("Memuat sumber…"));
