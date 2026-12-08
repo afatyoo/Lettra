@@ -13,7 +13,8 @@ function read(): Lang {
     const v = globalThis.localStorage?.getItem(KEY);
     if (v === "en" || v === "id") return v;
   } catch { /* penyimpanan tidak tersedia */ }
-  return "id";
+  // Belum pernah dipilih: ikuti bahasa sistem.
+  return globalThis.navigator?.language?.toLowerCase().startsWith("id") ? "id" : "en";
 }
 
 export function getLang(): Lang {
