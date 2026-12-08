@@ -102,6 +102,8 @@ export const en: Record<string, string> = {
   "Draft": "Drafts",
   "Ekspor vCard": "Export vCard",
   "Email baru": "New email",
+  "Aplikasi": "Apps",
+  "Opsi lainnya": "More options",
   "Email berikutnya": "Next email",
   "Email di Sampah akan dihapus permanen dan tidak bisa diurungkan.": "Mail in Trash will be deleted permanently and cannot be undone.",
   "Email dipindahkan ke {label}.": "Email moved to {label}.",
