@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   IconAddressBook, IconAlertOctagon, IconCalendar, IconArchive, IconBookmark, IconFileText, IconInbox, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
-  IconPaperclip, IconPencil, IconPlus, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
+  IconAdjustmentsHorizontal, IconCheck, IconPaperclip, IconPencil, IconPlus, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
 } from "@tabler/icons-react";
 import type { AccountInfo, Backend, Capabilities, Email, LabelDef, Opened, SavedSearch, Snapshot, Status, View } from "../data/backend";
 import { Composer, draftKey, emptyDraft, escapeHtml, type Draft } from "./Composer";
@@ -25,6 +25,12 @@ import { LettraMark } from "./LettraMark";
 import { AccountSwitcher } from "./AccountSwitcher";
 import { t } from "../i18n";
 import { translateRust } from "../locales/errors";
+
+type ListPrefs = { threads: boolean; pane: "right" | "bottom"; sort: "date" | "from" | "subject"; dir: "desc" | "asc"; group: "date" | "none" };
+const DEFAULT_PREFS: ListPrefs = { threads: true, pane: "right", sort: "date", dir: "desc", group: "date" };
+function loadPrefs(): ListPrefs {
+  try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem("lettra.listView") ?? "{}") }; } catch { return DEFAULT_PREFS; }
+}
 
 const ROLES: Record<string, { name: string; icon: typeof IconInbox; order: number }> = {
   inbox: { name: "Kotak Masuk", icon: IconInbox, order: 0 },
@@ -74,6 +80,13 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const [advOpen, setAdvOpen] = useState(false);
   const [savingSearch, setSavingSearch] = useState(false);
   const [searchName, setSearchName] = useState("");
+  const [prefs, setPrefsState] = useState<ListPrefs>(loadPrefs);
+  const [viewMenu, setViewMenu] = useState(false);
+  const setPrefs = (patch: Partial<ListPrefs>) => setPrefsState((old) => {
+    const next = { ...old, ...patch };
+    localStorage.setItem("lettra.listView", JSON.stringify(next));
+    return next;
+  });
   const pendingOpen = useRef<string | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -133,12 +146,22 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const current = folders.find((f) => f.id === activeId);
 
   const emails = results ?? data.emails;
-  // Satu baris per percakapan, diwakili email terbaru.
+  // Per percakapan: satu baris per thread, diwakili email terbaru. Per pesan: satu baris per email.
   const rows = useMemo(() => {
-    const groups = new Map<string, Email[]>();
-    for (const m of emails) groups.set(m.threadId || m.id, [...(groups.get(m.threadId || m.id) ?? []), m]);
-    return [...groups.values()].filter((g) => filter === "all" || g.some((m) => m.unread));
-  }, [emails, filter]);
+    let list: Email[][];
+    if (prefs.threads) {
+      const groups = new Map<string, Email[]>();
+      for (const m of emails) groups.set(m.threadId || m.id, [...(groups.get(m.threadId || m.id) ?? []), m]);
+      list = [...groups.values()];
+    } else {
+      list = emails.map((m) => [m]);
+    }
+    list = list.filter((g) => filter === "all" || g.some((m) => m.unread));
+    const key = (m: Email) => prefs.sort === "from" ? (m.fromName || m.fromEmail).toLowerCase() : prefs.sort === "subject" ? m.subject.toLowerCase() : m.receivedAt;
+    const sign = prefs.dir === "asc" ? 1 : -1;
+    return list.sort((a, b) => sign * key(a[0]).localeCompare(key(b[0])) || b[0].receivedAt.localeCompare(a[0].receivedAt));
+  }, [emails, filter, prefs.threads, prefs.sort, prefs.dir]);
+  const dateHeads = prefs.group === "date" && prefs.sort === "date";
   const selected = emails.find((m) => m.id === selectedId) ?? null;
   const [threadMails, setThreadMails] = useState<Email[]>([]);
   const threadId = selected?.threadId;
@@ -365,7 +388,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const outboxCount = data.outbox.length;
 
   return (
-    <div className={`app ${collapsed ? "collapsed" : ""} ${section !== "mail" ? "app-wide" : ""}`}>
+    <div className={`app ${collapsed ? "collapsed" : ""} ${section !== "mail" ? "app-wide" : ""} ${section === "mail" && prefs.pane === "bottom" ? "pane-bottom" : ""}`}>
       <nav className="rail" aria-label={t("Aplikasi")}>
         <span className="rail-mark" aria-hidden="true"><LettraMark size={16} /></span>
         <button className={`rail-btn ${section === "mail" ? "on" : ""}`} aria-current={section === "mail" ? "page" : undefined} title={t("Email")} aria-label={t("Email")}
@@ -538,6 +561,32 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
             <option value="all">{t("Semua pesan")}</option>
             <option value="unread">{t("Belum dibaca")}</option>
           </select>
+          <button className={`icon-btn ${viewMenu ? "on" : ""}`} aria-label={t("Opsi tampilan")} title={t("Opsi tampilan")} aria-expanded={viewMenu} onClick={() => setViewMenu(!viewMenu)}>
+            <IconAdjustmentsHorizontal size={17} />
+          </button>
+          {viewMenu && (
+            <>
+              <div className="view-menu-backdrop" onClick={() => setViewMenu(false)} />
+              <div className="view-menu" role="menu" aria-label={t("Opsi tampilan")}>
+                {([
+                  [t("Tampilkan"), [[t("Per percakapan"), prefs.threads, { threads: true }], [t("Per pesan"), !prefs.threads, { threads: false }]]],
+                  [t("Panel baca"), [[t("Di kanan"), prefs.pane === "right", { pane: "right" }], [t("Di bawah"), prefs.pane === "bottom", { pane: "bottom" }]]],
+                  [t("Urutkan"), [[t("Tanggal"), prefs.sort === "date", { sort: "date", dir: "desc" }], [t("Pengirim"), prefs.sort === "from", { sort: "from", dir: "asc" }], [t("Subjek"), prefs.sort === "subject", { sort: "subject", dir: "asc" }]]],
+                  ["", [[t("Terbaru dulu / Z ke A"), prefs.dir === "desc", { dir: "desc" }], [t("Terlama dulu / A ke Z"), prefs.dir === "asc", { dir: "asc" }]]],
+                  [t("Kelompokkan"), [[t("Per tanggal"), prefs.group === "date", { group: "date" }], [t("Tanpa kelompok"), prefs.group === "none", { group: "none" }]]],
+                ] as [string, [string, boolean, Partial<ListPrefs>][]][]).map(([head, items], i) => (
+                  <div key={i} className="view-menu-group">
+                    {head && <div className="view-menu-head">{head}</div>}
+                    {items.map(([text, on, patch]) => (
+                      <button key={text} role="menuitemradio" aria-checked={on} className={on ? "on" : ""} onClick={() => setPrefs(patch)}>
+                        <span className="view-menu-check">{on && <IconCheck size={14} />}</span>{text}
+                      </button>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </div>
         {current && current.unread > 0 && (
           <button className="link mark-read" onClick={() => {
@@ -555,7 +604,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
             const unread = group.some((x) => x.unread);
             // Judul kelompok hanya muncul sekali, saat labelnya berubah.
             const label = groupLabel(m.receivedAt);
-            const showHead = index === 0 || groupLabel(rows[index - 1][0].receivedAt) !== label;
+            const showHead = dateHeads && (index === 0 || groupLabel(rows[index - 1][0].receivedAt) !== label);
             return (
               <div key={m.id} className="card-wrap">
                 {showHead && <div className="date-head">{label}</div>}

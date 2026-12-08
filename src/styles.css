@@ -640,3 +640,22 @@ input, textarea { font: inherit; color: inherit; }
 /* Select di form kontak: panah sendiri, bukan panah naik-turun bawaan. */
 .contact-row select { appearance: none; -webkit-appearance: none; padding-right: 28px; background-image: linear-gradient(45deg, transparent 50%, var(--text-3) 50%), linear-gradient(135deg, var(--text-3) 50%, transparent 50%); background-position: right 14px center, right 9px center; background-size: 5px 5px; background-repeat: no-repeat; }
 .contact-form-foot .btn-dark { background: var(--accent); color: var(--on-accent); }
+
+/* Menu opsi tampilan daftar email. */
+.list-head { position: relative; gap: 6px; }
+.list-head > div:first-child { flex: 1; min-width: 0; }
+.view-menu-backdrop { position: fixed; inset: 0; z-index: 29; }
+.view-menu { position: absolute; right: 12px; top: 52px; z-index: 30; width: 236px; max-height: 70vh; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 16px 44px rgba(0, 0, 0, 0.22); padding: 6px; }
+.view-menu-group + .view-menu-group { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 4px; }
+.view-menu-head { font-size: 11px; font-weight: 600; color: var(--text-3); padding: 6px 8px 2px; }
+.view-menu button { display: flex; align-items: center; gap: 6px; width: 100%; height: 30px; padding: 0 8px; border-radius: 7px; text-align: left; color: var(--text); font-size: 13px; }
+.view-menu button:hover { background: var(--hover); }
+.view-menu button.on { color: var(--accent); font-weight: 600; }
+.view-menu-check { width: 16px; display: grid; place-items: center; }
+
+/* Panel baca di bawah daftar. */
+.app.pane-bottom { grid-template-columns: 60px 228px 1fr; grid-template-rows: minmax(180px, 42%) minmax(0, 1fr); }
+.app.pane-bottom.collapsed { grid-template-columns: 60px 62px 1fr; }
+.app.pane-bottom > .rail, .app.pane-bottom > .side { grid-row: 1 / -1; }
+.app.pane-bottom > .list { grid-column: 3; grid-row: 1; border-right: 0; border-bottom: 1px solid var(--border); }
+.app.pane-bottom > .reader { grid-column: 3; grid-row: 2; }
