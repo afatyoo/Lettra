@@ -42,6 +42,13 @@ impl AppState {
     }
 }
 
+/// Bahasa antarmuka untuk teks yang dibuat sisi Rust (menu tray, tooltip, notifikasi).
+#[tauri::command]
+pub fn set_lang(app: tauri::AppHandle, lang: String) {
+    crate::lang::set(&lang);
+    crate::desktop::relabel_tray(&app);
+}
+
 #[tauri::command]
 pub fn take_pending_mailto(state: State<'_, AppState>) -> Vec<crate::mailto::MailtoDraft> {
     let mut list = state.pending_mailto.lock().unwrap_or_else(|p| p.into_inner());

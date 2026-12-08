@@ -31,8 +31,9 @@ jobs:
         include:
           - os: macos-latest
             args: --target universal-apple-darwin
+          # MSI (WiX) menolak versi pre-release seperti 0.1.0-beta.1, jadi Windows hanya NSIS.
           - os: windows-latest
-            args: ""
+            args: --bundles nsis
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

@@ -4,9 +4,18 @@
 
 A desktop email client for macOS and Windows that talks to the server over [JMAP](https://jmap.io). Developed and tested against [Stalwart](https://stalw.art).
 
-> **Status: early development.** There are no releases yet. Do not use it with an important email account.
+> **Status: beta.** The first beta, `v0.1.0-beta.1`, is on the [Releases page](https://github.com/afatyoo/Lettra/releases). Do not use it with an important email account yet.
 
-The user interface is currently in Indonesian only.
+## Download
+
+Get the installer for your system from [Releases](https://github.com/afatyoo/Lettra/releases): `.dmg` for macOS (Apple Silicon and Intel), `-setup.exe` for Windows.
+
+The beta builds are not signed yet, so the system warns you the first time:
+
+* **macOS:** right-click Lettra in Applications, choose **Open**, then **Open** again. If macOS says the app is damaged, run `xattr -cr /Applications/Lettra.app` in Terminal.
+* **Windows:** when SmartScreen appears, click **More info**, then **Run anyway**.
+
+You need a JMAP server with OAuth. See [docs/server-setup.en.md](docs/server-setup.en.md).
 
 ## Features
 
@@ -20,9 +29,9 @@ The user interface is currently in Indonesian only.
 * Folders: create, rename, delete, mark all as read, empty Trash and Junk
 * Server-side filter rules (Sieve), block sender, vacation reply, storage quota
 * One-click unsubscribe
-* Contacts, and a calendar with month, week and day views, attendees, reminders, meeting invitations (accept, maybe, decline) and .ics import
+* Contacts, and a calendar (shown when the server offers the JMAP Contacts and Calendars capabilities and scopes) with month, week and day views, attendees, reminders, meeting invitations (accept, maybe, decline) and .ics import
 * Contact groups, vCard import and export, duplicate merging
-* Interface in Indonesian or English, chosen in Settings
+* Interface in Indonesian or English, chosen in Settings, including tray, notifications and error messages
 * Keyboard reachable controls, labelled for screen readers, colours checked against WCAG AA contrast
 * Offline queue for actions, outgoing mail, contacts and calendar events
 * Email HTML is sanitized in Rust and rendered in a script-free iframe, remote images are blocked by default
@@ -30,7 +39,7 @@ The user interface is currently in Indonesian only.
 
 ## Not done yet
 
-Signed installers and auto update. Messages from the Rust side (server errors) are still in Indonesian only. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
+Signed installers and auto update: update by downloading each new beta from Releases. Only JMAP servers are supported; IMAP is planned. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
 
 ## Running
 

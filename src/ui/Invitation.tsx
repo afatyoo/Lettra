@@ -2,6 +2,7 @@ import { useState } from "react";
 import { IconCalendarEvent } from "@tabler/icons-react";
 import type { Backend, InvitationInfo } from "../data/backend";
 import { locale, t } from "../i18n";
+import { translateRust } from "../locales/errors";
 
 export const STATUS_TEXT: Record<string, string> = {
   accepted: "Menerima",
@@ -52,7 +53,7 @@ export function Invitation({ backend, invitation, onShowCalendar }: {
         <IconCalendarEvent size={20} />
         <div className="invite-main">
           <b>{invitation.title || t("Undangan kalender")}</b>
-          <p className="error" role="alert">{t("Undangan tidak bisa dibaca:")}{" "}{invitation.error}</p>
+          <p className="error" role="alert">{t("Undangan tidak bisa dibaca:")}{" "}{translateRust(invitation.error)}</p>
         </div>
       </div>
     );

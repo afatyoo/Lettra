@@ -270,7 +270,8 @@ input, textarea { font: inherit; color: inherit; }
 .contacts { display: flex; flex: 1; min-width: 0; }
 .contacts-list { width: 320px; min-width: 240px; border-right: 1px solid var(--border); display: flex; flex-direction: column; }
 .contacts-list .bar { gap: 8px; }
-.contacts-list .btn-line { white-space: nowrap; }
+.contacts-list .btn-line { white-space: nowrap; flex: none; width: auto; height: 34px; padding: 0 12px; display: inline-flex; align-items: center; gap: 6px; }
+.contacts-list .bar .search { flex: 1; min-width: 0; }
 .contacts-scroll { overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
 .contact-card {
   display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 9px 10px;
@@ -279,7 +280,7 @@ input, textarea { font: inherit; color: inherit; }
 .contact-card:hover { background: var(--hover); }
 .contact-card.selected { background: var(--selected); }
 .contact-card-text { display: flex; flex-direction: column; min-width: 0; }
-.contact-card-text b { font-size: 13px; font-weight: 600; }
+.contact-card-text b { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .contact-card-text small { color: var(--text-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .contacts-detail { flex: 1; min-width: 0; overflow-y: auto; padding: 24px 28px; }
 .contact-view, .contact-form { max-width: 560px; display: flex; flex-direction: column; gap: 18px; }
@@ -407,7 +408,11 @@ input, textarea { font: inherit; color: inherit; }
 .preview { width: min(760px, 100%); }
 .preview-image { max-width: 100%; max-height: 60vh; object-fit: contain; align-self: center; }
 .preview-text, .source-text { max-height: 50vh; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px; font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; }
-.source { width: min(820px, 100%); }
+.source { width: min(820px, 100%); height: calc(100% - 48px); overflow: hidden; }
+/* Header dan isi mentah masing-masing bergulir sendiri, supaya isi mentah tidak terjepit. */
+.source-headers-wrap { flex: 0 1 auto; max-height: 40%; min-height: 0; overflow: auto; }
+.source .source-text { flex: 1 1 auto; min-height: 160px; max-height: none; margin: 0; }
+.source .cal-dialog-foot, .source h3, .source .note { flex: none; }
 .source-headers { width: 100%; border-collapse: collapse; font-size: 12px; }
 .source-headers th { text-align: left; color: var(--text-3); font-weight: 600; padding: 3px 8px 3px 0; vertical-align: top; white-space: nowrap; }
 .source-headers td { padding: 3px 0; word-break: break-word; }

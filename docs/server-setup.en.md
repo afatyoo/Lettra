@@ -4,7 +4,7 @@
 
 A guide for mail server administrators. Lettra talks to the server over JMAP and signs in with OAuth 2.0 in the browser, so users do not configure IMAP or SMTP and never type a password into the app.
 
-This guide is written for [Stalwart](https://stalw.art). It was tested with Stalwart 1.2.2 on a local machine (plain HTTP to `127.0.0.1`). Setup over public HTTPS and other JMAP servers have not been tested, so those parts are based on the Stalwart documentation.
+This guide is written for [Stalwart](https://stalw.art). It was tested with Stalwart 1.2.2 on a local machine (plain HTTP to `127.0.0.1`), and OAuth sign-in through to reading mail worked on one public Stalwart server over HTTPS. Other JMAP servers have not been tested.
 
 ## Requirements
 
@@ -47,6 +47,21 @@ stalwart-cli --url https://mail.example.com create OAuthClient --json '{
 Management, Directory, OAuth Clients, then add a client with the values in the table.
 
 If the client is not registered, the server rejects the sign-in.
+
+### Name shown at sign-in
+
+Stalwart shows the client name on the consent page ("Authorize access"). When the name or description is empty it shows "Unnamed application". Sign-in still works, but set it to `Lettra` so users know which app is asking for access.
+
+### If you see "The redirect_uri parameter is missing or does not match"
+
+The registered redirect URI does not match what Lettra sends (`http://127.0.0.1:<port>/callback`). Check how it is written:
+
+- `127.0.0.1`, not `localhost`
+- `http`, not `https`
+- no trailing slash and no spaces
+- no port
+
+The value Lettra sent is in the `redirect_uri` parameter in the address bar of that error page. On the public server tested so far, an entry without a port accepts the random port Lettra uses.
 
 ## 2. Advertised addresses
 

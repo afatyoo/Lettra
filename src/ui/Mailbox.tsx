@@ -24,6 +24,7 @@ import { groupLabel, longTime, shortTime } from "./format";
 import { LettraMark } from "./LettraMark";
 import { AccountSwitcher } from "./AccountSwitcher";
 import { t } from "../i18n";
+import { translateRust } from "../locales/errors";
 
 const ROLES: Record<string, { name: string; icon: typeof IconInbox; order: number }> = {
   inbox: { name: "Kotak Masuk", icon: IconInbox, order: 0 },
@@ -382,7 +383,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
           const n = f.role === "drafts" ? f.total : f.role === "inbox" || f.role === "junk" ? f.unread : 0;
           return (
             <button key={f.id} draggable={false}
-              className={`nav-item ${activeId === f.id && !query ? "active" : ""} ${dropTarget === f.id ? "drop" : ""}`}
+              className={`nav-item ${section === "mail" && activeId === f.id && !query ? "active" : ""} ${dropTarget === f.id ? "drop" : ""}`}
               title={folderName(f)} onClick={() => go({ mailbox: f.id })}
               onContextMenu={(e) => {
                 if (!["trash", "junk"].includes(f.role ?? "")) return;
@@ -403,7 +404,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
             </button>
           );
         })}
-        <button className={`nav-item ${view.starred && !query ? "active" : ""}`} title={t("Berbintang")} onClick={() => go({ mailbox: null, starred: true })}><IconStar size={17} /> <span>{t("Berbintang")}</span></button>
+        <button className={`nav-item ${section === "mail" && view.starred && !query ? "active" : ""}`} title={t("Berbintang")} onClick={() => go({ mailbox: null, starred: true })}><IconStar size={17} /> <span>{t("Berbintang")}</span></button>
         {caps?.contacts && (
           <button className={`nav-item ${section === "contacts" ? "active" : ""}`} title={t("Kontak")} onClick={() => { setSection("contacts"); setNotice(""); }}>
             <IconAddressBook size={17} /> <span>{t("Kontak")}</span>
@@ -453,7 +454,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
         </div>
         {labelDefs.map((l) => (
           <div key={l.id} className="saved-search">
-            <button className={`nav-item ${view.label === l.id && !query ? "active" : ""}`} title={l.name}
+            <button className={`nav-item ${section === "mail" && view.label === l.id && !query ? "active" : ""}`} title={l.name}
               onClick={() => go({ mailbox: null, label: l.id })}>
               <IconBookmark size={17} style={{ color: l.color }} /> <span>{l.name}</span>
             </button>
@@ -475,7 +476,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
         {false && <>
           <div className="section">{t("Label")}</div>
           {backend.labels.map((l) => (
-            <button key={l.id} className={`nav-item ${view.label === l.id && !query ? "active" : ""}`} title={l.name} onClick={() => go({ mailbox: null, label: l.id })}>
+            <button key={l.id} className={`nav-item ${section === "mail" && view.label === l.id && !query ? "active" : ""}`} title={l.name} onClick={() => go({ mailbox: null, label: l.id })}>
               <IconBookmark size={17} style={{ color: l.color }} /> <span>{l.name}</span>
             </button>
           ))}
@@ -487,8 +488,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
               <b>{t("Kotak Keluar (")}{outboxCount})</b>
               {data.outbox.map((o) => (
                 <div key={o.id}>
-                  <span title={o.to}>{o.kind === "kontak" ? t("Kontak: ") : o.kind === "acara" ? t("Acara: ") : ""}{o.subject || (o.kind && o.kind !== "email" ? t("(tanpa nama)") : t("(tanpa subjek)"))}</span>
-                  <small>{o.error ?? t("Menunggu dikirim")}</small>
+                  <span title={o.to}>{o.kind === "kontak" ? t("Kontak: ") : o.kind === "acara" ? t("Acara: ") : ""}{(o.kind && o.kind !== "email" ? translateRust(o.subject) : o.subject) || (o.kind && o.kind !== "email" ? t("(tanpa nama)") : t("(tanpa subjek)"))}</span>
+                  <small>{o.error ? translateRust(o.error) : t("Menunggu dikirim")}</small>
                   {o.error && <button className="link" onClick={() => backend.outbox(o.id, true).catch(fail)}>{t("Coba lagi")}</button>}
                   <button className="link" onClick={() => backend.outbox(o.id, false).catch(fail)}>{t("Buang")}</button>
                 </div>

@@ -78,11 +78,11 @@ pub fn remember(mut list: Vec<String>, keys: &[String]) -> Vec<String> {
 /// Isi notifikasi: "Mulai 10:00" atau "Hari ini" untuk acara seharian.
 pub fn body(alert: &DueAlert) -> String {
     if alert.all_day {
-        return "Hari ini".into();
+        return crate::lang::tr("Hari ini", "Today").into();
     }
     match utc(&alert.start_utc) {
-        Some(t) => format!("Mulai {}", t.with_timezone(&chrono::Local).format("%H:%M")),
-        None => "Segera dimulai".into(),
+        Some(t) => format!("{} {}", crate::lang::tr("Mulai", "Starts"), t.with_timezone(&chrono::Local).format("%H:%M")),
+        None => crate::lang::tr("Segera dimulai", "Starting soon").into(),
     }
 }
 
@@ -142,6 +142,8 @@ mod tests {
 
     #[test]
     fn acara_seharian_dan_isi_notifikasi() {
+        let _g = crate::lang::TEST_LOCK.lock().unwrap();
+        crate::lang::set("id");
         let mut o = occ("e1", "2026-12-02T17:00:00Z", "2026-12-03T00:00:00");
         o.all_day = true;
         let due = due_alerts(&[o], &map("e1", vec![offset("a1", 0)]), at("2026-12-02T16:59:00Z"), at("2026-12-02T17:00:00Z"), &HashSet::new());
