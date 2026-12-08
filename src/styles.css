@@ -600,3 +600,22 @@ input, textarea { font: inherit; color: inherit; }
 .sender-side .icon-btn:hover, .sender-side .icon-btn.on:not(.star) { background: var(--hover); color: var(--text); }
 .sender-side .star.on { color: var(--star); }
 .reader-actions.open { display: flex; margin: -6px 0 14px; padding: 8px 10px; border-radius: 8px; background: var(--hover); }
+
+/* Tombol di bilah atas (kalender, kontak) selebar isinya, bukan 100%. */
+.bar .btn-line, .bar .btn-dark { width: auto; flex: none; height: 34px; padding: 0 14px; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.bar .btn-dark { background: var(--accent); color: var(--on-accent); }
+.cal-title { white-space: nowrap; }
+.contact-actions .btn-line, .contact-form-foot .btn-line, .contact-form-foot .btn-dark { width: auto; height: 34px; padding: 0 14px; display: inline-flex; align-items: center; gap: 6px; }
+/* Form kontak: label di atas, input membulat, sama untuk semua baris. */
+.contact-form .field { display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 0; border: 0; height: auto; }
+.contact-form .field > label { flex: none; width: auto; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-3); }
+.contact-form .field > input, .contact-form .field input, .contact-row input, .contact-row select { flex: none; height: 36px; padding: 0 10px; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; outline: none; }
+.contact-form .field > input:focus, .contact-row input:focus, .contact-row select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+.contact-row select { flex: none; width: 110px; }
+.contact-rows .link { align-self: flex-start; }
+.contact-row input { flex: 1; }
+/* Select dan input di dialog pengaturan mengikuti gaya input aplikasi. */
+.dialog-main select, .dialog-main input[type="text"], .dialog-main input[type="email"], .dialog-main input[type="number"], .dialog-main textarea { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; outline: none; }
+.dialog-main select { height: 32px; padding: 0 8px; }
+.dialog-main select:focus, .dialog-main input:focus, .dialog-main textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+.dialog-main input[type="checkbox"] { accent-color: var(--accent); }
