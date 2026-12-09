@@ -66,7 +66,7 @@ pub fn uid_set(uids: &[u32]) -> String {
     out.join(",")
 }
 
-/// Nama folder dikirim sebagai string IMAP berkutip.
+/// String IMAP berkutip untuk perintah mentah (SEARCH). Perintah async-imap untuk folder sudah mengutip sendiri.
 pub fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -200,7 +200,7 @@ fn pending_ids(ops: &[Op]) -> HashSet<String> {
 
 /// Sinkron satu folder. Mengembalikan email yang baru masuk cache.
 async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str) -> Result<(Vec<Email>, u64, u64), Error> {
-    let mbox = s.examine(quote(folder)).await.map_err(imap_err)?;
+    let mbox = s.examine(folder).await.map_err(imap_err)?;
     let uv = mbox.uid_validity.unwrap_or(0);
     let uv_key = format!("imap.uv.{folder}");
     let (local, pending) = {
@@ -316,7 +316,7 @@ pub async fn sync(s: &mut ImapSession, store: &Db) -> Result<Vec<Email>, Error> 
 
 /// Ambil batch email yang lebih lama dari yang ada di cache.
 pub async fn older(s: &mut ImapSession, store: &Db, folder: &str) -> Result<usize, Error> {
-    let mbox = s.examine(quote(folder)).await.map_err(imap_err)?;
+    let mbox = s.examine(folder).await.map_err(imap_err)?;
     let uv = mbox.uid_validity.unwrap_or(0);
     let min_known = db(store).emails_in(folder, 1_000_000)?.iter().filter_map(|m| parse_id(&m.id)).filter(|(v, _, f)| *v == uv && *f == folder).map(|(_, u, _)| u).min();
     let Some(min) = min_known else { return Ok(0) };
@@ -334,7 +334,7 @@ pub async fn older(s: &mut ImapSession, store: &Db, folder: &str) -> Result<usiz
 /// Email lengkap mentah dari server.
 pub async fn raw(s: &mut ImapSession, id: &str) -> Result<Vec<u8>, Error> {
     let (uv, uid, folder) = parse_id(id).ok_or_else(|| Error::Rejected("Email tidak ditemukan".into()))?;
-    let mbox = s.examine(quote(folder)).await.map_err(imap_err)?;
+    let mbox = s.examine(folder).await.map_err(imap_err)?;
     if mbox.uid_validity.unwrap_or(0) != uv {
         return Err(Error::Rejected("Email tidak ditemukan".into()));
     }
@@ -379,7 +379,7 @@ pub async fn search(s: &mut ImapSession, store: &Db, query: &str) -> Result<Vec<
     let mut found = Vec::new();
     for f in folders(s).await?.into_iter().filter(|f| f.selectable) {
         let folder = f.mailbox.id;
-        let Ok(mbox) = s.examine(quote(&folder)).await else { continue };
+        let Ok(mbox) = s.examine(&folder).await else { continue };
         let uv = mbox.uid_validity.unwrap_or(0);
         let Ok(hits) = s.uid_search(format!("CHARSET UTF-8 TEXT {}", quote(q))).await else { continue };
         let mut uids: Vec<u32> = hits.into_iter().collect();
@@ -457,7 +457,7 @@ pub async fn flush(s: &mut ImapSession, store: &Db, conf: &MailConf, password: &
 
 async fn select_for(s: &mut ImapSession, id: &str) -> Result<Option<(u32, String)>, Error> {
     let Some((uv, uid, folder)) = parse_id(id) else { return Ok(None) };
-    let mbox = s.select(quote(folder)).await.map_err(imap_err)?;
+    let mbox = s.select(folder).await.map_err(imap_err)?;
     // UIDVALIDITY berbeda: email itu sudah tidak ada dengan UID tersebut.
     Ok((mbox.uid_validity.unwrap_or(0) == uv).then(|| (uid, folder.to_string())))
 }
@@ -516,9 +516,9 @@ pub async fn execute(s: &mut ImapSession, caps: &Caps, op: &Op) -> Result<(), Er
                 return Err(Error::Rejected("Pilih folder tujuan".into()));
             }
             if caps.mv {
-                s.uid_mv(uid.to_string(), quote(target)).await.map_err(imap_err)
+                s.uid_mv(uid.to_string(), target).await.map_err(imap_err)
             } else {
-                s.uid_copy(uid.to_string(), quote(target)).await.map_err(imap_err)?;
+                s.uid_copy(uid.to_string(), target).await.map_err(imap_err)?;
                 expunge_uid(s, uid, caps.uidplus).await
             }
         }
@@ -529,7 +529,7 @@ pub async fn execute(s: &mut ImapSession, caps: &Caps, op: &Op) -> Result<(), Er
 
 /// Pasang flag di semua email satu folder, mis. tandai semua sudah dibaca.
 pub async fn flag_all(s: &mut ImapSession, folder: &str, flag: &str) -> Result<(), Error> {
-    let m = s.select(quote(folder)).await.map_err(imap_err)?;
+    let m = s.select(folder).await.map_err(imap_err)?;
     if m.exists == 0 {
         return Ok(());
     }
@@ -548,9 +548,9 @@ pub async fn empty(s: &mut ImapSession, folder: &str) -> Result<(), Error> {
 pub async fn folder_op(s: &mut ImapSession, store: &Db, op: &str, id: &str, name: &str) -> Result<String, Error> {
     let raw = utf7_imap::encode_utf7_imap(name.trim().to_string());
     match op {
-        "create" => s.create(quote(&raw)).await.map_err(imap_err)?,
-        "rename" => s.rename(quote(id), quote(&raw)).await.map_err(imap_err)?,
-        _ => s.delete(quote(id)).await.map_err(imap_err)?,
+        "create" => s.create(&raw).await.map_err(imap_err)?,
+        "rename" => s.rename(id, &raw).await.map_err(imap_err)?,
+        _ => s.delete(id).await.map_err(imap_err)?,
     }
     sync(s, store).await?;
     Ok(raw)
