@@ -336,7 +336,12 @@ async fn imap_login(stream: Box<dyn Io>, user: &str, password: &str, greeted: bo
         Err(_) => Err("Server tidak menjawab (waktu habis)".to_string().into()),
         Ok(Ok(s)) => Ok(s),
         Ok(Err((e, _))) => Err(match e {
-            async_imap::error::Error::No(m) | async_imap::error::Error::Bad(m) => ConnectError { auth: true, message: format!("Login IMAP ditolak: {}", m.trim()) },
+            // Hanya penolakan kredensial yang berarti password salah; batas koneksi atau server
+            // sibuk ([UNAVAILABLE], [LIMIT], [INUSE]) cukup dicoba lagi nanti.
+            async_imap::error::Error::No(m) | async_imap::error::Error::Bad(m) => {
+                let busy = ["[UNAVAILABLE]", "[LIMIT]", "[INUSE]", "[SERVERBUG]", "[CONTACTADMIN]"].iter().any(|c| m.to_ascii_uppercase().contains(c));
+                ConnectError { auth: !busy, message: format!("Login IMAP ditolak: {}", m.trim()) }
+            }
             other => format!("Login IMAP gagal: {other}").into(),
         }),
     }

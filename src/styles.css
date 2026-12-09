@@ -743,6 +743,12 @@ body.resizing iframe { pointer-events: none; }
 /* Pengaturan akun IMAP/POP3 */
 .login-imap { display: block; margin: 14px auto 0; }
 .login-card.mail-setup { width: 440px; max-height: calc(100vh - 32px); overflow-y: auto; }
+.login-card.mail-setup.wide { width: min(820px, calc(100vw - 32px)); padding: 24px 28px; }
+.mail-setup.wide h1 { margin-top: 0; }
+.mail-setup.wide > p { margin-bottom: 14px; }
+.mail-setup.wide .mail-creds, .mail-servers { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 14px; }
+.mail-servers .mail-server { margin-bottom: 12px; }
+@media (max-width: 540px) { .mail-setup.wide .mail-creds, .mail-servers { grid-template-columns: minmax(0, 1fr); } }
 .mail-setup .login-field select { height: 38px; border: 1px solid var(--border); border-radius: 8px; padding: 0 8px; background: var(--surface); color: var(--text); }
 .mail-server { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px 2px; margin: 0 0 14px; }
 .mail-server legend { font-size: 12px; font-weight: 600; color: var(--text-2); padding: 0 4px; }

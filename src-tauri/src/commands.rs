@@ -240,10 +240,9 @@ async fn refresh_mail(app: &AppHandle, a: &Active) {
         if a.is_pop3() {
             return crate::pop3::refresh(&a.db, &conf, &password, &a.account.email).await;
         }
-        let mut s = crate::imap::connect(&conf, &password).await?;
+        let mut s = a.imap().await?;
         let problems = crate::imap::flush(&mut s, &a.db, &conf, &password).await?;
         let fresh = crate::imap::sync(&mut s, &a.db).await?;
-        let _ = s.logout().await;
         Ok::<_, Error>((problems, fresh))
     }
     .await;
@@ -564,7 +563,6 @@ pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bo
         None if a.mail().is_some() => {
             let mut s = a.imap().await?;
             let b = crate::imap::body(&mut s, &a.db, &id).await?;
-            let _ = s.logout().await;
             b
         }
         None => {
@@ -749,7 +747,6 @@ pub async fn save_draft(state: State<'_, AppState>, draft: DraftInput) -> Result
         };
         let mut s = a.imap().await?;
         let id = crate::smtp::save_draft(&mut s, &a.db, &a.account.email, &o, draft.id.as_deref()).await?;
-        let _ = s.logout().await;
         return Ok(id);
     }
     let s = a.session().await?;
@@ -776,7 +773,6 @@ pub async fn discard_draft(state: State<'_, AppState>, id: String) -> Result<(),
     if a.mail().is_some() {
         let mut s = a.imap().await?;
         crate::smtp::destroy_draft(&mut s, &a.db, &id).await?;
-        let _ = s.logout().await;
         a.db.lock().unwrap_or_else(|p| p.into_inner()).delete_emails(&[id])?;
         return Ok(());
     }
@@ -801,7 +797,6 @@ pub async fn load_older(app: AppHandle, state: State<'_, AppState>, mailbox: Str
     if a.mail().is_some() {
         let mut s = a.imap().await?;
         let n = crate::imap::older(&mut s, &a.db, &mailbox).await?;
-        let _ = s.logout().await;
         let _ = app.emit("changed", ());
         return Ok(n);
     }
@@ -823,7 +818,6 @@ pub async fn search(state: State<'_, AppState>, query: String) -> Result<Vec<Ema
     if a.mail().is_some() {
         let mut s = a.imap().await?;
         let found = crate::imap::search(&mut s, &a.db, &query).await?;
-        let _ = s.logout().await;
         return Ok(found);
     }
     let s = a.session().await?;
@@ -896,7 +890,6 @@ pub async fn mark_folder_read(app: AppHandle, state: State<'_, AppState>, mailbo
         if !a.is_pop3() {
             let mut s = a.imap().await?;
             crate::imap::flag_all(&mut s, &mailbox, "\\Seen").await?;
-            let _ = s.logout().await;
         }
         let _ = app.emit("changed", ());
         return Ok(total);
@@ -924,7 +917,6 @@ pub async fn empty_folder(app: AppHandle, state: State<'_, AppState>, mailbox: S
         if !a.is_pop3() {
             let mut s = a.imap().await?;
             crate::imap::empty(&mut s, &mailbox).await?;
-            let _ = s.logout().await;
         }
         a.db.lock().unwrap_or_else(|p| p.into_inner()).delete_emails(&ids)?;
         let _ = app.emit("changed", ());
@@ -1072,7 +1064,6 @@ async fn download_blob(a: &Active, blob_id: &str, name: &str, mime: &str) -> Res
     if blob_id.starts_with("imap:") {
         let mut s = a.imap().await?;
         let data = crate::imap::attachment(&mut s, blob_id).await?.2;
-        let _ = s.logout().await;
         return Ok(data);
     }
     Ok(a.session().await?.download(blob_id, name, mime).await?)
@@ -1086,7 +1077,6 @@ async fn raw_email(a: &Active, id: &str) -> Result<Vec<u8>, String> {
     if a.mail().is_some() {
         let mut s = a.imap().await?;
         let data = crate::imap::raw(&mut s, id).await?;
-        let _ = s.logout().await;
         return Ok(data);
     }
     let blob = email_blob_id(a, id).await?;
@@ -1553,7 +1543,6 @@ pub async fn folder_create(app: AppHandle, state: State<'_, AppState>, name: Str
         folders::validate_folder_name(&name)?;
         let mut s = a.imap().await?;
         let _id = crate::imap::folder_op(&mut s, &a.db, "create", "", &name).await?;
-        let _ = s.logout().await;
         let _ = app.emit("changed", ());
         return Ok(_id);
     }
@@ -1577,7 +1566,6 @@ pub async fn folder_rename(app: AppHandle, state: State<'_, AppState>, id: Strin
     if a.mail().is_some() {
         let mut s = a.imap().await?;
         let _id = crate::imap::folder_op(&mut s, &a.db, "rename", &id, &name).await?;
-        let _ = s.logout().await;
         let _ = app.emit("changed", ());
         return Ok(());
     }
@@ -1600,7 +1588,6 @@ pub async fn folder_delete(app: AppHandle, state: State<'_, AppState>, id: Strin
     if a.mail().is_some() {
         let mut s = a.imap().await?;
         let _id = crate::imap::folder_op(&mut s, &a.db, "delete", &id, "").await?;
-        let _ = s.logout().await;
         let _ = app.emit("changed", ());
         return Ok(());
     }

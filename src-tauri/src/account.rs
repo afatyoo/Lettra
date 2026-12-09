@@ -25,6 +25,44 @@ pub struct Active {
     token: tokio::sync::Mutex<Option<(String, Instant)>>,
     /// Mencegah dua sync atau flush berjalan bersamaan.
     pub busy: tokio::sync::Mutex<()>,
+    /// Koneksi IMAP yang dipakai ulang; paling banyak dua sekaligus agar tidak kena batas server.
+    imap_idle: std::sync::Mutex<Vec<(crate::mailconf::ImapSession, Instant)>>,
+    imap_slots: Arc<tokio::sync::Semaphore>,
+}
+
+/// Koneksi IMAP pinjaman. Saat dilepas, koneksi kembali ke kumpulan akun.
+pub struct PooledImap<'a> {
+    session: Option<crate::mailconf::ImapSession>,
+    owner: &'a Active,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl std::ops::Deref for PooledImap<'_> {
+    type Target = crate::mailconf::ImapSession;
+    fn deref(&self) -> &Self::Target {
+        self.session.as_ref().expect("sesi ada")
+    }
+}
+
+impl std::ops::DerefMut for PooledImap<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.session.as_mut().expect("sesi ada")
+    }
+}
+
+impl PooledImap<'_> {
+    /// Koneksi yang mungkin rusak (setelah error jaringan) tidak dikembalikan.
+    pub fn discard(mut self) {
+        self.session = None;
+    }
+}
+
+impl Drop for PooledImap<'_> {
+    fn drop(&mut self) {
+        if let Some(s) = self.session.take() {
+            self.owner.imap_idle.lock().unwrap_or_else(|p| p.into_inner()).push((s, Instant::now()));
+        }
+    }
 }
 
 fn db_file(dir: &Path, email: &str) -> PathBuf {
@@ -34,7 +72,7 @@ fn db_file(dir: &Path, email: &str) -> PathBuf {
 
 fn open(dir: &Path, account: Account, token: Option<(String, Instant)>) -> Result<Arc<Active>, String> {
     let db = Mutex::new(Store::open(&db_file(dir, &account.email))?);
-    Ok(Arc::new(Active { account, db, token: tokio::sync::Mutex::new(token), busy: Default::default() }))
+    Ok(Arc::new(Active { account, db, token: tokio::sync::Mutex::new(token), busy: Default::default(), imap_idle: Default::default(), imap_slots: Arc::new(tokio::sync::Semaphore::new(2)) }))
 }
 
 fn expiry(t: &flow::Tokens) -> Instant {
@@ -132,9 +170,24 @@ impl Active {
         token_store::load(&self.account.email)?.ok_or(Error::Unauthorized)
     }
 
-    pub async fn imap(&self) -> Result<crate::mailconf::ImapSession, Error> {
+    /// Koneksi IMAP baru, di luar kumpulan (untuk IDLE yang memegangnya lama).
+    pub async fn imap_fresh(&self) -> Result<crate::mailconf::ImapSession, Error> {
         let conf = self.mail().ok_or_else(|| Error::Rejected("Bukan akun IMAP".into()))?;
         crate::imap::connect(conf, &self.password()?).await
+    }
+
+    /// Pinjam koneksi IMAP dari kumpulan; koneksi lama dicek dulu dengan NOOP.
+    pub async fn imap(&self) -> Result<PooledImap<'_>, Error> {
+        let slot = self.imap_slots.clone().acquire_owned().await.map_err(|_| Error::Offline("IMAP".into()))?;
+        loop {
+            let reuse = self.imap_idle.lock().unwrap_or_else(|p| p.into_inner()).pop();
+            let Some((mut s, since)) = reuse else { break };
+            if since.elapsed() < std::time::Duration::from_secs(20) || s.noop().await.is_ok() {
+                return Ok(PooledImap { session: Some(s), owner: self, _slot: slot });
+            }
+        }
+        let s = self.imap_fresh().await?;
+        Ok(PooledImap { session: Some(s), owner: self, _slot: slot })
     }
 
     pub async fn session(&self) -> Result<Session, Error> {

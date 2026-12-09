@@ -113,7 +113,7 @@ async fn files(s: &mut ImapSession, o: &Outgoing) -> Result<Vec<(String, String,
 
 /// Apakah email dengan Message-ID ini sudah ada di folder (percobaan sebelumnya berhasil).
 async fn already_in(s: &mut ImapSession, folder: &str, message_id: &str) -> bool {
-    if s.examine(crate::imap::quote(folder)).await.is_err() {
+    if s.examine(folder).await.is_err() {
         return false;
     }
     let q = format!("HEADER Message-ID {}", crate::imap::quote(message_id));
@@ -121,7 +121,7 @@ async fn already_in(s: &mut ImapSession, folder: &str, message_id: &str) -> bool
 }
 
 pub async fn append(s: &mut ImapSession, folder: &str, flags: &str, raw: &[u8]) -> Result<(), Error> {
-    s.append(crate::imap::quote(folder), Some(flags), None, raw).await.map_err(|e| Error::Rejected(e.to_string()))
+    s.append(folder, Some(flags), None, raw).await.map_err(|e| Error::Rejected(e.to_string()))
 }
 
 /// Susun lalu kirim lewat SMTP. Mengembalikan email yang terkirim (untuk disalin ke Terkirim).
@@ -194,7 +194,7 @@ pub async fn save_draft(s: &mut ImapSession, store: &Db, email: &str, o: &Outgoi
 pub async fn destroy_draft(s: &mut ImapSession, store: &Db, id: &str) -> Result<(), Error> {
     if let Some(mid) = id.strip_prefix("draft:") {
         let Some(drafts) = db(store).mailbox_by_role("drafts")?.map(|m| m.id) else { return Ok(()) };
-        s.select(crate::imap::quote(&drafts)).await.map_err(|e| Error::Rejected(e.to_string()))?;
+        s.select(&drafts).await.map_err(|e| Error::Rejected(e.to_string()))?;
         let found = s.uid_search(format!("HEADER Message-ID {}", crate::imap::quote(mid))).await.map_err(|e| Error::Rejected(e.to_string()))?;
         for uid in found {
             let _: Vec<_> = s.uid_store(uid.to_string(), "+FLAGS.SILENT (\\Deleted)").await.map_err(|e| Error::Rejected(e.to_string()))?.try_collect().await.map_err(|e| Error::Rejected(e.to_string()))?;
@@ -203,7 +203,7 @@ pub async fn destroy_draft(s: &mut ImapSession, store: &Db, id: &str) -> Result<
         return Ok(());
     }
     let Some((uv, uid, folder)) = crate::imap::parse_id(id) else { return Ok(()) };
-    let mbox = s.select(crate::imap::quote(folder)).await.map_err(|e| Error::Rejected(e.to_string()))?;
+    let mbox = s.select(folder).await.map_err(|e| Error::Rejected(e.to_string()))?;
     if mbox.uid_validity.unwrap_or(0) != uv {
         return Ok(());
     }
