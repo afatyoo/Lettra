@@ -4,7 +4,7 @@
 
 A desktop email client for macOS and Windows that talks to the server over [JMAP](https://jmap.io). Developed and tested against [Stalwart](https://stalw.art).
 
-> **Status: beta.** The latest beta, `v0.1.0-beta.3`, is on the [Releases page](https://github.com/afatyoo/Lettra/releases). Do not use it with an important email account yet.
+> **Status: beta.** The latest beta, `v0.1.0-beta.4`, is on the [Releases page](https://github.com/afatyoo/Lettra/releases). Do not use it with an important email account yet.
 
 ## Download
 
