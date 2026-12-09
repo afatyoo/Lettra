@@ -13,6 +13,7 @@ pub mod identity;
 pub mod invitation;
 pub mod jmap;
 pub mod mail_remote;
+pub mod mailconf;
 pub mod mailto;
 pub mod labels;
 pub mod lang;
@@ -53,6 +54,8 @@ pub fn run() {
         .manage(commands::AppState::default())
         .invoke_handler(tauri::generate_handler![
             commands::login,
+            commands::mail_discover,
+            commands::mail_test,
             commands::set_lang,
             commands::restore,
             commands::logout,

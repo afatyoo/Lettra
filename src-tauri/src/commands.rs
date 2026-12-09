@@ -390,6 +390,21 @@ pub async fn account_remove(app: AppHandle, state: State<'_, AppState>, email: S
     Ok(a.map(|a| info(&a)))
 }
 
+/// Cari pengaturan IMAP/POP3 + SMTP untuk alamat email (autoconfig, ISPDB, SRV, tebakan).
+#[tauri::command]
+pub async fn mail_discover(email: String) -> Result<crate::mailconf::Discovered, String> {
+    crate::mailconf::discover(&email).await
+}
+
+/// Tes login ke server penerimaan dan pengiriman. Password tidak disimpan di sini.
+#[tauri::command]
+pub async fn mail_test(conf: crate::mailconf::MailConf, password: String) -> Result<crate::mailconf::TestResult, String> {
+    if password.is_empty() {
+        return Err("Password harus diisi".into());
+    }
+    crate::mailconf::test(&conf, &password).await
+}
+
 #[tauri::command]
 pub async fn login(app: AppHandle, state: State<'_, AppState>, email: String, server: Option<String>) -> Result<AccountInfo, String> {
     account_add(app, state, email, server).await

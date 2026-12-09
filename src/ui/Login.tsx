@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { LettraMark } from "./LettraMark";
 import { setLang, t, useLang } from "../i18n";
+import { MailSetup } from "./MailSetup";
 
 export function Login({ onLogin, onDemo, initialError }: {
   initialError?: string;
@@ -12,6 +13,7 @@ export function Login({ onLogin, onDemo, initialError }: {
   const [manual, setManual] = useState(import.meta.env.DEV);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError ?? "");
+  const [imap, setImap] = useState(false);
   const lang = useLang();
 
   async function submit(e: React.FormEvent) {
@@ -27,6 +29,8 @@ export function Login({ onLogin, onDemo, initialError }: {
       setBusy(false);
     }
   }
+
+  if (imap) return <MailSetup initialEmail={import.meta.env.DEV ? "" : email} onBack={() => setImap(false)} />;
 
   return (
     <div className="login">
@@ -48,6 +52,7 @@ export function Login({ onLogin, onDemo, initialError }: {
         <button className="btn-dark" disabled={busy}>{busy ? t("Menunggu login di browser…") : t("Masuk")}</button>
         <div className="divider">{t("atau")}</div>
         <button type="button" className="btn-line" onClick={onDemo}>{t("Lihat dengan data contoh")}</button>
+        <button type="button" className="link login-imap" onClick={() => setImap(true)}>{t("Pakai IMAP atau POP3")}</button>
         <div className="login-lang" role="group" aria-label="Language / Bahasa">
           <button type="button" aria-pressed={lang === "en"} className={lang === "en" ? "on" : ""} onClick={() => setLang("en")}>English</button>
           <button type="button" aria-pressed={lang === "id"} className={lang === "id" ? "on" : ""} onClick={() => setLang("id")}>Bahasa Indonesia</button>

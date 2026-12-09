@@ -739,3 +739,23 @@ body.resizing iframe { pointer-events: none; }
 .app.pane-off.reading > .reader { display: flex; grid-column: 3; }
 .app.pane-off .pane-resizer { display: none; }
 .app:not(.pane-off) .pane-back { display: none; }
+
+/* Pengaturan akun IMAP/POP3 */
+.login-imap { display: block; margin: 14px auto 0; }
+.login-card.mail-setup { width: 440px; max-height: calc(100vh - 32px); overflow-y: auto; }
+.mail-setup .login-field select { height: 38px; border: 1px solid var(--border); border-radius: 8px; padding: 0 8px; background: var(--surface); color: var(--text); }
+.mail-server { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px 2px; margin: 0 0 14px; }
+.mail-server legend { font-size: 12px; font-weight: 600; color: var(--text-2); padding: 0 4px; }
+.mail-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px; gap: 10px; }
+.mail-source, .mail-warn { font-size: 12px; margin: 0 0 14px !important; }
+.mail-warn { color: var(--danger) !important; }
+.mail-protocol { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; padding: 2px; margin-bottom: 14px; }
+.mail-protocol button { padding: 6px 16px; border-radius: 6px; font-size: 13px; font-weight: 500; color: var(--text-2); }
+.mail-protocol button.on { background: var(--ink); color: var(--on-ink); }
+.mail-protocol button:focus-visible, .login-imap:focus-visible, .mail-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mail-result { list-style: none; padding: 0; margin: 0 0 14px; display: grid; gap: 6px; font-size: 12px; }
+.mail-result li { display: flex; gap: 6px; align-items: flex-start; }
+.mail-result li svg { flex: none; margin-top: 1px; }
+.mail-result .good { color: var(--success, #15803d); }
+.mail-result .bad { color: var(--danger); }
+.mail-back { display: block; margin: 14px auto 0; }
