@@ -1,6 +1,6 @@
 [package]
 name = "lettra"
-version = "0.1.0-beta.5"
+version = "0.1.0-beta.6"
 description = "Desktop email client built on JMAP"
 license = "MIT"
 authors = ["Afatyo"]
@@ -42,6 +42,15 @@ tauri-plugin-deep-link = "2"
 hickory-resolver = { version = "0.26.4", features = ["tokio"] }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio"] }
+tokio-rustls = "0.26.6"
+rustls-platform-verifier = "0.7"
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+lettre = { version = "0.11.25", default-features = false, features = ["tokio1", "tokio1-rustls", "rustls-platform-verifier", "aws-lc-rs", "smtp-transport", "builder", "hostname"] }
+quick-xml = { version = "0.42.0", features = ["serialize"] }
+futures-util = "0.3.34"
+mail-parser = "0.11.9"
+utf7-imap = "0.3.2"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

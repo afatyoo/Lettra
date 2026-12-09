@@ -63,11 +63,16 @@ fn srv_url(pick: &Srv) -> Option<String> {
 
 /// Query DNS SRV `_jmap._tcp.<domain>`. Gagal atau kosong berarti pemanggil memakai tebakan domain.
 async fn srv_records(domain: &str) -> Vec<Srv> {
+    srv_lookup(&format!("_jmap._tcp.{domain}")).await
+}
+
+/// Query DNS SRV untuk nama lengkap, misalnya `_imaps._tcp.contoh.test`. Gagal berarti daftar kosong.
+pub async fn srv_lookup(name: &str) -> Vec<Srv> {
     use hickory_resolver::TokioResolver;
     use hickory_resolver::proto::rr::RData;
     let Ok(builder) = TokioResolver::builder_tokio() else { return Vec::new() };
     let Ok(resolver) = builder.build() else { return Vec::new() };
-    let name = format!("_jmap._tcp.{domain}");
+    let name = name.to_string();
     let Ok(Ok(lookup)) = tokio::time::timeout(std::time::Duration::from_secs(4), resolver.srv_lookup(name)).await else {
         return Vec::new();
     };

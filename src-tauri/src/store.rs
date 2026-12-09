@@ -425,6 +425,11 @@ impl Store {
         Ok(out)
     }
 
+    /// Email terbaru di cache, untuk pencarian lokal akun IMAP/POP3.
+    pub fn recent(&self, limit: usize) -> Result<Vec<Email>> {
+        self.rows("SELECT data FROM emails ORDER BY received_at DESC LIMIT ?1", [limit as i64])
+    }
+
     pub fn addresses(&self) -> Result<Vec<String>> {
         let all: Vec<Email> = self.rows("SELECT data FROM emails ORDER BY received_at DESC LIMIT 2000", [])?;
         let mut out: Vec<String> = Vec::new();

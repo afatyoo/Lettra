@@ -41,7 +41,7 @@ You need a JMAP server with OAuth. See [docs/server-setup.en.md](docs/server-set
 
 ## Not done yet
 
-Signed installers and auto update: update by downloading each new beta from Releases. Only JMAP servers are supported; IMAP is planned. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
+Signed installers and auto update: update by downloading each new beta from Releases. JMAP servers get the full feature set. IMAP and POP3 accounts (with SMTP on port 465 or 587) cover mail only: no contacts, calendar, rules or vacation reply. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
 
 ## Running
 

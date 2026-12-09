@@ -1,0 +1,642 @@
+//! Sinkronisasi akun IMAP ke cache yang sama dengan JMAP.
+//!
+//! Id folder adalah nama folder mentah di server (UTF-7 IMAP). Id email adalah
+//! `i<UIDVALIDITY>.<UID>.<folder>`, jadi email yang dipindah mendapat id baru di folder tujuan.
+use crate::jmap::Error;
+use crate::mailconf::{ImapSession, MailConf};
+use crate::store::{Body, Email, Mailbox, Op, Store};
+use crate::sync::Db;
+use futures_util::TryStreamExt;
+use std::collections::{HashMap, HashSet};
+
+/// Email terbaru yang diambil per folder saat pertama sync, dan per "muat lama".
+const BATCH: usize = 200;
+/// Batas UID yang flag-nya dicek ulang tiap sync, supaya folder raksasa tetap cepat.
+const FLAG_CHECK: usize = 3000;
+/// Header yang cukup untuk daftar email dan percakapan.
+const HEADERS: &str = "BODY.PEEK[HEADER.FIELDS (FROM TO CC REPLY-TO SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO CONTENT-TYPE)]";
+
+fn db(d: &Db) -> std::sync::MutexGuard<'_, Store> {
+    d.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn imap_err(e: async_imap::error::Error) -> Error {
+    match e {
+        async_imap::error::Error::No(m) | async_imap::error::Error::Bad(m) => Error::Rejected(m.trim().to_string()),
+        other => Error::Offline(other.to_string()),
+    }
+}
+
+pub async fn connect(conf: &MailConf, password: &str) -> Result<ImapSession, Error> {
+    crate::mailconf::imap_connect(&conf.incoming, password).await.map_err(|e| if e.auth { Error::Unauthorized } else { Error::Offline(e.message) })
+}
+
+// ---------- id ----------
+
+pub fn email_id(uid_validity: u32, uid: u32, folder: &str) -> String {
+    format!("i{uid_validity}.{uid}.{folder}")
+}
+
+/// (UIDVALIDITY, UID, folder) dari id email IMAP.
+pub fn parse_id(id: &str) -> Option<(u32, u32, &str)> {
+    let rest = id.strip_prefix('i')?;
+    let mut it = rest.splitn(3, '.');
+    let uv = it.next()?.parse().ok()?;
+    let uid = it.next()?.parse().ok()?;
+    Some((uv, uid, it.next().filter(|f| !f.is_empty())?))
+}
+
+/// Daftar UID ringkas untuk perintah IMAP: `1:5,9,12:13`.
+pub fn uid_set(uids: &[u32]) -> String {
+    let mut v: Vec<u32> = uids.to_vec();
+    v.sort_unstable();
+    v.dedup();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < v.len() {
+        let start = v[i];
+        let mut end = start;
+        while i + 1 < v.len() && v[i + 1] == end + 1 {
+            i += 1;
+            end = v[i];
+        }
+        out.push(if start == end { start.to_string() } else { format!("{start}:{end}") });
+        i += 1;
+    }
+    out.join(",")
+}
+
+/// Nama folder dikirim sebagai string IMAP berkutip.
+pub fn quote(name: &str) -> String {
+    format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+// ---------- folder ----------
+
+fn role_of(name: &str, attrs: &[async_imap::types::NameAttribute<'_>]) -> Option<String> {
+    use async_imap::types::NameAttribute as A;
+    for a in attrs {
+        let r = match a {
+            A::Sent => "sent",
+            A::Drafts => "drafts",
+            A::Trash => "trash",
+            A::Junk => "junk",
+            A::Archive => "archive",
+            _ => continue,
+        };
+        return Some(r.into());
+    }
+    if name.eq_ignore_ascii_case("INBOX") {
+        return Some("inbox".into());
+    }
+    // Server tanpa SPECIAL-USE: tebak dari nama yang umum dipakai.
+    let last = name.rsplit(['/', '.']).next().unwrap_or(name).to_ascii_lowercase();
+    let r = match last.as_str() {
+        "sent" | "sent items" | "sent messages" | "sent mail" | "terkirim" => "sent",
+        "drafts" | "draft" => "drafts",
+        "trash" | "deleted items" | "deleted messages" | "bin" | "sampah" => "trash",
+        "junk" | "spam" | "junk e-mail" | "junk email" => "junk",
+        "archive" | "archives" | "arsip" => "archive",
+        _ => return None,
+    };
+    Some(r.into())
+}
+
+/// Nama tampilan: UTF-7 IMAP diurai, pemisah folder diganti `/`.
+pub fn display_name(raw: &str, delimiter: Option<&str>) -> String {
+    let decoded = utf7_imap::decode_utf7_imap(raw.to_string());
+    match delimiter {
+        Some(d) if d != "/" && !d.is_empty() => decoded.replace(d, "/"),
+        _ => decoded,
+    }
+}
+
+pub struct FolderInfo {
+    pub mailbox: Mailbox,
+    pub selectable: bool,
+}
+
+pub async fn folders(s: &mut ImapSession) -> Result<Vec<FolderInfo>, Error> {
+    use async_imap::types::NameAttribute as A;
+    let names: Vec<_> = s.list(Some(""), Some("*")).await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+    let mut out = Vec::new();
+    let mut seen_roles = HashSet::new();
+    for n in &names {
+        let raw = n.name().to_string();
+        let selectable = !n.attributes().iter().any(|a| matches!(a, A::NoSelect));
+        // Satu peran hanya untuk satu folder; folder kedua dengan peran sama jadi folder biasa.
+        let role = role_of(&raw, n.attributes()).filter(|r| seen_roles.insert(r.clone()));
+        let sort = match role.as_deref() {
+            Some("inbox") => 0,
+            Some(_) => 1,
+            None => 10,
+        };
+        out.push(FolderInfo {
+            mailbox: Mailbox { id: raw.clone(), name: display_name(&raw, n.delimiter()), role, unread: 0, total: 0, sort },
+            selectable,
+        });
+    }
+    Ok(out)
+}
+
+// ---------- email ----------
+
+fn rfc3339(d: Option<chrono::DateTime<chrono::FixedOffset>>) -> String {
+    d.map(|d| d.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)).unwrap_or_else(|| "1970-01-01T00:00:00Z".into())
+}
+
+/// Flag IMAP menjadi keyword gaya JMAP: \Seen → $seen, keyword lain apa adanya.
+pub fn keywords(flags: impl Iterator<Item = String>) -> Vec<String> {
+    flags
+        .filter_map(|f| match f.as_str() {
+            "\\Seen" => Some("$seen".into()),
+            "\\Flagged" => Some("$flagged".into()),
+            "\\Answered" => Some("$answered".into()),
+            "\\Draft" => Some("$draft".into()),
+            f if f.starts_with('\\') => None,
+            f => Some(f.to_string()),
+        })
+        .collect()
+}
+
+fn flag_strings(f: &async_imap::types::Fetch) -> Vec<String> {
+    use async_imap::types::Flag;
+    f.flags()
+        .map(|fl| match fl {
+            Flag::Seen => "\\Seen".into(),
+            Flag::Answered => "\\Answered".into(),
+            Flag::Flagged => "\\Flagged".into(),
+            Flag::Deleted => "\\Deleted".into(),
+            Flag::Draft => "\\Draft".into(),
+            Flag::Recent => "\\Recent".into(),
+            Flag::MayCreate => "\\*".into(),
+            Flag::Custom(c) => c.to_string(),
+        })
+        .collect()
+}
+
+async fn fetch_headers(s: &mut ImapSession, folder: &str, uv: u32, uids: &[u32]) -> Result<Vec<Email>, Error> {
+    let mut out = Vec::new();
+    for chunk in uids.chunks(100) {
+        let query = format!("(UID FLAGS INTERNALDATE RFC822.SIZE {HEADERS})");
+        let list: Vec<_> = s.uid_fetch(uid_set(chunk), &query).await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+        for f in &list {
+            let Some(uid) = f.uid else { continue };
+            let flags = flag_strings(f);
+            if flags.iter().any(|x| x == "\\Deleted") {
+                continue;
+            }
+            let raw = f.header().or_else(|| f.body()).unwrap_or_default();
+            out.push(crate::mime::email_from(raw, &email_id(uv, uid, folder), folder, &rfc3339(f.internal_date()), f.size.unwrap_or(0) as u64, keywords(flags.into_iter())));
+        }
+    }
+    Ok(out)
+}
+
+/// Id email yang masih disebut aksi di antrean: jangan dihapus dari cache sebelum aksinya terkirim.
+fn pending_ids(ops: &[Op]) -> HashSet<String> {
+    ops.iter().filter_map(|o| o.payload["id"].as_str().map(str::to_string)).collect()
+}
+
+/// Sinkron satu folder. Mengembalikan email yang baru masuk cache.
+async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str) -> Result<(Vec<Email>, u64, u64), Error> {
+    let mbox = s.examine(quote(folder)).await.map_err(imap_err)?;
+    let uv = mbox.uid_validity.unwrap_or(0);
+    let uv_key = format!("imap.uv.{folder}");
+    let (local, pending) = {
+        let st = db(store);
+        if st.meta(&uv_key)?.and_then(|v| v.parse::<u32>().ok()) != Some(uv) {
+            // UIDVALIDITY berubah: semua UID lama tidak berlaku lagi.
+            let old: Vec<String> = st.emails_in(folder, 1_000_000)?.into_iter().map(|m| m.id).collect();
+            drop(st);
+            let mut st = db(store);
+            st.delete_emails(&old)?;
+            st.set_meta(&uv_key, &uv.to_string())?;
+        }
+        let st = db(store);
+        (st.emails_in(folder, 1_000_000)?, pending_ids(&st.ops()?))
+    };
+    let on_server: HashSet<u32> = if mbox.exists == 0 { HashSet::new() } else { s.uid_search("ALL").await.map_err(imap_err)? };
+
+    // Email lokal yang id-nya bukan milik folder ini (sisa pindah) atau sudah hilang dari server.
+    let mut known: HashMap<u32, Email> = HashMap::new();
+    let mut gone = Vec::new();
+    for m in local {
+        match parse_id(&m.id) {
+            Some((v, uid, f)) if v == uv && f == folder && on_server.contains(&uid) => {
+                known.insert(uid, m);
+            }
+            _ if pending.contains(&m.id) => {}
+            _ => gone.push(m.id),
+        }
+    }
+    if !gone.is_empty() {
+        db(store).delete_emails(&gone)?;
+    }
+
+    // Flag email yang sudah dikenal (terbaru dulu, dibatasi).
+    let mut known_uids: Vec<u32> = known.keys().copied().collect();
+    known_uids.sort_unstable_by(|a, b| b.cmp(a));
+    known_uids.truncate(FLAG_CHECK);
+    let mut changed = Vec::new();
+    for chunk in known_uids.chunks(500) {
+        let list: Vec<_> = s.uid_fetch(uid_set(chunk), "(UID FLAGS)").await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+        for f in &list {
+            let Some(m) = f.uid.and_then(|u| known.get(&u)) else { continue };
+            if pending.contains(&m.id) {
+                continue;
+            }
+            let kw = keywords(flag_strings(f).into_iter());
+            let unread = !kw.iter().any(|k| k == "$seen");
+            let flagged = kw.iter().any(|k| k == "$flagged");
+            if m.unread != unread || m.flagged != flagged || m.keywords != kw {
+                let mut m = m.clone();
+                m.unread = unread;
+                m.flagged = flagged;
+                m.keywords = kw;
+                changed.push(m);
+            }
+        }
+    }
+
+    // Email baru (UID di atas yang dikenal), plus celah di rentang yang sudah dikenal: misalnya
+    // email yang batal dipindah. Folder kosong mengambil batch terbaru saja.
+    let max_known = known.keys().max().copied().unwrap_or(0);
+    let min_known = known.keys().min().copied().unwrap_or(u32::MAX);
+    let mut fresh_uids: Vec<u32> = on_server.iter().copied().filter(|u| (*u > max_known || *u >= min_known) && !known.contains_key(u)).collect();
+    fresh_uids.sort_unstable_by(|a, b| b.cmp(a));
+    fresh_uids.truncate(BATCH);
+    let fresh = fetch_headers(s, folder, uv, &fresh_uids).await?;
+    {
+        let mut st = db(store);
+        st.upsert_emails(&changed)?;
+        st.upsert_emails(&fresh)?;
+    }
+    let total = on_server.len() as u64;
+    let unread = s.uid_search("UNSEEN").await.map(|u| u.len() as u64).unwrap_or(0);
+    // Saat pertama sync semua email "baru"; jangan dianggap email masuk untuk notifikasi.
+    Ok((if max_known == 0 { Vec::new() } else { fresh }, unread, total))
+}
+
+/// Sinkron folder dan email. Email baru (untuk notifikasi) dikembalikan.
+pub async fn sync(s: &mut ImapSession, store: &Db) -> Result<Vec<Email>, Error> {
+    let list = folders(s).await?;
+    let mut boxes = Vec::new();
+    let mut fresh = Vec::new();
+    for f in list {
+        let mut mb = f.mailbox;
+        if f.selectable {
+            match sync_folder(s, store, &mb.id).await {
+                Ok((new, unread, total)) => {
+                    fresh.extend(new);
+                    mb.unread = unread;
+                    mb.total = total;
+                }
+                // Satu folder yang bermasalah tidak menghentikan folder lain.
+                Err(Error::Rejected(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        boxes.push(mb);
+    }
+    // Folder yang hilang dari server: email lokalnya ikut dibuang.
+    {
+        let mut st = db(store);
+        let ids: HashSet<String> = boxes.iter().map(|b| b.id.clone()).collect();
+        for old in st.mailboxes()? {
+            if !ids.contains(&old.id) {
+                let gone: Vec<String> = st.emails_in(&old.id, 1_000_000)?.into_iter().map(|m| m.id).collect();
+                st.delete_emails(&gone)?;
+            }
+        }
+        st.replace_mailboxes(&boxes)?;
+    }
+    Ok(fresh)
+}
+
+/// Ambil batch email yang lebih lama dari yang ada di cache.
+pub async fn older(s: &mut ImapSession, store: &Db, folder: &str) -> Result<usize, Error> {
+    let mbox = s.examine(quote(folder)).await.map_err(imap_err)?;
+    let uv = mbox.uid_validity.unwrap_or(0);
+    let min_known = db(store).emails_in(folder, 1_000_000)?.iter().filter_map(|m| parse_id(&m.id)).filter(|(v, _, f)| *v == uv && *f == folder).map(|(_, u, _)| u).min();
+    let Some(min) = min_known else { return Ok(0) };
+    if min <= 1 {
+        return Ok(0);
+    }
+    let mut uids: Vec<u32> = s.uid_search(format!("UID 1:{}", min - 1)).await.map_err(imap_err)?.into_iter().collect();
+    uids.sort_unstable_by(|a, b| b.cmp(a));
+    uids.truncate(BATCH);
+    let list = fetch_headers(s, folder, uv, &uids).await?;
+    db(store).upsert_emails(&list)?;
+    Ok(list.len())
+}
+
+/// Email lengkap mentah dari server.
+pub async fn raw(s: &mut ImapSession, id: &str) -> Result<Vec<u8>, Error> {
+    let (uv, uid, folder) = parse_id(id).ok_or_else(|| Error::Rejected("Email tidak ditemukan".into()))?;
+    let mbox = s.examine(quote(folder)).await.map_err(imap_err)?;
+    if mbox.uid_validity.unwrap_or(0) != uv {
+        return Err(Error::Rejected("Email tidak ditemukan".into()));
+    }
+    let list: Vec<_> = s.uid_fetch(uid.to_string(), "BODY.PEEK[]").await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+    list.iter().find_map(|f| f.body().map(<[u8]>::to_vec)).ok_or_else(|| Error::Rejected("Email tidak ditemukan".into()))
+}
+
+/// Isi email: dari cache, atau diunduh lalu disimpan. Pratinjau di daftar ikut diisi.
+pub async fn body(s: &mut ImapSession, store: &Db, id: &str) -> Result<Body, Error> {
+    if let Some(b) = db(store).body(id)? {
+        return Ok(b);
+    }
+    let bytes = raw(s, id).await?;
+    let b = crate::mime::body_from(&bytes, &format!("imap:{id}:")).ok_or_else(|| Error::Rejected("Isi email tidak bisa dibaca".into()))?;
+    let mut st = db(store);
+    st.set_body(id, &b)?;
+    if let Some(mut m) = st.email(id)? {
+        if m.preview.is_empty() {
+            m.preview = crate::mime::preview_of(&b.text);
+            st.upsert_emails(&[m])?;
+        }
+    }
+    Ok(b)
+}
+
+/// Lampiran dari blob id `imap:<email id>:<nomor>`.
+pub async fn attachment(s: &mut ImapSession, blob_id: &str) -> Result<(String, String, Vec<u8>), Error> {
+    let rest = blob_id.strip_prefix("imap:").ok_or_else(|| Error::Rejected("Lampiran tidak ditemukan".into()))?;
+    let (id, n) = rest.rsplit_once(':').ok_or_else(|| Error::Rejected("Lampiran tidak ditemukan".into()))?;
+    let index: usize = n.parse().map_err(|_| Error::Rejected("Lampiran tidak ditemukan".into()))?;
+    let bytes = raw(s, id).await?;
+    crate::mime::attachment(&bytes, index).ok_or_else(|| Error::Rejected("Lampiran tidak ditemukan".into()))
+}
+
+/// Cari di server: TEXT di setiap folder yang bisa dipilih, hasil terbaru dulu.
+pub async fn search(s: &mut ImapSession, store: &Db, query: &str) -> Result<Vec<Email>, Error> {
+    let q = query.replace(['"', '\\', '\r', '\n'], " ");
+    let q = q.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for f in folders(s).await?.into_iter().filter(|f| f.selectable) {
+        let folder = f.mailbox.id;
+        let Ok(mbox) = s.examine(quote(&folder)).await else { continue };
+        let uv = mbox.uid_validity.unwrap_or(0);
+        let Ok(hits) = s.uid_search(format!("CHARSET UTF-8 TEXT {}", quote(q))).await else { continue };
+        let mut uids: Vec<u32> = hits.into_iter().collect();
+        uids.sort_unstable_by(|a, b| b.cmp(a));
+        uids.truncate(50);
+        let cached: HashSet<String> = db(store).by_ids(&uids.iter().map(|u| email_id(uv, *u, &folder)).collect::<Vec<_>>())?.into_iter().map(|m| m.id).collect();
+        let missing: Vec<u32> = uids.iter().copied().filter(|u| !cached.contains(&email_id(uv, *u, &folder))).collect();
+        let fetched = fetch_headers(s, &folder, uv, &missing).await?;
+        db(store).upsert_emails(&fetched)?;
+        found.extend(uids.iter().map(|u| email_id(uv, *u, &folder)));
+    }
+    let mut list = db(store).by_ids(&found)?;
+    list.sort_by(|a, b| b.received_at.cmp(&a.received_at));
+    list.truncate(100);
+    Ok(list)
+}
+
+// ---------- aksi dari antrean ----------
+
+/// Email dengan tunda kirim baru dikirim setelah `sendAfter`.
+pub fn due(op: &Op) -> bool {
+    match op.payload["sendAfter"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()) {
+        Some(after) => chrono::Utc::now() >= after,
+        None => true,
+    }
+}
+
+/// Kirim antrean aksi ke server IMAP, dengan aturan yang sama dengan `ops::flush`:
+/// aksi yang tertimpa dibuang, aksi yang ditolak dibatalkan dan dilaporkan.
+/// Email keluar (`send`) dikirim lewat SMTP oleh `send_one`.
+pub async fn flush(s: &mut ImapSession, store: &Db, conf: &MailConf, password: &str) -> Result<Vec<String>, Error> {
+    let mut queued = db(store).ops()?;
+    if queued.is_empty() {
+        return Ok(Vec::new());
+    }
+    let stale = crate::ops::redundant(&queued);
+    {
+        let st = db(store);
+        for id in &stale {
+            st.delete_op(*id)?;
+        }
+    }
+    queued.retain(|o| !stale.contains(&o.id));
+    let caps = caps(s).await;
+    let mut problems = Vec::new();
+    for op in queued {
+        if op.kind == "send" && (op.error.is_some() || !due(&op)) {
+            continue;
+        }
+        let id = op.payload["id"].as_str().unwrap_or_default().to_string();
+        let result = if op.kind == "send" {
+            crate::smtp::send_queued(s, store, conf, password, &op).await
+        } else if crate::ops::EMAIL_KINDS.contains(&op.kind.as_str()) {
+            execute(s, &caps, &op).await
+        } else {
+            // Kontak dan acara tidak ada di akun IMAP.
+            Err(Error::Rejected("Tidak tersedia untuk akun IMAP".into()))
+        };
+        match result {
+            Ok(()) => db(store).delete_op(op.id)?,
+            Err(Error::Rejected(m)) => {
+                if op.kind == "send" {
+                    problems.push(m.clone());
+                    db(store).set_op_error(op.id, &m)?;
+                } else {
+                    problems.push(format!("Perubahan pada \"{}\" ditolak server: {m}", crate::ops::subject_of(store, &id)));
+                    db(store).delete_op(op.id)?;
+                }
+            }
+            Err(other) => return Err(other),
+        }
+    }
+    Ok(problems)
+}
+
+async fn select_for(s: &mut ImapSession, id: &str) -> Result<Option<(u32, String)>, Error> {
+    let Some((uv, uid, folder)) = parse_id(id) else { return Ok(None) };
+    let mbox = s.select(quote(folder)).await.map_err(imap_err)?;
+    // UIDVALIDITY berbeda: email itu sudah tidak ada dengan UID tersebut.
+    Ok((mbox.uid_validity.unwrap_or(0) == uv).then(|| (uid, folder.to_string())))
+}
+
+async fn store_flag(s: &mut ImapSession, uid: u32, flag: &str, on: bool) -> Result<(), Error> {
+    let cmd = format!("{}FLAGS.SILENT ({flag})", if on { "+" } else { "-" });
+    let _: Vec<_> = s.uid_store(uid.to_string(), cmd).await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+    Ok(())
+}
+
+async fn expunge_uid(s: &mut ImapSession, uid: u32, caps_uidplus: bool) -> Result<(), Error> {
+    store_flag(s, uid, "\\Deleted", true).await?;
+    if caps_uidplus {
+        let _: Vec<_> = s.uid_expunge(uid.to_string()).await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+    } else {
+        let _: Vec<_> = s.expunge().await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+    }
+    Ok(())
+}
+
+pub struct Caps {
+    pub mv: bool,
+    pub uidplus: bool,
+}
+
+pub async fn caps(s: &mut ImapSession) -> Caps {
+    match s.capabilities().await {
+        Ok(c) => Caps { mv: c.has_str("MOVE"), uidplus: c.has_str("UIDPLUS") },
+        Err(_) => Caps { mv: false, uidplus: false },
+    }
+}
+
+/// Jalankan satu aksi email di server. Email yang sudah tidak ada dianggap selesai.
+pub async fn execute(s: &mut ImapSession, caps: &Caps, op: &Op) -> Result<(), Error> {
+    let id = op.payload["id"].as_str().unwrap_or_default();
+    let on = op.payload["value"].as_bool().unwrap_or(false);
+    let Some((uid, _folder)) = select_for(s, id).await? else { return Ok(()) };
+    match op.kind.as_str() {
+        "seen" => store_flag(s, uid, "\\Seen", on).await,
+        "flag" => store_flag(s, uid, "\\Flagged", on).await,
+        "label" => {
+            let slug = op.payload["label"].as_str().unwrap_or_default();
+            if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                return Err(Error::Rejected("Label tidak valid".into()));
+            }
+            store_flag(s, uid, &format!("$label-{slug}"), on).await
+        }
+        "junk" => {
+            let spam = op.payload["value"].as_bool().unwrap_or(true);
+            store_flag(s, uid, "$Junk", spam).await?;
+            store_flag(s, uid, "$NotJunk", !spam).await
+        }
+        "move" => {
+            let target = op.payload["mailbox"].as_str().unwrap_or_default();
+            if target.is_empty() {
+                return Err(Error::Rejected("Pilih folder tujuan".into()));
+            }
+            if caps.mv {
+                s.uid_mv(uid.to_string(), quote(target)).await.map_err(imap_err)
+            } else {
+                s.uid_copy(uid.to_string(), quote(target)).await.map_err(imap_err)?;
+                expunge_uid(s, uid, caps.uidplus).await
+            }
+        }
+        "destroy" => expunge_uid(s, uid, caps.uidplus).await,
+        other => Err(Error::Rejected(format!("Aksi tidak dikenal: {other}"))),
+    }
+}
+
+/// Pasang flag di semua email satu folder, mis. tandai semua sudah dibaca.
+pub async fn flag_all(s: &mut ImapSession, folder: &str, flag: &str) -> Result<(), Error> {
+    let m = s.select(quote(folder)).await.map_err(imap_err)?;
+    if m.exists == 0 {
+        return Ok(());
+    }
+    let _: Vec<_> = s.uid_store("1:*", format!("+FLAGS.SILENT ({flag})")).await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+    Ok(())
+}
+
+/// Hapus permanen semua email di satu folder (Sampah, Junk).
+pub async fn empty(s: &mut ImapSession, folder: &str) -> Result<(), Error> {
+    flag_all(s, folder, "\\Deleted").await?;
+    let _: Vec<_> = s.expunge().await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+    Ok(())
+}
+
+/// Buat, ganti nama, atau hapus folder. Id folder adalah nama IMAP mentahnya.
+pub async fn folder_op(s: &mut ImapSession, store: &Db, op: &str, id: &str, name: &str) -> Result<String, Error> {
+    let raw = utf7_imap::encode_utf7_imap(name.trim().to_string());
+    match op {
+        "create" => s.create(quote(&raw)).await.map_err(imap_err)?,
+        "rename" => s.rename(quote(id), quote(&raw)).await.map_err(imap_err)?,
+        _ => s.delete(quote(id)).await.map_err(imap_err)?,
+    }
+    sync(s, store).await?;
+    Ok(raw)
+}
+
+// ---------- IDLE ----------
+
+/// Tunggu email baru di Kotak Masuk dengan IDLE, lalu refresh. Server tanpa IDLE (dan POP3)
+/// cukup mengandalkan sync berkala.
+pub async fn idle_loop(app: tauri::AppHandle, a: std::sync::Arc<crate::account::Active>) {
+    use async_imap::extensions::idle::IdleResponse;
+    use std::time::Duration;
+    if a.is_pop3() {
+        return;
+    }
+    let mut wait = 30;
+    loop {
+        let round = async {
+            let mut s = a.imap().await?;
+            let caps = s.capabilities().await.map_err(imap_err)?;
+            if !caps.has_str("IDLE") {
+                return Ok::<bool, Error>(false);
+            }
+            s.select("INBOX").await.map_err(imap_err)?;
+            loop {
+                let mut idle = s.idle();
+                idle.init().await.map_err(imap_err)?;
+                let (wait_fut, _stop) = idle.wait_with_timeout(Duration::from_secs(25 * 60));
+                let got = wait_fut.await.map_err(imap_err)?;
+                s = idle.done().await.map_err(imap_err)?;
+                if let IdleResponse::NewData(_) = got {
+                    crate::commands::refresh(&app, &a).await;
+                }
+            }
+        }
+        .await;
+        match round {
+            // Server tidak mendukung IDLE: berhenti, timer sync tetap berjalan.
+            Ok(false) => return,
+            Ok(true) => {}
+            Err(_) => {
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                wait = (wait * 2).min(600);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn id_email_bolak_balik_termasuk_folder_bertitik() {
+        let id = email_id(7, 42, "INBOX.Proyek.2026");
+        assert_eq!(id, "i7.42.INBOX.Proyek.2026");
+        assert_eq!(parse_id(&id), Some((7, 42, "INBOX.Proyek.2026")));
+        assert_eq!(parse_id("Mabc"), None);
+        assert_eq!(parse_id("i7.x.INBOX"), None);
+        assert_eq!(parse_id("i7.1."), None);
+    }
+
+    #[test]
+    fn daftar_uid_diringkas() {
+        assert_eq!(uid_set(&[5, 1, 2, 3, 9, 12, 13, 2]), "1:3,5,9,12:13");
+        assert_eq!(uid_set(&[4]), "4");
+    }
+
+    #[test]
+    fn nama_folder_dikutip_dan_diurai() {
+        assert_eq!(quote(r#"A"b\c"#), r#""A\"b\\c""#);
+        assert_eq!(display_name("INBOX.Proyek", Some(".")), "INBOX/Proyek");
+        assert_eq!(display_name("Entw&APw-rfe", Some("/")), "Entwürfe");
+    }
+
+    #[test]
+    fn peran_dari_nama_umum() {
+        assert_eq!(role_of("INBOX", &[]).as_deref(), Some("inbox"));
+        assert_eq!(role_of("INBOX.Sent Items", &[]).as_deref(), Some("sent"));
+        assert_eq!(role_of("Spam", &[]).as_deref(), Some("junk"));
+        assert_eq!(role_of("Proyek", &[]), None);
+    }
+
+    #[test]
+    fn flag_menjadi_keyword() {
+        let k = keywords(["\\Seen", "\\Recent", "$label-kerja", "\\Flagged"].into_iter().map(String::from));
+        assert_eq!(k, ["$seen", "$label-kerja", "$flagged"]);
+    }
+}

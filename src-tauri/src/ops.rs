@@ -550,7 +550,7 @@ fn drop_temp(store: &Db, p: &Value) -> Result<(), Error> {
 }
 
 /// Aksi email yang lewat antrean (selain kirim).
-const EMAIL_KINDS: [&str; 6] = ["flag", "seen", "move", "destroy", "label", "junk"];
+pub(crate) const EMAIL_KINDS: [&str; 6] = ["flag", "seen", "move", "destroy", "label", "junk"];
 
 /// Aksi dengan kunci yang sama atas email yang sama: cukup yang terakhir yang dikirim.
 fn coalesce_key(op: &Op) -> Option<String> {
@@ -599,7 +599,7 @@ async fn destroyed_on_server(s: &Session, store: &Db) -> Option<std::collections
 }
 
 /// Subjek email dari cache, untuk pesan ke pengguna.
-fn subject_of(store: &Db, id: &str) -> String {
+pub(crate) fn subject_of(store: &Db, id: &str) -> String {
     let subject = db(store).email(id).ok().flatten().map(|m| m.subject).unwrap_or_default();
     if subject.trim().is_empty() { "-".into() } else { subject }
 }

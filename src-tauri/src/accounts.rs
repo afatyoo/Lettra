@@ -91,7 +91,7 @@ mod tests {
     use super::*;
 
     fn akun(email: &str) -> Account {
-        Account { email: email.into(), server: url::Url::parse("https://mail.contoh.test").unwrap() }
+        Account { email: email.into(), server: url::Url::parse("https://mail.contoh.test").unwrap(), mail: None }
     }
 
     #[test]
