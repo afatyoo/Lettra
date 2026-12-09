@@ -50,7 +50,8 @@
           "English"
         ]
       }
-    }
+    },
+    "createUpdaterArtifacts": true
   },
   "plugins": {
     "deep-link": {
@@ -58,6 +59,15 @@
         "schemes": [
           "mailto"
         ]
+      }
+    },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVCQzhFODZEMUE2RTA2OTIKUldTU0JtNGFiZWpJVzVJNTRnejNtN1kzTkkrM25tMlFiQ2FkbThUN1FBSmczR1BpZkczeTJYdkcK",
+      "endpoints": [
+        "https://github.com/afatyoo/Lettra/releases/download/updater/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

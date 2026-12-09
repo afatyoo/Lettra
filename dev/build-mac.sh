@@ -7,7 +7,14 @@ cd "$(dirname "$0")/.."
 IDENTITY="${LETTRA_SIGN_IDENTITY:-Lettra Local Signing}"
 APP="src-tauri/target/debug/bundle/macos/lettra.app"
 
-pnpm tauri build --debug --bundles app
+# Paket pembaruan bertanda tangan hanya dibuat kalau kunci updater ada di komputer ini.
+KEY="$HOME/.tauri/lettra-updater.key"
+if [ -f "$KEY" ]; then
+  export TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
+  pnpm tauri build --debug --bundles app
+else
+  pnpm tauri build --debug --bundles app --config '{"bundle":{"createUpdaterArtifacts":false}}'
+fi
 codesign --force --deep --options runtime --sign "$IDENTITY" "$APP"
 codesign -dv "$APP" 2>&1 | grep -E 'Identifier|Signature'
 echo "Siap: $APP"

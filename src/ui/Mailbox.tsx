@@ -21,6 +21,7 @@ import { draftFromMailto } from "./drafts";
 import { planOpenEmail } from "./openEmail";
 import { SettingsDialog } from "./SettingsDialog";
 import { parseLibrary, signatureText, type SignatureLibrary } from "./signatures";
+import { checkForUpdate, dueForCheck, type AvailableUpdate } from "../updater";
 import { groupLabel, longTime, shortTime } from "./format";
 import { LettraMark } from "./LettraMark";
 import { AccountSwitcher } from "./AccountSwitcher";
@@ -83,6 +84,14 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const [savingSearch, setSavingSearch] = useState(false);
   const [searchName, setSearchName] = useState("");
   const [prefs, setPrefsState] = useState<ListPrefs>(loadPrefs);
+  const [update, setUpdate] = useState<AvailableUpdate | null>(null);
+  const [updating, setUpdating] = useState<number | null | false>(false);
+  useEffect(() => {
+    // Cek pembaruan diam-diam beberapa detik setelah dibuka; gagal (offline dsb.) diabaikan.
+    if (!dueForCheck()) return;
+    const timer = setTimeout(() => { checkForUpdate().then(setUpdate).catch(() => {}); }, 8000);
+    return () => clearTimeout(timer);
+  }, []);
   const [viewMenu, setViewMenu] = useState(false);
   /** Geser garis antara daftar dan panel baca. Lebar/tinggi baru disimpan saat dilepas. */
   function startResize(e: React.PointerEvent<HTMLDivElement>) {
@@ -870,6 +879,20 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
           onAccount={onAccount} />
       )}
 
+      {update && (
+        <div className="update-banner" role="status">
+          <span>{updating === false ? t("Lettra {v} tersedia.", { v: update.version }) : t("Mengunduh pembaruan…") + (typeof updating === "number" ? ` ${Math.round(updating * 100)}%` : "")}</span>
+          {updating === false && (
+            <>
+              <button className="btn-dark inline" onClick={() => {
+                setUpdating(0);
+                update.install((p) => setUpdating(p)).catch((e) => { setUpdating(false); setNotice(t("Gagal memeriksa pembaruan: {m}", { m: String(e) })); });
+              }}>{t("Perbarui dan mulai ulang")}</button>
+              <button className="icon-btn" aria-label={t("Nanti saja")} title={t("Nanti saja")} onClick={() => setUpdate(null)}><IconX size={14} /></button>
+            </>
+          )}
+        </div>
+      )}
       {draft && <Composer key={draft.subject + draft.to + draft.inReplyTo} draft={draft} backend={backend} signatures={sigLib.list} addresses={data.addresses} onClose={() => setDraft(null)} />}
     </div>
   );
