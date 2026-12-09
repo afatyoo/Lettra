@@ -76,7 +76,8 @@ export function FolderRow({ folder, active, onOpen, onRename, onDelete }: {
 
   return (
     <div className="folder-row">
-      <button className={`nav-item ${active ? "active" : ""}`} title={folder.name} onClick={onOpen}>
+      <button className={`nav-item ${active ? "active" : ""}`} title={folder.path || folder.name} onClick={onOpen}
+        style={folder.depth ? { paddingLeft: 10 + Math.min(folder.depth, 4) * 14 } : undefined}>
         <IconFolder size={17} /> <span>{folder.name}</span>
         {folder.unread > 0 && <span className="count">{folder.unread}</span>}
       </button>

@@ -3,8 +3,8 @@ import { IconCheck, IconX } from "@tabler/icons-react";
 import { t } from "../i18n";
 import { translateRust } from "../locales/errors";
 import {
-  addMailAccount, defaultPort, defaultSmtpPort, discoverMail, isDefaultPort, testMail,
-  type AddedAccount,
+  addMailAccount, CERT_ERROR, fetchCert, defaultPort, defaultSmtpPort, discoverMail, isDefaultPort, testMail,
+  type AddedAccount, type CertInfo,
   type Discovered, type MailConf, type Protocol, type Security, type ServerConf, type TestResult,
 } from "../data/mailSetup";
 
@@ -22,7 +22,7 @@ function ServerFields({ legend, value, onChange, onSecurity }: {
     <fieldset className="mail-server">
       <legend>{legend}</legend>
       <label className="login-field"><span>{t("Server")}</span>
-        <input value={value.host} onChange={(e) => onChange({ ...value, host: e.target.value })} placeholder="mail.perusahaan.co.id" spellCheck={false} />
+        <input value={value.host} onChange={(e) => onChange({ ...value, host: e.target.value, pinnedCert: undefined })} placeholder="mail.perusahaan.co.id" spellCheck={false} />
       </label>
       <div className="mail-row">
         <label className="login-field"><span>{t("Keamanan")}</span>
@@ -41,6 +41,31 @@ function ServerFields({ legend, value, onChange, onSecurity }: {
       </label>
       {value.security === "none" && <p className="mail-warn" role="note">{t("Tanpa enkripsi, password dan email terkirim terbuka. Pakai hanya untuk server di jaringan sendiri.")}</p>}
     </fieldset>
+  );
+}
+
+/** Sertifikat buatan sendiri: tunjukkan sidik jarinya, lalu pin bila pengguna percaya. */
+function CertTrust({ server, kind, onTrust }: { server: ServerConf; kind: "imap" | "pop3" | "smtp"; onTrust: (der: string) => void }) {
+  const [cert, setCert] = useState<CertInfo | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!cert) {
+    return (
+      <div className="mail-cert">
+        <button type="button" className="link" disabled={busy} onClick={() => {
+          setBusy(true); setError("");
+          fetchCert(server, kind).then(setCert).catch((e) => setError(String(e))).finally(() => setBusy(false));
+        }}>{busy ? t("Mengambil sertifikat…") : t("Periksa sertifikat server ini")}</button>
+        {error && <p className="error" role="alert">{error}</p>}
+      </div>
+    );
+  }
+  return (
+    <div className="mail-cert">
+      <p>{t("Sidik jari SHA-256. Cocokkan dengan admin server sebelum memercayainya:")}</p>
+      <code>{cert.fingerprint}</code>
+      <button type="button" className="btn-line" onClick={() => onTrust(cert.der)}>{t("Percayai sertifikat ini")}</button>
+    </div>
   );
 }
 
@@ -140,10 +165,16 @@ export function MailSetup({ onBack, onAdded, initialEmail = "" }: { onBack: () =
                   {result.incoming ? <IconX size={14} /> : <IconCheck size={14} />}
                   <span>{conf.protocol.toUpperCase()}: {result.incoming ? translateRust(result.incoming) : t("berhasil masuk")}</span>
                 </li>
+                {result.incoming === CERT_ERROR && (
+                  <CertTrust server={conf.incoming} kind={conf.protocol} onTrust={(der) => edit({ ...conf, incoming: { ...conf.incoming, pinnedCert: der } })} />
+                )}
                 <li className={result.smtp ? "bad" : "good"}>
                   {result.smtp ? <IconX size={14} /> : <IconCheck size={14} />}
                   <span>SMTP: {result.smtp ? translateRust(result.smtp) : t("berhasil masuk")}</span>
                 </li>
+                {result.smtp === CERT_ERROR && (
+                  <CertTrust server={conf.smtp} kind="smtp" onTrust={(der) => edit({ ...conf, smtp: { ...conf.smtp, pinnedCert: der } })} />
+                )}
               </ul>
             )}
             {conf.protocol === "pop3" && (

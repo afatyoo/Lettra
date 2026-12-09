@@ -182,6 +182,9 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const folderName = (f: { name: string; role: string | null }) => (ROLES[f.role ?? ""] ? t(ROLES[f.role ?? ""].name) : f.name);
   const activeId = view.starred || view.label ? null : view.mailbox ?? roleId("inbox") ?? null;
   const current = folders.find((f) => f.id === activeId);
+  useEffect(() => {
+    if (activeId) backend.folderOpened?.(activeId).catch(() => {});
+  }, [activeId, backend]);
 
   const emails = results ?? data.emails;
   // Per percakapan: satu baris per thread, diwakili email terbaru. Per pesan: satu baris per email.
@@ -571,6 +574,9 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
               ))}
             </div>
           )}
+          {status.needLogin && /^(imap|pop):/.test(backend.server ?? "") && backend.mailPassword && (
+            <PasswordFix onSave={backend.mailPassword} />
+          )}
           {status.message && <p className="status" role="status">{status.offline ? t("Offline. ") : ""}{status.message}</p>}
           <button className="nav-item" title={t("Keluar")} onClick={logout}>
             <IconLogout size={17} /> <span>{confirm === "logout" ? t("Yakin? Cache dihapus") : status.needLogin ? t("Masuk lagi") : t("Keluar")}</span>
@@ -907,5 +913,26 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
       )}
       {draft && <Composer key={draft.subject + draft.to + draft.inReplyTo} draft={draft} backend={backend} library={sigLib} addresses={data.addresses} onClose={() => setDraft(null)} />}
     </div>
+  );
+}
+
+/** Password akun IMAP/POP3 ditolak: isi yang baru tanpa menghapus akun. */
+function PasswordFix({ onSave }: { onSave: (password: string) => Promise<void> }) {
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <form className="password-fix" onSubmit={(e) => {
+      e.preventDefault();
+      if (!password) return;
+      setBusy(true); setError("");
+      onSave(password).then(() => setPassword("")).catch((err) => setError(translateRust(String(err)))).finally(() => setBusy(false));
+    }}>
+      <label><span>{t("Password ditolak server. Masukkan password baru:")}</span>
+        <input type="password" value={password} autoComplete="current-password" onChange={(e) => setPassword(e.target.value)} />
+      </label>
+      <button className="btn-dark" disabled={busy || !password}>{busy ? t("Mengetes koneksi…") : t("Simpan")}</button>
+      {error && <p className="error" role="alert">{error}</p>}
+    </form>
   );
 }

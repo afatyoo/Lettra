@@ -33,6 +33,10 @@ pub struct ServerConf {
     pub port: u16,
     pub security: Security,
     pub username: String,
+    /// Sertifikat buatan sendiri yang dipercaya pengguna (DER, base64). Hanya sertifikat persis
+    /// ini yang diterima selain sertifikat yang sah menurut sistem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_cert: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -104,8 +108,8 @@ pub fn guess(email: &str, domain: &str) -> MailConf {
     let host = format!("mail.{domain}");
     MailConf {
         protocol: Protocol::Imap,
-        incoming: ServerConf { host: host.clone(), port: 993, security: Security::Tls, username: email.to_string() },
-        smtp: ServerConf { host, port: 465, security: Security::Tls, username: email.to_string() },
+        incoming: ServerConf { host: host.clone(), port: 993, security: Security::Tls, username: email.to_string(), pinned_cert: None },
+        smtp: ServerConf { host, port: 465, security: Security::Tls, username: email.to_string(), pinned_cert: None },
         pop_delete: false,
     }
 }
@@ -160,6 +164,7 @@ fn xml_server(s: &XmlServer, email: &str) -> Option<ServerConf> {
         port: s.port?,
         security,
         username: s.username.as_deref().map(|u| fill(u, email)).unwrap_or_else(|| email.to_string()),
+        pinned_cert: None,
     })
 }
 
@@ -201,7 +206,7 @@ fn srv_conf(target: &str, port: u16, security: Security, email: &str) -> Option<
     if target.is_empty() || target == "." || port == 0 {
         return None;
     }
-    Some(ServerConf { host: target.to_string(), port, security, username: email.to_string() })
+    Some(ServerConf { host: target.to_string(), port, security, username: email.to_string(), pinned_cert: None })
 }
 
 async fn srv_first(name: String, security: Security, email: &str) -> Option<ServerConf> {
@@ -250,6 +255,61 @@ pub async fn discover(email: &str) -> Result<Discovered, String> {
 
 // ---------- koneksi ----------
 
+/// Terima sertifikat yang sah menurut sistem, atau sertifikat persis yang di-pin pengguna.
+#[derive(Debug)]
+struct PinnedVerifier {
+    inner: Arc<rustls_platform_verifier::Verifier>,
+    pin: Option<Vec<u8>>,
+    /// Hanya untuk mengambil sertifikat yang mau ditunjukkan: terima apa saja, tanpa mengirim data.
+    capture: Option<Arc<std::sync::Mutex<Option<Vec<u8>>>>>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for PinnedVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        if let Some(c) = &self.capture {
+            *c.lock().unwrap_or_else(|p| p.into_inner()) = Some(end_entity.as_ref().to_vec());
+            return Ok(rustls::client::danger::ServerCertVerified::assertion());
+        }
+        if self.pin.as_deref() == Some(end_entity.as_ref()) {
+            return Ok(rustls::client::danger::ServerCertVerified::assertion());
+        }
+        self.inner.verify_server_cert(end_entity, intermediates, server_name, ocsp, now)
+    }
+    fn verify_tls12_signature(&self, m: &[u8], c: &rustls::pki_types::CertificateDer<'_>, d: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(m, c, d)
+    }
+    fn verify_tls13_signature(&self, m: &[u8], c: &rustls::pki_types::CertificateDer<'_>, d: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(m, c, d)
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+fn decode_pin(pin: Option<&str>) -> Result<Option<Vec<u8>>, String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    pin.map(|p| STANDARD.decode(p.trim()).map_err(|_| "Sertifikat yang dipercaya rusak".to_string())).transpose()
+}
+
+fn connector_with(pin: Option<Vec<u8>>, capture: Option<Arc<std::sync::Mutex<Option<Vec<u8>>>>>) -> Result<tokio_rustls::TlsConnector, String> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let inner = Arc::new(rustls_platform_verifier::Verifier::new(provider.clone()).map_err(|e| e.to_string())?);
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(PinnedVerifier { inner, pin, capture }))
+        .with_no_client_auth();
+    Ok(tokio_rustls::TlsConnector::from(Arc::new(config)))
+}
+
 pub fn tls_connector() -> Result<tokio_rustls::TlsConnector, String> {
     use rustls_platform_verifier::BuilderVerifierExt;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -294,9 +354,13 @@ async fn tcp(host: &str, port: u16) -> Result<TcpStream, String> {
     }
 }
 
-async fn tls<S: AsyncRead + AsyncWrite + Unpin>(host: &str, s: S) -> Result<tokio_rustls::client::TlsStream<S>, String> {
+async fn tls<S: AsyncRead + AsyncWrite + Unpin>(host: &str, pin: Option<&str>, s: S) -> Result<tokio_rustls::client::TlsStream<S>, String> {
     let name = server_name(host.trim())?;
-    match tokio::time::timeout(TIMEOUT, tls_connector()?.connect(name, s)).await {
+    let connector = match decode_pin(pin)? {
+        Some(p) => connector_with(Some(p), None)?,
+        None => tls_connector()?,
+    };
+    match tokio::time::timeout(TIMEOUT, connector.connect(name, s)).await {
         Ok(Ok(t)) => Ok(t),
         Ok(Err(e)) => Err(net_error(e)),
         Err(_) => Err("Negosiasi TLS kelamaan".into()),
@@ -351,13 +415,13 @@ pub async fn imap_connect(s: &ServerConf, password: &str) -> Result<ImapSession,
     let host = s.host.trim();
     let plain = tcp(host, s.port).await?;
     match s.security {
-        Security::Tls => imap_login(Box::new(tls(host, plain).await?), &s.username, password, false).await,
+        Security::Tls => imap_login(Box::new(tls(host, s.pinned_cert.as_deref(), plain).await?), &s.username, password, false).await,
         Security::None => imap_login(Box::new(plain), &s.username, password, false).await,
         Security::Starttls => {
             let mut client = async_imap::Client::new(plain);
             with_timeout(async { client.read_response().await.map_err(|e| e.to_string())?.ok_or_else(|| "Server IMAP menutup koneksi".to_string()) }).await?;
             with_timeout(async { client.run_command_and_check_ok("STARTTLS", None).await.map_err(|e| format!("Server tidak mendukung STARTTLS: {e}")) }).await?;
-            imap_login(Box::new(tls(host, client.into_inner()).await?), &s.username, password, true).await
+            imap_login(Box::new(tls(host, s.pinned_cert.as_deref(), client.into_inner()).await?), &s.username, password, true).await
         }
     }
 }
@@ -449,7 +513,7 @@ pub async fn pop3_connect(s: &ServerConf, password: &str) -> Result<Pop3Session,
     let plain = tcp(host, s.port).await?;
     let mut p: Pop3Session = match s.security {
         Security::Tls => {
-            let mut p = Pop3::new(Box::new(tls(host, plain).await?) as Box<dyn Io>);
+            let mut p = Pop3::new(Box::new(tls(host, s.pinned_cert.as_deref(), plain).await?) as Box<dyn Io>);
             p.ok().await?;
             p
         }
@@ -462,7 +526,7 @@ pub async fn pop3_connect(s: &ServerConf, password: &str) -> Result<Pop3Session,
             let mut p = Pop3::new(plain);
             p.ok().await?;
             p.cmd("STLS").await.map_err(|m| format!("Server tidak mendukung STLS: {m}"))?;
-            Pop3::new(Box::new(tls(host, p.io.into_inner()).await?) as Box<dyn Io>)
+            Pop3::new(Box::new(tls(host, s.pinned_cert.as_deref(), p.io.into_inner()).await?) as Box<dyn Io>)
         }
     };
     p.login(&s.username, password).await?;
@@ -473,6 +537,80 @@ pub async fn test_pop3(s: &ServerConf, password: &str) -> Result<(), String> {
     let mut p = pop3_connect(s, password).await.map_err(|e| e.message)?;
     p.quit().await;
     Ok(())
+}
+
+// ---------- sertifikat ----------
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CertInfo {
+    /// DER base64, disimpan sebagai `pinned_cert` bila pengguna memercayainya.
+    pub der: String,
+    /// SHA-256 dalam heksadesimal berpasangan, untuk dicocokkan dengan admin server.
+    pub fingerprint: String,
+}
+
+pub fn fingerprint(der: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(der).iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
+}
+
+async fn read_line<S: AsyncRead + Unpin>(r: &mut BufReader<S>) -> Result<String, String> {
+    let mut l = String::new();
+    with_timeout(async { r.read_line(&mut l).await.map_err(|e| e.to_string()) }).await?;
+    Ok(l)
+}
+
+/// Ambil sertifikat server tanpa memeriksanya, untuk ditunjukkan ke pengguna. Tidak ada login.
+/// `kind`: "imap", "pop3" atau "smtp" (menentukan cara STARTTLS).
+pub async fn fetch_cert(s: &ServerConf, kind: &str) -> Result<CertInfo, String> {
+    let host = s.host.trim();
+    let plain = tcp(host, s.port).await?;
+    let stream = match s.security {
+        Security::None => return Err("Server ini tidak memakai enkripsi".into()),
+        Security::Tls => plain,
+        Security::Starttls => {
+            let mut r = BufReader::new(plain);
+            read_line(&mut r).await?;
+            let cmd: &[u8] = match kind {
+                "imap" => b"a1 STARTTLS\r\n",
+                "pop3" => b"STLS\r\n",
+                _ => {
+                    r.get_mut().write_all(b"EHLO lettra\r\n").await.map_err(|e| e.to_string())?;
+                    // Baca balasan EHLO sampai baris terakhir ("250 ").
+                    loop {
+                        let l = read_line(&mut r).await?;
+                        if l.is_empty() || l.as_bytes().get(3) != Some(&b'-') {
+                            break;
+                        }
+                    }
+                    b"STARTTLS\r\n"
+                }
+            };
+            r.get_mut().write_all(cmd).await.map_err(|e| e.to_string())?;
+            loop {
+                let l = read_line(&mut r).await?;
+                if l.is_empty() {
+                    return Err("Server menutup koneksi".into());
+                }
+                let up = l.to_ascii_uppercase();
+                if up.starts_with("A1 OK") || up.starts_with("+OK") || up.starts_with("220") {
+                    break;
+                }
+                if up.starts_with("A1 ") || up.starts_with("-ERR") || up.starts_with('5') || up.starts_with('4') {
+                    let m = l.trim();
+                    return Err(format!("Server menolak STARTTLS: {m}"));
+                }
+            }
+            r.into_inner()
+        }
+    };
+    let seen = Arc::new(std::sync::Mutex::new(None));
+    let name = server_name(host)?;
+    let _ = tokio::time::timeout(TIMEOUT, connector_with(None, Some(seen.clone()))?.connect(name, stream)).await;
+    let der = seen.lock().unwrap_or_else(|p| p.into_inner()).take().ok_or("Sertifikat server tidak terbaca")?;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    Ok(CertInfo { fingerprint: fingerprint(&der), der: STANDARD.encode(&der) })
 }
 
 // ---------- SMTP ----------
@@ -490,7 +628,99 @@ pub fn smtp_transport(s: &ServerConf, password: &str) -> Result<lettre::AsyncSmt
     Ok(builder.port(s.port).timeout(Some(TIMEOUT)).credentials(Credentials::new(s.username.clone(), password.to_string())).build())
 }
 
+/// Kegagalan SMTP: `permanent` berarti ditolak server (jangan dicoba ulang otomatis).
+#[derive(Debug)]
+pub struct SmtpFail {
+    pub permanent: bool,
+    pub message: String,
+}
+
+impl From<String> for SmtpFail {
+    fn from(message: String) -> Self {
+        SmtpFail { permanent: false, message }
+    }
+}
+
+fn smtp_fail(e: lettre::transport::smtp::Error) -> SmtpFail {
+    SmtpFail { permanent: e.is_permanent(), message: e.to_string() }
+}
+
+/// Aliran TLS milik Lettra untuk lettre (lettre butuh trait-nya sendiri).
+#[derive(Debug)]
+struct SmtpTls(tokio_rustls::client::TlsStream<TcpStream>);
+
+impl AsyncRead for SmtpTls {
+    fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for SmtpTls {
+    fn poll_write(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+impl lettre::transport::smtp::client::AsyncTokioStream for SmtpTls {
+    fn peer_addr(&self) -> std::io::Result<std::net::SocketAddr> {
+        self.0.get_ref().0.peer_addr()
+    }
+}
+
+/// Koneksi SMTP lewat TLS milik Lettra, dipakai bila sertifikat server di-pin pengguna.
+async fn pinned_smtp(s: &ServerConf, password: &str) -> Result<lettre::transport::smtp::client::AsyncSmtpConnection, SmtpFail> {
+    use lettre::transport::smtp::authentication::{Credentials, Mechanism};
+    use lettre::transport::smtp::client::AsyncSmtpConnection;
+    use lettre::transport::smtp::extension::ClientId;
+    let host = s.host.trim();
+    let plain = tcp(host, s.port).await?;
+    let plain = match s.security {
+        Security::None => return Err("Server ini tidak memakai enkripsi".to_string().into()),
+        Security::Tls => plain,
+        Security::Starttls => {
+            let mut r = BufReader::new(plain);
+            let last = |l: &str| l.is_empty() || l.as_bytes().get(3) != Some(&b'-');
+            while !last(&read_line(&mut r).await?) {}
+            r.get_mut().write_all(b"EHLO lettra\r\n").await.map_err(|e| e.to_string())?;
+            while !last(&read_line(&mut r).await?) {}
+            r.get_mut().write_all(b"STARTTLS\r\n").await.map_err(|e| e.to_string())?;
+            let l = read_line(&mut r).await?;
+            if !l.starts_with("220") {
+                return Err(format!("Server tidak mendukung STARTTLS: {}", l.trim()).into());
+            }
+            r.into_inner()
+        }
+    };
+    let stream = tls(host, s.pinned_cert.as_deref(), plain).await?;
+    let mut c = AsyncSmtpConnection::connect_with_transport(Box::new(SmtpTls(stream)), &ClientId::Domain("lettra".into())).await.map_err(smtp_fail)?;
+    c.auth(&[Mechanism::Plain, Mechanism::Login], &Credentials::new(s.username.clone(), password.to_string())).await.map_err(|e| SmtpFail { permanent: true, message: format!("Login SMTP ditolak: {e}") })?;
+    Ok(c)
+}
+
+/// Kirim satu email lewat SMTP: lettre biasa, atau koneksi ber-pin.
+pub async fn smtp_send(s: &ServerConf, password: &str, message: &lettre::Message) -> Result<(), SmtpFail> {
+    use lettre::AsyncTransport;
+    if s.pinned_cert.is_some() {
+        let mut c = pinned_smtp(s, password).await?;
+        c.send(message.envelope(), &message.formatted()).await.map_err(smtp_fail)?;
+        let _ = c.quit().await;
+        return Ok(());
+    }
+    smtp_transport(s, password)?.send(message.clone()).await.map(|_| ()).map_err(smtp_fail)
+}
+
 pub async fn test_smtp(s: &ServerConf, password: &str) -> Result<(), String> {
+    if s.pinned_cert.is_some() {
+        let mut c = pinned_smtp(s, password).await.map_err(|e| e.message)?;
+        let _ = c.quit().await;
+        return Ok(());
+    }
     let t = smtp_transport(s, password)?;
     match t.test_connection().await {
         Ok(true) => Ok(()),
@@ -533,8 +763,8 @@ mod tests {
     fn autoconfig_memilih_imap_tls_dan_mengisi_placeholder() {
         let c = parse_autoconfig(XML, "budi@contoh.test").unwrap();
         assert_eq!(c.protocol, Protocol::Imap);
-        assert_eq!(c.incoming, ServerConf { host: "imap.contoh.test".into(), port: 993, security: Security::Tls, username: "budi".into() });
-        assert_eq!(c.smtp, ServerConf { host: "smtp.contoh.test".into(), port: 587, security: Security::Starttls, username: "budi@contoh.test".into() });
+        assert_eq!(c.incoming, ServerConf { host: "imap.contoh.test".into(), port: 993, security: Security::Tls, username: "budi".into(), pinned_cert: None });
+        assert_eq!(c.smtp, ServerConf { host: "smtp.contoh.test".into(), port: 587, security: Security::Starttls, username: "budi@contoh.test".into(), pinned_cert: None });
     }
 
     #[test]
@@ -600,7 +830,7 @@ mod tests {
             });
             port
         }
-        let conf = |port| ServerConf { host: "127.0.0.1".into(), port, security: Security::None, username: "u".into() };
+        let conf = |port| ServerConf { host: "127.0.0.1".into(), port, security: Security::None, username: "u".into(), pinned_cert: None };
         assert!(test_pop3(&conf(server(true).await), "p").await.is_ok());
         let e = test_pop3(&conf(server(false).await), "p").await.unwrap_err();
         assert_eq!(e, "Login POP3 ditolak: [AUTH] salah");
@@ -615,7 +845,7 @@ mod tests {
             s.write_all(b"+OK\r\n").await.unwrap();
             tokio::time::sleep(Duration::from_secs(1)).await;
         });
-        let c = ServerConf { host: "127.0.0.1".into(), port, security: Security::None, username: "u\r\nDELE 1".into() };
+        let c = ServerConf { host: "127.0.0.1".into(), port, security: Security::None, username: "u\r\nDELE 1".into(), pinned_cert: None };
         assert_eq!(test_pop3(&c, "p").await.unwrap_err(), "Isian tidak boleh berisi baris baru");
     }
 
@@ -624,7 +854,7 @@ mod tests {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         drop(l);
-        let c = ServerConf { host: "127.0.0.1".into(), port, security: Security::None, username: "u".into() };
+        let c = ServerConf { host: "127.0.0.1".into(), port, security: Security::None, username: "u".into(), pinned_cert: None };
         assert_eq!(test_imap(&c, "p").await.unwrap_err(), "Koneksi ditolak. Periksa alamat dan port server.");
     }
 
@@ -635,7 +865,7 @@ mod tests {
         let host = std::env::var("LETTRA_LIVE_HOST").unwrap();
         let user = std::env::var("LETTRA_LIVE_USER").unwrap_or_else(|_| "uji@lettra.invalid".into());
         let pass = std::env::var("LETTRA_LIVE_PASS").unwrap_or_else(|_| "salah".into());
-        let s = |port, security| ServerConf { host: host.clone(), port, security, username: user.clone() };
+        let s = |port, security| ServerConf { host: host.clone(), port, security, username: user.clone(), pinned_cert: None };
         for (name, port, sec) in [("imap", 993, Security::Tls), ("imap", 143, Security::Starttls), ("pop3", 995, Security::Tls), ("pop3", 110, Security::Starttls)] {
             let r = if name == "imap" { test_imap(&s(port, sec), &pass).await } else { test_pop3(&s(port, sec), &pass).await };
             println!("{name} {port}: {r:?}");
@@ -650,6 +880,24 @@ mod tests {
     async fn live_discover() {
         for email in ["someone@gmail.com", "someone@fastmail.com", "someone@excellent.co.id"] {
             println!("{email}: {:?}", discover(email).await);
+        }
+    }
+
+    /// LETTRA_PIN_HOST=192.168.10.31 cargo test live_pin -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore]
+    async fn live_pin() {
+        let host = std::env::var("LETTRA_PIN_HOST").unwrap();
+        let ports: Vec<(u16, &str)> = std::env::var("LETTRA_PIN_PORTS").map(|p| { let v: Vec<u16> = p.split(',').filter_map(|x| x.parse().ok()).collect(); vec![(v[0], "imap"), (v[1], "smtp")] }).unwrap_or(vec![(993, "imap"), (465, "smtp")]);
+        for (port, kind) in ports {
+            let mut c = ServerConf { host: host.clone(), port, security: Security::Tls, username: "nobody@lettra.test".into(), pinned_cert: None };
+            let before = if kind == "imap" { test_imap(&c, "salah").await } else { test_smtp(&c, "salah").await };
+            let cert = fetch_cert(&c, kind).await.unwrap();
+            c.pinned_cert = Some(cert.der.clone());
+            let after = if kind == "imap" { test_imap(&c, "salah").await } else { test_smtp(&c, "salah").await };
+            println!("{kind} {port}\n  sidik jari {}\n  tanpa pin: {before:?}\n  dengan pin: {after:?}", cert.fingerprint);
+            assert_eq!(before.unwrap_err(), CERT_ERROR);
+            assert_ne!(after.unwrap_err(), CERT_ERROR);
         }
     }
 }

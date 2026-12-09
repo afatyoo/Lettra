@@ -3,7 +3,7 @@ import { errorText } from "../locales/errors";
 
 export type Security = "tls" | "starttls" | "none";
 export type Protocol = "imap" | "pop3";
-export type ServerConf = { host: string; port: number; security: Security; username: string };
+export type ServerConf = { host: string; port: number; security: Security; username: string; pinnedCert?: string };
 export type MailConf = { protocol: Protocol; incoming: ServerConf; smtp: ServerConf; popDelete?: boolean };
 export type Discovered = { conf: MailConf; source: "autoconfig" | "ispdb" | "srv" | "guess" };
 /** null berarti berhasil. */
@@ -29,6 +29,9 @@ function invoke<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
 }
 
 export const discoverMail = (email: string) => invoke<Discovered>("mail_discover", { email });
+export type CertInfo = { der: string; fingerprint: string };
+export const CERT_ERROR = "Sertifikat server tidak dipercaya. Sertifikat buatan sendiri atau nama server tidak cocok.";
+export const fetchCert = (server: ServerConf, kind: "imap" | "pop3" | "smtp") => invoke<CertInfo>("mail_cert", { server, kind });
 export type AddedAccount = { email: string; server: string };
 export const addMailAccount = (email: string, conf: MailConf, password: string) => invoke<AddedAccount>("mail_add", { email, conf, password });
 export const testMail = (conf: MailConf, password: string) => invoke<TestResult>("mail_test", { conf, password });

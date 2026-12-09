@@ -11,7 +11,7 @@ fn e(err: impl std::fmt::Display) -> String {
     format!("Database: {err}")
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Mailbox {
     pub id: String,
     pub name: String,
@@ -19,6 +19,16 @@ pub struct Mailbox {
     pub unread: u64,
     pub total: u64,
     pub sort: u64,
+    /// Kedalaman folder bertingkat (IMAP); 0 untuk folder teratas.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub depth: u32,
+    /// Jalur lengkap untuk urutan, mis. "INBOX/Billing". Kosong berarti pakai `name`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -186,7 +196,10 @@ impl Store {
 
     pub fn mailboxes(&self) -> Result<Vec<Mailbox>> {
         let mut out: Vec<Mailbox> = self.rows("SELECT data FROM mailboxes", [])?;
-        out.sort_by(|a, b| a.sort.cmp(&b.sort).then_with(|| a.name.cmp(&b.name)));
+        out.sort_by(|a, b| {
+            let key = |m: &Mailbox| if m.path.is_empty() { m.name.to_lowercase() } else { m.path.to_lowercase() };
+            a.sort.cmp(&b.sort).then_with(|| key(a).cmp(&key(b)))
+        });
         Ok(out)
     }
 

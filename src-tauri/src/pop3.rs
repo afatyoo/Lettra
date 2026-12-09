@@ -9,8 +9,10 @@ use std::collections::{HashMap, HashSet};
 
 pub const INBOX: &str = "INBOX";
 pub const SENT: &str = "local-sent";
-/// Email terbaru yang diunduh per sync.
-const BATCH: usize = 100;
+/// Email yang diunduh per putaran; sisanya menyusul di putaran berikutnya agar daftar cepat tampil.
+const BATCH: usize = 25;
+/// Unduhan pertama dibatasi ke email terbaru sebanyak ini.
+const FIRST_LIMIT: usize = 500;
 /// Batas ukuran satu email yang diunduh.
 const MAX_SIZE: usize = 50_000_000;
 
@@ -61,14 +63,14 @@ fn mailboxes(store: &Store) -> Result<Vec<Mailbox>, String> {
     let (iu, it) = count(INBOX)?;
     let (su, st) = count(SENT)?;
     Ok(vec![
-        Mailbox { id: INBOX.into(), name: "Kotak Masuk".into(), role: Some("inbox".into()), unread: iu, total: it, sort: 0 },
-        Mailbox { id: SENT.into(), name: "Terkirim".into(), role: Some("sent".into()), unread: su, total: st, sort: 1 },
+        Mailbox { id: INBOX.into(), name: "Kotak Masuk".into(), role: Some("inbox".into()), unread: iu, total: it, sort: 0, ..Default::default() },
+        Mailbox { id: SENT.into(), name: "Terkirim".into(), role: Some("sent".into()), unread: su, total: st, sort: 1, ..Default::default() },
     ])
 }
 
 /// Unduh email baru. Kalau salinan disimpan di server, email yang hilang dari server ikut dibuang
 /// dari Kotak Masuk lokal; kalau email dihapus dari server setelah diunduh, cache yang menyimpannya.
-pub async fn sync(p: &mut Pop3Session, store: &Db, conf: &MailConf) -> Result<Vec<Email>, Error> {
+pub async fn sync(p: &mut Pop3Session, store: &Db, conf: &MailConf) -> Result<(Vec<Email>, bool), Error> {
     let list = parse_uidl(&p.multiline("UIDL", 10_000_000).await.map_err(Error::Offline)?);
     let on_server: HashMap<String, u32> = list.iter().map(|(n, u)| (email_id(u), *n)).collect();
     let local: HashSet<String> = db(store).emails_in(INBOX, 1_000_000)?.into_iter().map(|m| m.id).collect();
@@ -80,6 +82,10 @@ pub async fn sync(p: &mut Pop3Session, store: &Db, conf: &MailConf) -> Result<Ve
     // Terbaru dulu: nomor pesan yang lebih besar lebih baru.
     let mut fresh: Vec<&(u32, String)> = list.iter().filter(|(_, u)| !local.contains(&email_id(u))).collect();
     fresh.sort_by(|a, b| b.0.cmp(&a.0));
+    // Email lama di luar batas unduhan pertama tidak diambil (nomor kecil = lebih lama).
+    let newest_floor = list.iter().map(|(n, _)| *n).max().unwrap_or(0).saturating_sub(FIRST_LIMIT as u32);
+    fresh.retain(|(n, _)| *n > newest_floor);
+    let more = fresh.len() > BATCH;
     fresh.truncate(BATCH);
     let mut added = Vec::new();
     for (n, uidl) in fresh {
@@ -109,7 +115,7 @@ pub async fn sync(p: &mut Pop3Session, store: &Db, conf: &MailConf) -> Result<Ve
     let boxes = mailboxes(&st)?;
     st.replace_mailboxes(&boxes)?;
     // Unduhan pertama bukan "email masuk" untuk notifikasi.
-    Ok(if first_sync { Vec::new() } else { added })
+    Ok((if first_sync { Vec::new() } else { added }, more))
 }
 
 /// Antrean untuk POP3: aksi sudah diterapkan di cache, hanya hapus yang perlu sampai ke server.
@@ -180,14 +186,14 @@ pub fn raw(store: &Db, id: &str) -> Result<Vec<u8>, Error> {
 }
 
 /// Satu putaran: kirim antrean, unduh email baru. QUIT di akhir menjalankan DELE.
-pub async fn refresh(store: &Db, conf: &MailConf, password: &str, email: &str) -> Result<(Vec<String>, Vec<Email>), Error> {
+pub async fn refresh(store: &Db, conf: &MailConf, password: &str, email: &str) -> Result<(Vec<String>, Vec<Email>, bool), Error> {
     let mut p = connect(conf, password).await?;
     let list = parse_uidl(&p.multiline("UIDL", 10_000_000).await.map_err(Error::Offline)?);
     let uidl: HashMap<String, u32> = list.into_iter().map(|(n, u)| (email_id(&u), n)).collect();
     let problems = flush(&mut p, store, conf, password, email, &uidl).await?;
-    let fresh = sync(&mut p, store, conf).await?;
+    let (fresh, more) = sync(&mut p, store, conf).await?;
     p.quit().await;
-    Ok((problems, fresh))
+    Ok((problems, fresh, more))
 }
 
 /// Isi email POP3 selalu sudah ada di cache sejak diunduh.

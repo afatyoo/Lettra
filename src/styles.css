@@ -767,3 +767,14 @@ body.resizing iframe { pointer-events: none; }
 .mail-result .good { color: var(--success, #15803d); }
 .mail-result .bad { color: var(--danger); }
 .mail-back { display: block; margin: 14px auto 0; }
+
+.password-fix { display: grid; gap: 6px; margin: 0 0 8px; font-size: 12px; }
+.password-fix label { display: grid; gap: 4px; color: var(--text-2); }
+.password-fix input { height: 32px; border: 1px solid var(--border); border-radius: 8px; padding: 0 8px; background: var(--surface); color: var(--text); }
+.password-fix input:focus-visible, .password-fix button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.password-fix .btn-dark { height: 32px; }
+
+.mail-cert { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 12px; color: var(--text-2); }
+.mail-cert p { margin: 0 !important; }
+.mail-cert code { font-size: 11px; word-break: break-all; color: var(--text); }
+.mail-cert .btn-line { justify-self: start; padding: 4px 10px; }
