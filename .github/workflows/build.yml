@@ -23,7 +23,7 @@ jobs:
       - run: cargo test --manifest-path src-tauri/Cargo.toml
       # MSI menolak versi pre-release seperti 0.1.0-beta.1, jadi Windows hanya NSIS.
       # Build CI tidak punya kunci updater, jadi paket pembaruan bertanda tangan tidak dibuat di sini.
-      - run: pnpm tauri build --debug --config '{"bundle":{"createUpdaterArtifacts":false}}' ${{ matrix.os == 'windows-latest' && '--bundles nsis' || '' }}
+      - run: pnpm tauri build --debug --config src-tauri/tauri.no-updater.conf.json ${{ matrix.os == 'windows-latest' && '--bundles nsis' || '' }}
       - uses: actions/upload-artifact@v4
         with:
           name: lettra-${{ matrix.os }}

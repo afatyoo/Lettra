@@ -13,7 +13,7 @@ if [ -f "$KEY" ]; then
   export TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY")" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
   pnpm tauri build --debug --bundles app
 else
-  pnpm tauri build --debug --bundles app --config '{"bundle":{"createUpdaterArtifacts":false}}'
+  pnpm tauri build --debug --bundles app --config src-tauri/tauri.no-updater.conf.json
 fi
 codesign --force --deep --options runtime --sign "$IDENTITY" "$APP"
 codesign -dv "$APP" 2>&1 | grep -E 'Identifier|Signature'
