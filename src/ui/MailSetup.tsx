@@ -101,15 +101,17 @@ export function MailSetup({ onBack, onAdded, initialEmail = "" }: { onBack: () =
 
   return (
     <div className="login">
-      <form className="login-card mail-setup" onSubmit={find}>
+      <form className={`login-card mail-setup${conf ? " wide" : ""}`} onSubmit={find}>
         <h1>{t("Akun IMAP atau POP3")}</h1>
         <p>{t("Untuk server email yang belum mendukung JMAP.")}</p>
+        <div className="mail-creds">
         <label className="login-field"><span>{t("Alamat email")}</span>
           <input type="email" value={email} autoFocus onChange={(e) => { setEmail(e.target.value); setError(""); }} placeholder={t("nama@perusahaan.co.id")} />
         </label>
         <label className="login-field"><span>{t("Password")}</span>
           <input type="password" value={password} onChange={(e) => { setPassword(e.target.value); setResult(null); }} autoComplete="current-password" />
         </label>
+        </div>
         {!conf && <button className="btn-dark" disabled={busy !== ""}>{busy === "find" ? t("Mencari pengaturan…") : t("Cari pengaturan server")}</button>}
 
         {conf && (
@@ -123,12 +125,14 @@ export function MailSetup({ onBack, onAdded, initialEmail = "" }: { onBack: () =
               ))}
             </div>
             {conf.protocol === "pop3" && <p className="mail-source">{t("POP3 hanya mengambil Kotak Masuk. Folder lain dan status baca tidak tersinkron.")}</p>}
+            <div className="mail-servers">
             <ServerFields legend={t("Server penerimaan")} value={conf.incoming}
               onChange={(incoming) => edit({ ...conf, incoming })}
               onSecurity={(security) => edit({ ...conf, incoming: { ...conf.incoming, security, port: isDefaultPort(conf.incoming.port) ? defaultPort(conf.protocol, security) : conf.incoming.port } })} />
             <ServerFields legend={t("Server pengiriman (SMTP)")} value={conf.smtp}
               onChange={(smtp) => edit({ ...conf, smtp })}
               onSecurity={(security) => edit({ ...conf, smtp: { ...conf.smtp, security, port: isDefaultPort(conf.smtp.port) ? defaultSmtpPort(security) : conf.smtp.port } })} />
+            </div>
 
             {result && (
               <ul className="mail-result" aria-live="polite">
