@@ -44,3 +44,32 @@ describe("Composer, tanda tangan identitas", () => {
     expect(document.querySelector("[data-signature]")!.innerHTML).toContain("Budi<br>Kantor");
   });
 });
+
+describe("Composer, tanda tangan berformat", () => {
+  const logo = "data:image/png;base64,iVBORw0KGgo=";
+  const library = {
+    list: [
+      { id: "s1", name: "Kantor", text: "Uji", html: `<b>Uji</b><br><img data-cid="sig-logo" src="${logo}">` },
+      { id: "s2", name: "Tim", text: "Tim Aktiva" },
+    ],
+    newId: "s1", replyId: "s1", byIdentity: { b: { newId: "s2", replyId: "s2" } },
+  };
+  it("mengganti tanda tangan sesuai identitas pengirim", async () => {
+    const draft = { ...emptyDraft, html: `<p><br></p><div data-signature>--<br>${library.list[0].html}</div>` };
+    render(<Composer draft={draft} backend={backendTiruan()} addresses={[]} onClose={() => {}} library={library} />);
+    const pilih = await screen.findByLabelText("Dari");
+    fireEvent.change(pilih, { target: { value: "b" } });
+    await waitFor(() => expect(document.querySelector("[data-signature]")!.textContent).toContain("Tim Aktiva"));
+  });
+  it("logo tanda tangan ikut terkirim sebagai lampiran inline", async () => {
+    localStorage.clear();
+    const backend = backendTiruan();
+    const draft = { ...emptyDraft, to: "budi@contoh.test", subject: "Halo", html: `<p>Isi</p><div data-signature>--<br>${library.list[0].html}</div>` };
+    render(<Composer draft={draft} backend={backend} addresses={[]} onClose={() => {}} library={library} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Kirim/ }));
+    await waitFor(() => expect(backend.send).toHaveBeenCalled());
+    const out = (backend.send as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(out.html).toContain('src="cid:sig-logo"');
+    expect(out.attachments).toEqual([expect.objectContaining({ cid: "sig-logo", mime: "image/png", data: "iVBORw0KGgo=" })]);
+  });
+});

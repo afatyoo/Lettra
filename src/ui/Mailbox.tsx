@@ -20,7 +20,7 @@ import { readableTextColor } from "./labels";
 import { draftFromMailto } from "./drafts";
 import { planOpenEmail } from "./openEmail";
 import { SettingsDialog } from "./SettingsDialog";
-import { parseLibrary, signatureText, type SignatureLibrary } from "./signatures";
+import { parseLibrary, signatureBlock, signatureFor, type SignatureLibrary } from "./signatures";
 import { checkForUpdate, dueForCheck, type AvailableUpdate } from "../updater";
 import { groupLabel, longTime, shortTime } from "./format";
 import { LettraMark } from "./LettraMark";
@@ -311,10 +311,15 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   }
 
   function signatureHtml(kind: "new" | "reply" = "new") {
-    const text = (sigLib.list.length ? signatureText(sigLib, kind) : signature).trim();
+    if (sigLib.list.length) {
+      const block = signatureBlock(signatureFor(sigLib, kind));
+      return block ? `<p><br></p>${block}` : "";
+    }
+    const text = signature.trim();
     if (!text) return "";
-    return `<p><br></p><div data-signature style="color:#6b7280">--<br>${escapeHtml(text).replace(/\n/g, "<br>")}</div>`;
+    return `<p><br></p><div data-signature>--<br>${escapeHtml(text).replace(/\n/g, "<br>")}</div>`;
   }
+
 
   function compose() {
     const saved = localStorage.getItem(draftKey(backend.account));
@@ -893,7 +898,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
           )}
         </div>
       )}
-      {draft && <Composer key={draft.subject + draft.to + draft.inReplyTo} draft={draft} backend={backend} signatures={sigLib.list} addresses={data.addresses} onClose={() => setDraft(null)} />}
+      {draft && <Composer key={draft.subject + draft.to + draft.inReplyTo} draft={draft} backend={backend} library={sigLib} addresses={data.addresses} onClose={() => setDraft(null)} />}
     </div>
   );
 }

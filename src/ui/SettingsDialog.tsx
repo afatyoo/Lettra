@@ -3,7 +3,8 @@ import { IconBell, IconDatabase, IconFilter, IconInfoCircle, IconPencil, IconPla
 import type { AccountInfo, AccountSummary, Backend, Capabilities, Folder, Identity, LabelDef, QuotaInfo, Rule, SieveState, Vacation } from "../data/backend";
 import { RuleEditor } from "./RuleEditor";
 import { formatBytes } from "./format";
-import { newSignatureId, parseLibrary, SIGNATURES_KEY, signatureText, type SignatureLibrary } from "./signatures";
+import { newSignatureId, parseLibrary, SIGNATURES_KEY, signatureText, type SignatureLibrary, type SignatureUse } from "./signatures";
+import { SignatureEditor } from "./SignatureEditor";
 import { checkForUpdate, inDesktopApp, type AvailableUpdate } from "../updater";
 import { getLang, setLang, t, useLang, type Lang } from "../i18n";
 
@@ -38,6 +39,8 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   const [section, setSection] = useState<Section>(initialSection);
   const [accountList, setAccountList] = useState<AccountSummary[]>([]);
   const [draft, setDraft] = useState(signature);
+  /** null = tanda tangan teks biasa; string = HTML dari editor berformat. */
+  const [draftHtml, setDraftHtml] = useState<string | null>(null);
   const [upd, setUpd] = useState<{ state: "idle" | "checking" | "none" | "available" | "installing" | "error"; update?: AvailableUpdate; progress?: number | null; message?: string }>({ state: "idle" });
   const [lib, setLib] = useState<SignatureLibrary>(() => parseLibrary({ signature }, t("Tanda tangan")));
   const [sigId, setSigId] = useState<string | null>(() => parseLibrary({ signature }, t("Tanda tangan")).list[0]?.id ?? null);
@@ -109,18 +112,22 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
       const next = parseLibrary(s, t("Tanda tangan"));
       setLib(next);
       const first = next.list[0];
-      setSigId(first?.id ?? null); setSigName(first?.name ?? ""); setDraft(first?.text ?? "");
+      setSigId(first?.id ?? null); setSigName(first?.name ?? ""); setDraft(first?.text ?? ""); setDraftHtml(first?.html ?? null);
     }).catch(() => {});
   }, [backend]);
 
   /** Kumpulan dengan isi editor yang sedang dibuka ikut dimasukkan. */
   function libWithDraft(): SignatureLibrary {
     if (!sigId) return lib;
-    return { ...lib, list: lib.list.map((x) => (x.id === sigId ? { ...x, name: sigName.trim() || x.name, text: draft } : x)) };
+    return { ...lib, list: lib.list.map((x) => {
+      if (x.id !== sigId) return x;
+      const { html: _lama, ...rest } = x;
+      return { ...rest, name: sigName.trim() || x.name, text: draft, ...(draftHtml !== null ? { html: draftHtml } : {}) };
+    }) };
   }
   function pilihSig(id: string, from: SignatureLibrary) {
     const x = from.list.find((y) => y.id === id);
-    setSigId(x?.id ?? null); setSigName(x?.name ?? ""); setDraft(x?.text ?? ""); setSaved(false);
+    setSigId(x?.id ?? null); setSigName(x?.name ?? ""); setDraft(x?.text ?? ""); setDraftHtml(x?.html ?? null); setSaved(false);
   }
   function sigBaru() {
     const cur = libWithDraft();
@@ -234,8 +241,30 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
     }
   }
 
-  const editor = (
+  const htmlEscape = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const editor = draftHtml !== null ? (
     <>
+              <div className="setting-row">
+                <label htmlFor="sig-format">{t("Format")}</label>
+                <select id="sig-format" value="html" onChange={() => { setDraftHtml(null); setSaved(false); }}>
+                  <option value="text">{t("Teks biasa")}</option>
+                  <option value="html">{t("Berformat (HTML)")}</option>
+                </select>
+              </div>
+              <SignatureEditor value={draftHtml} onChange={(html, text) => { setDraftHtml(html); setDraft(text); setSaved(false); }} />
+              <p className="note">{t("Logo diperkecil otomatis. Gambar ikut terkirim di dalam email.")}</p>
+    </>
+  ) : (
+    <>
+              {sigId && (
+                <div className="setting-row">
+                  <label htmlFor="sig-format">{t("Format")}</label>
+                  <select id="sig-format" value="text" onChange={() => { setDraftHtml(htmlEscape(draft).replace(/\n/g, "<br>")); setSaved(false); }}>
+                    <option value="text">{t("Teks biasa")}</option>
+                    <option value="html">{t("Berformat (HTML)")}</option>
+                  </select>
+                </div>
+              )}
               <p className="note">{t("Ditempel otomatis di email baru, balasan, dan teruskan.")}</p>
               <textarea value={draft} maxLength={SIGNATURE_MAX} rows={6} aria-label={t("Isi tanda tangan")}
                 placeholder={t("Nama lengkap\nJabatan · Kantor")} onChange={(e) => { setDraft(e.target.value); setSaved(false); }} />
@@ -399,21 +428,43 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
               {lib.list.length > 0 && (
                 <div className="sig-usage">
                   <h4 className="setting-sub">{t("Pemakaian")}</h4>
-                  {([["newId", t("Email baru")], ["replyId", t("Balas dan teruskan")]] as const).map(([k, label]) => (
-                    <div className="setting-row" key={k}>
-                      <label htmlFor={`sig-${k}`}>{label}</label>
-                      <select id={`sig-${k}`} value={lib[k] ?? ""} onChange={(e) => { setLib({ ...libWithDraft(), [k]: e.target.value || null }); setSaved(false); }}>
-                        <option value="">{t("Tanpa tanda tangan")}</option>
-                        {libWithDraft().list.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-                      </select>
-                    </div>
-                  ))}
+                  <div className="sig-use-grid" style={{ gridTemplateColumns: identities.length > 1 ? "minmax(0,1.3fr) 1fr 1fr" : "1fr 1fr" }}>
+                    {identities.length > 1 && <span className="sig-use-head">{t("Identitas")}</span>}
+                    <span className="sig-use-head">{t("Email baru")}</span>
+                    <span className="sig-use-head">{t("Balas dan teruskan")}</span>
+                    {(identities.length > 1 ? identities.map((i) => ({ id: i.id, label: `${i.name || i.email}` })) : [{ id: "", label: "" }]).map((row, index) => {
+                      const umum = index === 0 || !row.id;
+                      const use: SignatureUse = umum ? lib : (lib.byIdentity?.[row.id] ?? lib);
+                      const ubah = (k: "newId" | "replyId", v: string | null) => {
+                        const cur = libWithDraft();
+                        if (umum) { setLib({ ...cur, [k]: v }); }
+                        else {
+                          const lama = cur.byIdentity?.[row.id] ?? { newId: cur.newId, replyId: cur.replyId };
+                          setLib({ ...cur, byIdentity: { ...cur.byIdentity, [row.id]: { ...lama, [k]: v } } });
+                        }
+                        setSaved(false);
+                      };
+                      return (
+                        <div key={row.id || "umum"} className="sig-use-row">
+                          {identities.length > 1 && <span className="sig-use-name" title={row.label}>{row.label}{umum && <small> {t("(utama)")}</small>}</span>}
+                          {(["newId", "replyId"] as const).map((k) => (
+                            <select key={k} aria-label={`${k === "newId" ? t("Email baru") : t("Balas dan teruskan")}${row.label ? ` · ${row.label}` : ""}`}
+                              id={umum ? `sig-${k}` : undefined}
+                              value={use[k] ?? ""} onChange={(e) => ubah(k, e.target.value || null)}>
+                              <option value="">{t("Tanpa tanda tangan")}</option>
+                              {libWithDraft().list.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                            </select>
+                          ))}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
               {error && <p className="error" role="alert">{error}</p>}
               <div className="row">
                 <button className="btn-dark inline" onClick={save}>{t("Simpan")}</button>
-                <button className="btn-line inline" onClick={() => { setDraft(""); setSaved(false); }}>{t("Kosongkan")}</button>
+                <button className="btn-line inline" onClick={() => { setDraft(""); setDraftHtml((h) => (h !== null ? "" : null)); setSaved(false); }}>{t("Kosongkan")}</button>
                 {saved && <span className="note" role="status">{t("Tersimpan")}</span>}
               </div>
             </section>

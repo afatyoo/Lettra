@@ -1,4 +1,4 @@
-import type { Signature } from "./signatures";
+import { EMPTY_LIBRARY, signatureBlock, signatureFor, type SignatureLibrary } from "./signatures";
 import { useEffect, useRef, useState } from "react";
 import { IconBold, IconDots, IconItalic, IconLink, IconList, IconMaximize, IconMinus, IconPaperclip, IconSend, IconTrash, IconX } from "@tabler/icons-react";
 import type { Backend, Identity, Upload } from "../data/backend";
@@ -57,7 +57,9 @@ function Recipients({ id, label, value, onChange, addresses, autoFocus, extra }:
   );
 }
 
-export function Composer({ draft, backend, addresses, onClose, signatures = [] }: { draft: Draft; backend: Backend; addresses: string[]; onClose: () => void; signatures?: Signature[] }) {
+export function Composer({ draft, backend, addresses, onClose, library = EMPTY_LIBRARY }: { draft: Draft; backend: Backend; addresses: string[]; onClose: () => void; library?: SignatureLibrary }) {
+  const signatures = library.list;
+  const kind: "new" | "reply" = draft.inReplyTo || /^fwd?:/i.test(draft.subject) ? "reply" : "new";
   const [to, setTo] = useState(draft.to);
   const [cc, setCc] = useState(draft.cc);
   const [bcc, setBcc] = useState(draft.bcc ?? "");
@@ -123,6 +125,9 @@ export function Composer({ draft, backend, addresses, onClose, signatures = [] }
     backend.identities().then((list) => {
       setIdentities(list);
       if (list.length > 0) setFromId((old) => old || list[0].id);
+      // Identitas pertama punya pilihan tanda tangan sendiri: pakai itu, bukan pilihan umum.
+      const first = list[0];
+      if (first && library.byIdentity?.[first.id] && !localStorage.getItem(draftKey(backend.account))) gantiBlok(signatureBlock(signatureFor(library, kind, first.id)));
     }).catch(() => {});
     backend.settings().then((s) => {
       const detik = Number(s.holdSeconds ?? 0);
@@ -131,15 +136,18 @@ export function Composer({ draft, backend, addresses, onClose, signatures = [] }
   }, [backend]);
 
   /** Ganti blok tanda tangan saja, teks yang sudah diketik tidak disentuh. */
-  function pasangTandaTangan(teks: string) {
+  function gantiBlok(html: string) {
     const el = editor.current;
     if (!el) return;
     const blok = el.querySelector("[data-signature]");
-    if (!teks.trim()) { blok?.remove(); body.current = el.innerHTML; return; }
-    const html = `<div data-signature style="color:#6b7280">--<br>${escapeHtml(teks.trim()).replace(/\n/g, "<br>")}</div>`;
+    if (!html) { blok?.remove(); body.current = el.innerHTML; return; }
     if (blok) blok.outerHTML = html;
     else el.insertAdjacentHTML("beforeend", `<p><br></p>${html}`);
     body.current = el.innerHTML;
+  }
+  /** Tanda tangan teks dari identitas server (akun lama tanpa kumpulan tanda tangan). */
+  function pasangTandaTangan(teks: string) {
+    gantiBlok(teks.trim() ? `<div data-signature>--<br>${escapeHtml(teks.trim()).replace(/\n/g, "<br>")}</div>` : "");
   }
 
   const format = (cmd: string, value?: string) => { editor.current?.focus(); document.execCommand(cmd, false, value); body.current = editor.current!.innerHTML; save(); };
@@ -183,7 +191,13 @@ export function Composer({ draft, backend, addresses, onClose, signatures = [] }
         html: pecah.html,
         text: editor.current?.innerText ?? "",
         inReplyTo: draft.inReplyTo,
-        attachments: [...files, ...images],
+        // Gambar tempelan dan logo tanda tangan dikirim sebagai lampiran inline (cid).
+        attachments: [
+          ...files,
+          ...images.filter((i) => pecah.images.some((p) => p.cid === i.cid)),
+          ...pecah.images.filter((p) => !images.some((i) => i.cid === p.cid))
+            .map((p, n) => ({ name: `gambar-${n + 1}.${p.mime.split("/")[1]}`, mime: p.mime, data: p.data, cid: p.cid })),
+        ],
         identityId: fromId || null,
         holdSeconds: hold,
         requestReceipt: receipt,
@@ -259,7 +273,8 @@ export function Composer({ draft, backend, addresses, onClose, signatures = [] }
               onChange={(e) => {
                 setFromId(e.target.value);
                 const next = identities.find((i) => i.id === e.target.value);
-                pasangTandaTangan(next?.textSignature ?? "");
+                if (signatures.length) gantiBlok(signatureBlock(signatureFor(library, kind, e.target.value)));
+                else pasangTandaTangan(next?.textSignature ?? "");
               }}>
               {identities.map((i) => <option key={i.id} value={i.id}>{i.name} &lt;{i.email}&gt;</option>)}
             </select>
@@ -268,8 +283,7 @@ export function Composer({ draft, backend, addresses, onClose, signatures = [] }
                 {signatures.length > 1 && (
           <label className="opt">{t("Tanda tangan")}
             <select aria-label={t("Tanda tangan")} defaultValue="" onChange={(e) => {
-              const x = signatures.find((y) => y.id === e.target.value);
-              pasangTandaTangan(x?.text ?? "");
+              gantiBlok(signatureBlock(signatures.find((y) => y.id === e.target.value) ?? null));
             }}>
               <option value="" disabled>{t("Ganti…")}</option>
               <option value="none">{t("Tanpa tanda tangan")}</option>
