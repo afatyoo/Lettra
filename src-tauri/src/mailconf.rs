@@ -41,6 +41,9 @@ pub struct MailConf {
     pub protocol: Protocol,
     pub incoming: ServerConf,
     pub smtp: ServerConf,
+    /// POP3: hapus email di server setelah diunduh. Bawaan: salinan tetap di server.
+    #[serde(default)]
+    pub pop_delete: bool,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -103,6 +106,7 @@ pub fn guess(email: &str, domain: &str) -> MailConf {
         protocol: Protocol::Imap,
         incoming: ServerConf { host: host.clone(), port: 993, security: Security::Tls, username: email.to_string() },
         smtp: ServerConf { host, port: 465, security: Security::Tls, username: email.to_string() },
+        pop_delete: false,
     }
 }
 
@@ -177,7 +181,7 @@ pub fn parse_autoconfig(xml: &str, email: &str) -> Option<MailConf> {
         Some(s) => (Protocol::Imap, s),
         None => (Protocol::Pop3, best("pop3", &p.incoming)?),
     };
-    Some(MailConf { protocol, incoming, smtp: best("smtp", &p.outgoing)? })
+    Some(MailConf { protocol, incoming, smtp: best("smtp", &p.outgoing)?, pop_delete: false })
 }
 
 async fn fetch_xml(url: &str) -> Option<String> {
@@ -219,7 +223,7 @@ async fn from_srv(email: &str, domain: &str) -> Option<MailConf> {
         Some(s) => (Protocol::Imap, s),
         None => (Protocol::Pop3, pop3s.or(pop3)?),
     };
-    Some(MailConf { protocol, incoming, smtp: subs.or(sub)? })
+    Some(MailConf { protocol, incoming, smtp: subs.or(sub)?, pop_delete: false })
 }
 
 /// Cari pengaturan server: autoconfig milik domain, lalu ISPDB Thunderbird, lalu SRV, lalu tebakan.
@@ -305,46 +309,67 @@ async fn with_timeout<T>(f: impl std::future::Future<Output = Result<T, String>>
 
 // ---------- IMAP ----------
 
-async fn imap_login<S>(stream: S, user: &str, password: &str, greeted: bool) -> Result<(), String>
-where
-    S: AsyncRead + AsyncWrite + Unpin + std::fmt::Debug + Send,
-{
+/// Aliran koneksi apa pun (TLS atau biasa), supaya sesi IMAP punya satu jenis.
+pub trait Io: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug> Io for T {}
+pub type ImapSession = async_imap::Session<Box<dyn Io>>;
+
+/// Gagal masuk: `auth` true berarti server menolak nama pengguna atau password.
+#[derive(Debug)]
+pub struct ConnectError {
+    pub auth: bool,
+    pub message: String,
+}
+
+impl From<String> for ConnectError {
+    fn from(message: String) -> Self {
+        ConnectError { auth: false, message }
+    }
+}
+
+async fn imap_login(stream: Box<dyn Io>, user: &str, password: &str, greeted: bool) -> Result<ImapSession, ConnectError> {
     let mut client = async_imap::Client::new(stream);
     if !greeted {
         with_timeout(async { client.read_response().await.map_err(|e| e.to_string())?.ok_or_else(|| "Server IMAP menutup koneksi".to_string()) }).await?;
     }
-    let mut session = with_timeout(async { client.login(user, password).await.map_err(|(e, _)| imap_auth_error(e)) }).await?;
-    let _ = session.logout().await;
-    Ok(())
-}
-
-fn imap_auth_error(e: async_imap::error::Error) -> String {
-    match e {
-        async_imap::error::Error::No(m) | async_imap::error::Error::Bad(m) => format!("Login IMAP ditolak: {}", m.trim()),
-        other => format!("Login IMAP gagal: {other}"),
+    match tokio::time::timeout(TIMEOUT, client.login(user, password)).await {
+        Err(_) => Err("Server tidak menjawab (waktu habis)".to_string().into()),
+        Ok(Ok(s)) => Ok(s),
+        Ok(Err((e, _))) => Err(match e {
+            async_imap::error::Error::No(m) | async_imap::error::Error::Bad(m) => ConnectError { auth: true, message: format!("Login IMAP ditolak: {}", m.trim()) },
+            other => format!("Login IMAP gagal: {other}").into(),
+        }),
     }
 }
 
-pub async fn test_imap(s: &ServerConf, password: &str) -> Result<(), String> {
+pub async fn imap_connect(s: &ServerConf, password: &str) -> Result<ImapSession, ConnectError> {
     let host = s.host.trim();
     let plain = tcp(host, s.port).await?;
     match s.security {
-        Security::Tls => imap_login(tls(host, plain).await?, &s.username, password, false).await,
-        Security::None => imap_login(plain, &s.username, password, false).await,
+        Security::Tls => imap_login(Box::new(tls(host, plain).await?), &s.username, password, false).await,
+        Security::None => imap_login(Box::new(plain), &s.username, password, false).await,
         Security::Starttls => {
             let mut client = async_imap::Client::new(plain);
             with_timeout(async { client.read_response().await.map_err(|e| e.to_string())?.ok_or_else(|| "Server IMAP menutup koneksi".to_string()) }).await?;
             with_timeout(async { client.run_command_and_check_ok("STARTTLS", None).await.map_err(|e| format!("Server tidak mendukung STARTTLS: {e}")) }).await?;
-            imap_login(tls(host, client.into_inner()).await?, &s.username, password, true).await
+            imap_login(Box::new(tls(host, client.into_inner()).await?), &s.username, password, true).await
         }
     }
 }
 
+pub async fn test_imap(s: &ServerConf, password: &str) -> Result<(), String> {
+    let mut session = imap_connect(s, password).await.map_err(|e| e.message)?;
+    let _ = session.logout().await;
+    Ok(())
+}
+
 // ---------- POP3 ----------
 
-struct Pop3<S> {
+pub struct Pop3<S> {
     io: BufReader<S>,
 }
+
+pub type Pop3Session = Pop3<Box<dyn Io>>;
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Pop3<S> {
     fn new(s: S) -> Self {
@@ -352,12 +377,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Pop3<S> {
     }
 
     async fn line(&mut self) -> Result<String, String> {
-        let mut buf = String::new();
-        let n = with_timeout(async { self.io.read_line(&mut buf).await.map_err(|e| e.to_string()) }).await?;
+        let mut buf = Vec::new();
+        let n = with_timeout(async { self.io.read_until(b'\n', &mut buf).await.map_err(|e| e.to_string()) }).await?;
         if n == 0 {
             return Err("Server POP3 menutup koneksi".into());
         }
-        Ok(buf.trim_end().to_string())
+        Ok(String::from_utf8_lossy(&buf).trim_end().to_string())
     }
 
     /// Baca satu jawaban; "-ERR" menjadi error berisi pesan server.
@@ -369,7 +394,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Pop3<S> {
         }
     }
 
-    async fn cmd(&mut self, c: &str) -> Result<String, String> {
+    pub async fn cmd(&mut self, c: &str) -> Result<String, String> {
         if c.contains('\r') || c.contains('\n') {
             return Err("Isian tidak boleh berisi baris baru".into());
         }
@@ -378,39 +403,71 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Pop3<S> {
         self.ok().await
     }
 
-    async fn login(&mut self, user: &str, password: &str) -> Result<(), String> {
-        if [user, password].iter().any(|v| v.contains('\r') || v.contains('\n')) {
-            return Err("Isian tidak boleh berisi baris baru".into());
+    /// Jawaban banyak baris sampai baris ".", dengan titik pembuka yang digandakan dikembalikan.
+    pub async fn multiline(&mut self, c: &str, max: usize) -> Result<Vec<u8>, String> {
+        self.cmd(c).await?;
+        let mut out = Vec::new();
+        loop {
+            let mut buf = Vec::new();
+            let n = with_timeout(async { self.io.read_until(b'\n', &mut buf).await.map_err(|e| e.to_string()) }).await?;
+            if n == 0 {
+                return Err("Server POP3 menutup koneksi".into());
+            }
+            if buf == b".\r\n" || buf == b".\n" {
+                return Ok(out);
+            }
+            let line = if buf.starts_with(b"..") { &buf[1..] } else { &buf[..] };
+            out.extend_from_slice(line);
+            if out.len() > max {
+                return Err("Email terlalu besar".into());
+            }
         }
-        self.cmd(&format!("USER {user}")).await.map_err(|m| format!("Login POP3 ditolak: {m}"))?;
-        self.cmd(&format!("PASS {password}")).await.map_err(|m| format!("Login POP3 ditolak: {m}"))?;
-        let _ = self.cmd("QUIT").await;
+    }
+
+    async fn login(&mut self, user: &str, password: &str) -> Result<(), ConnectError> {
+        if [user, password].iter().any(|v| v.contains('\r') || v.contains('\n')) {
+            return Err("Isian tidak boleh berisi baris baru".to_string().into());
+        }
+        let refused = |m: String| ConnectError { auth: true, message: format!("Login POP3 ditolak: {m}") };
+        self.cmd(&format!("USER {user}")).await.map_err(refused)?;
+        self.cmd(&format!("PASS {password}")).await.map_err(refused)?;
         Ok(())
+    }
+
+    pub async fn quit(&mut self) {
+        let _ = self.cmd("QUIT").await;
     }
 }
 
-pub async fn test_pop3(s: &ServerConf, password: &str) -> Result<(), String> {
+pub async fn pop3_connect(s: &ServerConf, password: &str) -> Result<Pop3Session, ConnectError> {
     let host = s.host.trim();
     let plain = tcp(host, s.port).await?;
-    match s.security {
+    let mut p: Pop3Session = match s.security {
         Security::Tls => {
-            let mut p = Pop3::new(tls(host, plain).await?);
+            let mut p = Pop3::new(Box::new(tls(host, plain).await?) as Box<dyn Io>);
             p.ok().await?;
-            p.login(&s.username, password).await
+            p
         }
         Security::None => {
-            let mut p = Pop3::new(plain);
+            let mut p = Pop3::new(Box::new(plain) as Box<dyn Io>);
             p.ok().await?;
-            p.login(&s.username, password).await
+            p
         }
         Security::Starttls => {
             let mut p = Pop3::new(plain);
             p.ok().await?;
             p.cmd("STLS").await.map_err(|m| format!("Server tidak mendukung STLS: {m}"))?;
-            let mut p = Pop3::new(tls(host, p.io.into_inner()).await?);
-            p.login(&s.username, password).await
+            Pop3::new(Box::new(tls(host, p.io.into_inner()).await?) as Box<dyn Io>)
         }
-    }
+    };
+    p.login(&s.username, password).await?;
+    Ok(p)
+}
+
+pub async fn test_pop3(s: &ServerConf, password: &str) -> Result<(), String> {
+    let mut p = pop3_connect(s, password).await.map_err(|e| e.message)?;
+    p.quit().await;
+    Ok(())
 }
 
 // ---------- SMTP ----------

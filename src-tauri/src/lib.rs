@@ -3,7 +3,7 @@ pub mod accounts;
 pub mod auth;
 pub mod bulk;
 pub mod calendar;
-mod commands;
+pub(crate) mod commands;
 pub mod contact_tools;
 pub mod contacts;
 pub mod desktop;
@@ -13,15 +13,19 @@ pub mod identity;
 pub mod invitation;
 pub mod jmap;
 pub mod mail_remote;
+pub mod imap;
 pub mod mailconf;
+pub mod mime;
 pub mod mailto;
 pub mod labels;
 pub mod lang;
 pub mod ops;
+pub mod pop3;
 pub mod quota;
 pub mod recurrence;
 pub mod reminders;
 pub mod sieve;
+pub mod smtp;
 pub mod sieve_remote;
 pub mod safe_url;
 pub mod search;
@@ -56,6 +60,7 @@ pub fn run() {
             commands::login,
             commands::mail_discover,
             commands::mail_test,
+            commands::mail_add,
             commands::set_lang,
             commands::restore,
             commands::logout,

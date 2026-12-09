@@ -1,0 +1,198 @@
+//! Mengurai email mentah (RFC 5322/MIME) dari IMAP dan POP3 menjadi bentuk cache yang sama
+//! dengan JMAP: `Email` untuk daftar dan `Body` untuk isi.
+use crate::store::{Attachment, Body, Email};
+use mail_parser::{Address, HeaderValue, Message, MessageParser, MimeHeaders};
+
+fn addr_list(a: Option<&Address>) -> Vec<(String, String)> {
+    let Some(a) = a else { return Vec::new() };
+    a.iter()
+        .filter_map(|x| {
+            let email = x.address().unwrap_or_default().trim().to_string();
+            (!email.is_empty()).then(|| (x.name().unwrap_or_default().trim().to_string(), email))
+        })
+        .collect()
+}
+
+/// Sama dengan format JMAP di `sync::addresses`: `Nama <alamat>`, dipisah koma.
+fn join(list: &[(String, String)]) -> String {
+    list.iter()
+        .map(|(n, e)| if n.is_empty() { e.clone() } else { format!("{} <{e}>", n.replace([',', '<', '>'], " ")) })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn ids(v: &HeaderValue) -> Vec<String> {
+    match v {
+        HeaderValue::Text(t) => vec![t.to_string()],
+        HeaderValue::TextList(l) => l.iter().map(|t| t.to_string()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Percakapan: akar dari References, lalu In-Reply-To, lalu Message-ID sendiri.
+pub fn thread_key(msg: &Message, fallback: &str) -> String {
+    let refs = ids(msg.references());
+    let root = refs.first().cloned()
+        .or_else(|| ids(msg.in_reply_to()).first().cloned())
+        .or_else(|| msg.message_id().map(str::to_string));
+    format!("t:{}", root.unwrap_or_else(|| fallback.to_string()).trim_matches(|c| c == '<' || c == '>'))
+}
+
+fn has_attachment(msg: &Message) -> bool {
+    if msg.attachment_count() > 0 {
+        return true;
+    }
+    // Hanya header: multipart/mixed hampir selalu berarti ada lampiran.
+    msg.content_type().map(|c| c.ctype().eq_ignore_ascii_case("multipart") && c.subtype().map(|s| s.eq_ignore_ascii_case("mixed")).unwrap_or(false)).unwrap_or(false)
+}
+
+/// Email untuk daftar, dari header saja atau email lengkap. `received_at` dalam RFC 3339 UTC.
+pub fn email_from(raw: &[u8], id: &str, mailbox: &str, received_at: &str, size: u64, keywords: Vec<String>) -> Email {
+    let parser = MessageParser::default();
+    let msg = parser.parse(raw).or_else(|| parser.parse_headers(raw));
+    let Some(msg) = msg else {
+        return Email { id: id.into(), thread_id: format!("t:{id}"), mailbox_ids: vec![mailbox.into()], received_at: received_at.into(), size, unread: !keywords.iter().any(|k| k == "$seen"), keywords, ..Default::default() };
+    };
+    let from = addr_list(msg.from());
+    let (from_name, from_email) = from.first().cloned().unwrap_or_default();
+    let preview = msg.body_text(0).map(|t| preview_of(&t)).unwrap_or_default();
+    Email {
+        id: id.into(),
+        thread_id: thread_key(&msg, id),
+        from_name: if from_name.is_empty() { from_email.clone() } else { from_name },
+        from_email,
+        to: join(&addr_list(msg.to())),
+        cc: join(&addr_list(msg.cc())),
+        reply_to: join(&addr_list(msg.reply_to())),
+        subject: msg.subject().unwrap_or_default().to_string(),
+        preview,
+        received_at: received_at.into(),
+        unread: !keywords.iter().any(|k| k == "$seen"),
+        flagged: keywords.iter().any(|k| k == "$flagged"),
+        has_attachment: has_attachment(&msg),
+        size,
+        mailbox_ids: vec![mailbox.into()],
+        keywords,
+    }
+}
+
+pub fn preview_of(text: &str) -> String {
+    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    flat.chars().take(200).collect()
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// Batas gambar tertanam yang ikut disimpan sebagai data URL (sama dengan JMAP).
+const INLINE_MAX: usize = 1_000_000;
+
+/// Isi email lengkap. `blob_prefix` + nomor lampiran menjadi `blob_id`, dipakai untuk mengunduh lagi.
+pub fn body_from(raw: &[u8], blob_prefix: &str) -> Option<Body> {
+    let msg = MessageParser::default().parse(raw)?;
+    let text = msg.body_text(0).map(|t| t.to_string()).unwrap_or_default();
+    // body_html juga mengubah teks biasa menjadi HTML; kita pakai versi sendiri untuk teks biasa.
+    let real_html = msg.parts.iter().any(|p| matches!(p.body, mail_parser::PartType::Html(_)));
+    let html = match msg.body_html(0) {
+        Some(h) if real_html => h.to_string(),
+        _ => format!("<div style=\"white-space:pre-wrap;font-family:system-ui\">{}</div>", escape(&text)),
+    };
+    let mut attachments = Vec::new();
+    let mut inline = std::collections::BTreeMap::new();
+    for (i, part) in msg.attachments().enumerate() {
+        let mime = part
+            .content_type()
+            .map(|c| match c.subtype() {
+                Some(s) => format!("{}/{}", c.ctype(), s),
+                None => c.ctype().to_string(),
+            })
+            .unwrap_or_else(|| "application/octet-stream".into())
+            .to_ascii_lowercase();
+        let cid = part.content_id().map(crate::sanitize::cid_key).filter(|c| !c.is_empty());
+        let bytes = part.contents();
+        if let Some(c) = &cid {
+            if crate::sanitize::image_mime_ok(&mime) && bytes.len() <= INLINE_MAX {
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                inline.insert(c.clone(), format!("data:{mime};base64,{}", STANDARD.encode(bytes)));
+            }
+        }
+        attachments.push(Attachment {
+            blob_id: format!("{blob_prefix}{i}"),
+            name: part.attachment_name().map(str::to_string).unwrap_or_else(|| "lampiran".into()),
+            mime,
+            size: bytes.len() as u64,
+            cid,
+        });
+    }
+    let header_text = |name: &str| msg.header_raw(name).map(|s| s.trim().to_string()).unwrap_or_default();
+    let urls: Vec<String> = header_text("List-Unsubscribe")
+        .split(',')
+        .filter_map(|u| u.trim().strip_prefix('<').and_then(|u| u.strip_suffix('>')).map(str::to_string))
+        .collect();
+    Some(Body {
+        html,
+        text,
+        attachments,
+        message_id: msg.message_id().unwrap_or_default().to_string(),
+        inline,
+        receipt_requested: !header_text("Disposition-Notification-To").is_empty(),
+        unsubscribe: crate::labels::pick_unsubscribe(&urls, &header_text("List-Unsubscribe-Post")),
+    })
+}
+
+/// Isi satu lampiran (nomor urut dari `body_from`) beserta nama dan jenisnya.
+pub fn attachment(raw: &[u8], index: usize) -> Option<(String, String, Vec<u8>)> {
+    let msg = MessageParser::default().parse(raw)?;
+    let part = msg.attachments().nth(index)?;
+    let mime = part.content_type().map(|c| match c.subtype() {
+        Some(s) => format!("{}/{}", c.ctype(), s),
+        None => c.ctype().to_string(),
+    }).unwrap_or_else(|| "application/octet-stream".into());
+    Some((part.attachment_name().unwrap_or("lampiran").to_string(), mime, part.contents().to_vec()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RAW: &[u8] = b"From: \"Budi, S\" <budi@contoh.test>\r\nTo: Sari <sari@contoh.test>, ani@contoh.test\r\nSubject: =?UTF-8?B?UmFwYXQgw6c=?=\r\nMessage-ID: <m2@contoh.test>\r\nIn-Reply-To: <m1@contoh.test>\r\nReferences: <m0@contoh.test> <m1@contoh.test>\r\nDisposition-Notification-To: budi@contoh.test\r\nList-Unsubscribe: <https://contoh.test/u>, <mailto:u@contoh.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHalo   semua,\r\nrapat besok.\r\n--b\r\nContent-Type: application/pdf; name=\"a.pdf\"\r\nContent-Disposition: attachment; filename=\"a.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nSGFp\r\n--b--\r\n";
+
+    #[test]
+    fn email_dari_header_dan_isi() {
+        let m = email_from(RAW, "i1.5.INBOX", "INBOX", "2026-12-01T00:00:00Z", 900, vec!["$flagged".into()]);
+        assert_eq!(m.from_name, "Budi, S");
+        assert_eq!(m.from_email, "budi@contoh.test");
+        assert_eq!(m.to, "Sari <sari@contoh.test>, ani@contoh.test");
+        assert_eq!(m.subject, "Rapat ç");
+        assert_eq!(m.thread_id, "t:m0@contoh.test");
+        assert!(m.unread && m.flagged && m.has_attachment);
+        assert_eq!(m.preview, "Halo semua, rapat besok.");
+        assert_eq!(m.mailbox_ids, ["INBOX"]);
+    }
+
+    #[test]
+    fn isi_teks_biasa_aman_dan_lampiran_bisa_diambil_lagi() {
+        let b = body_from(RAW, "imap:x:").unwrap();
+        assert!(b.html.contains("Halo"));
+        assert!(!b.html.contains("<script"));
+        assert_eq!(b.attachments.len(), 1);
+        assert_eq!(b.attachments[0].name, "a.pdf");
+        assert_eq!(b.attachments[0].mime, "application/pdf");
+        assert_eq!(b.attachments[0].blob_id, "imap:x:0");
+        assert!(b.receipt_requested);
+        assert_eq!(b.message_id, "m2@contoh.test");
+        assert_eq!(b.unsubscribe.unwrap().url, "https://contoh.test/u");
+        let (name, mime, data) = attachment(RAW, 0).unwrap();
+        assert_eq!((name.as_str(), mime.as_str(), data.as_slice()), ("a.pdf", "application/pdf", b"Hai".as_slice()));
+    }
+
+    #[test]
+    fn hanya_header_tetap_terbaca() {
+        let head = b"From: a@b.test\r\nSubject: Hai\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n";
+        let m = email_from(head, "id", "INBOX", "2026-12-01T00:00:00Z", 10, vec!["$seen".into()]);
+        assert_eq!(m.subject, "Hai");
+        assert!(!m.unread && m.has_attachment);
+        assert_eq!(m.thread_id, "t:id");
+    }
+}

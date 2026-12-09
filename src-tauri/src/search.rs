@@ -86,6 +86,43 @@ pub fn build_filter(f: &SearchFilter, mailboxes: &[Mailbox]) -> Result<Value, St
     Ok(json!({ "operator": "AND", "conditions": conditions }))
 }
 
+/// Pencarian di cache untuk akun IMAP/POP3 (tanpa query JMAP). Teks dicari di pengirim,
+/// penerima, subjek, dan pratinjau.
+pub fn matches_local(f: &SearchFilter, m: &crate::store::Email, mailboxes: &[Mailbox]) -> bool {
+    let has = |hay: &str, needle: &Option<String>| match needle.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        Some(n) => hay.to_lowercase().contains(&n.to_lowercase()),
+        None => true,
+    };
+    let from = format!("{} {}", m.from_name, m.from_email);
+    let to = format!("{} {}", m.to, m.cc);
+    let text = f.text.trim().to_lowercase();
+    if !text.is_empty() && ![&from, &to, &m.subject, &m.preview].iter().any(|h| h.to_lowercase().contains(&text)) {
+        return false;
+    }
+    if !has(&from, &f.from) || !has(&to, &f.to) || !has(&m.subject, &f.subject) {
+        return false;
+    }
+    if (f.has_attachment && !m.has_attachment) || (f.unread && !m.unread) || (f.flagged && !m.flagged) {
+        return false;
+    }
+    let day = m.received_at.get(..10).unwrap_or("");
+    if f.after.as_deref().map(|d| day < d.trim()).unwrap_or(false) || f.before.as_deref().map(|d| day >= d.trim()).unwrap_or(false) {
+        return false;
+    }
+    if let Some(folder) = f.folder.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        let ok = mailboxes.iter().filter(|b| b.role.as_deref() == Some(folder) || b.name.eq_ignore_ascii_case(folder)).any(|b| m.mailbox_ids.contains(&b.id));
+        if !ok {
+            return false;
+        }
+    }
+    if let Some(label) = f.label.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        if !m.keywords.iter().any(|k| k == &format!("$label-{label}")) {
+            return false;
+        }
+    }
+    f.min_size_kb.map(|kb| m.size >= kb * 1024).unwrap_or(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

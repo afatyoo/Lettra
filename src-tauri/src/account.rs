@@ -13,6 +13,9 @@ use url::Url;
 pub struct Account {
     pub email: String,
     pub server: Url,
+    /// Diisi untuk akun IMAP/POP3 + SMTP; kosong untuk akun JMAP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<crate::mailconf::MailConf>,
 }
 
 pub struct Active {
@@ -86,6 +89,13 @@ pub fn remove_local_data(dir: &Path, email: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Simpan akun IMAP/POP3: password ke keychain, lalu buka cache lokalnya.
+pub fn sign_in_password(dir: &Path, account: Account, password: &str) -> Result<Arc<Active>, String> {
+    token_store::save(&account.email, password)?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    open(dir, account, None)
+}
+
 pub fn sign_out(dir: &Path, email: &str) -> Result<(), String> {
     token_store::delete(email)?;
     remove_local_data(dir, email)
@@ -109,7 +119,28 @@ impl Active {
         Ok(tokens.access_token)
     }
 
+    pub fn mail(&self) -> Option<&crate::mailconf::MailConf> {
+        self.account.mail.as_ref()
+    }
+
+    pub fn is_pop3(&self) -> bool {
+        self.mail().map(|m| m.protocol == crate::mailconf::Protocol::Pop3).unwrap_or(false)
+    }
+
+    /// Password akun IMAP/POP3 dari keychain (disimpan di tempat refresh token akun JMAP).
+    pub fn password(&self) -> Result<String, Error> {
+        token_store::load(&self.account.email)?.ok_or(Error::Unauthorized)
+    }
+
+    pub async fn imap(&self) -> Result<crate::mailconf::ImapSession, Error> {
+        let conf = self.mail().ok_or_else(|| Error::Rejected("Bukan akun IMAP".into()))?;
+        crate::imap::connect(conf, &self.password()?).await
+    }
+
     pub async fn session(&self) -> Result<Session, Error> {
+        if self.account.mail.is_some() {
+            return Err(Error::Rejected("Tidak tersedia untuk akun IMAP/POP3".into()));
+        }
         let token = self.token(false).await?;
         match Session::connect(&self.account.server, format!("Bearer {token}")).await {
             Err(Error::Unauthorized) => {

@@ -191,8 +191,11 @@ fn status(app: &AppHandle, error: Option<&Error>) {
 }
 
 /// Kirim antrean, lalu tarik perubahan dari server.
-async fn refresh(app: &AppHandle, a: &Active) {
+pub(crate) async fn refresh(app: &AppHandle, a: &Active) {
     let _busy = a.busy.lock().await;
+    if a.mail().is_some() {
+        return refresh_mail(app, a).await;
+    }
     let result = async {
         let s = a.session().await?;
         let problems = ops::flush(&s, &a.db).await?;
@@ -225,6 +228,40 @@ async fn refresh(app: &AppHandle, a: &Active) {
     }
     sync_tray(app);
     // Perubahan akun lain hanya mengubah jumlah belum dibaca di pemilih akun.
+    let _ = app.emit(if tampil { "changed" } else { "accounts-changed" }, ());
+}
+
+/// Refresh akun IMAP/POP3: kirim antrean (aksi dan email keluar), lalu sinkron.
+/// Dipanggil dari `refresh`, yang sudah memegang kunci `busy`.
+async fn refresh_mail(app: &AppHandle, a: &Active) {
+    let result = async {
+        let conf = a.mail().cloned().ok_or_else(|| Error::Rejected("Bukan akun IMAP".into()))?;
+        let password = a.password()?;
+        if a.is_pop3() {
+            return crate::pop3::refresh(&a.db, &conf, &password, &a.account.email).await;
+        }
+        let mut s = crate::imap::connect(&conf, &password).await?;
+        let problems = crate::imap::flush(&mut s, &a.db, &conf, &password).await?;
+        let fresh = crate::imap::sync(&mut s, &a.db).await?;
+        let _ = s.logout().await;
+        Ok::<_, Error>((problems, fresh))
+    }
+    .await;
+    let tampil = is_current(app, &a.account.email);
+    match result {
+        Ok((problems, fresh)) => {
+            notify(app, a, &fresh);
+            if tampil {
+                status(app, ops::summary(&problems).map(Error::Rejected).as_ref());
+            }
+        }
+        Err(e) => {
+            if tampil {
+                status(app, Some(&e));
+            }
+        }
+    }
+    sync_tray(app);
     let _ = app.emit(if tampil { "changed" } else { "accounts-changed" }, ());
 }
 
@@ -271,6 +308,9 @@ fn kick(app: &AppHandle, a: Arc<Active>) {
 
 /// Push dari server, dan cek berkala 5 menit sebagai cadangan.
 async fn push_loop(app: AppHandle, a: Arc<Active>) {
+    if a.mail().is_some() {
+        return crate::imap::idle_loop(app, a).await;
+    }
     let mut wait = 5;
     loop {
         let stream = async { a.session().await?.events().await }.await;
@@ -360,7 +400,7 @@ pub async fn account_add(app: AppHandle, state: State<'_, AppState>, email: Stri
     let url = discovery::discover(&email, server.as_deref()).await?;
     let tokens = auth::flow::login(&url, &email, |link| app.opener().open_url(link, None::<&str>).map_err(|e| e.to_string())).await?;
     let dir = data_dir(&app)?;
-    let account = Account { email: email.clone(), server: url };
+    let account = Account { email: email.clone(), server: url, mail: None };
     let a = account::sign_in(&dir, account.clone(), tokens)?;
     accounts::save(&dir, &accounts::add_account(accounts::load(&dir)?, account))?;
     start_account(&app, &state, a.clone());
@@ -388,6 +428,36 @@ pub async fn account_remove(app: AppHandle, state: State<'_, AppState>, email: S
         kick(&app, a.clone());
     }
     Ok(a.map(|a| info(&a)))
+}
+
+/// Tambah akun IMAP/POP3 + SMTP setelah kedua server berhasil dites. Password ke keychain.
+#[tauri::command]
+pub async fn mail_add(app: AppHandle, state: State<'_, AppState>, email: String, conf: crate::mailconf::MailConf, password: String) -> Result<AccountInfo, String> {
+    let email = email.trim().to_ascii_lowercase();
+    discovery::email_domain(&email)?;
+    if lock(&state.accounts).iter().any(|a| a.account.email == email) {
+        return Err("Akun ini sudah masuk.".into());
+    }
+    if password.is_empty() {
+        return Err("Password harus diisi".into());
+    }
+    let r = crate::mailconf::test(&conf, &password).await?;
+    if let Some(e) = r.incoming.or(r.smtp) {
+        return Err(e);
+    }
+    let scheme = match conf.protocol {
+        crate::mailconf::Protocol::Imap => "imap",
+        crate::mailconf::Protocol::Pop3 => "pop",
+    };
+    let server = url::Url::parse(&format!("{scheme}://{}:{}", conf.incoming.host.trim(), conf.incoming.port)).map_err(|_| "Alamat server tidak valid".to_string())?;
+    let dir = data_dir(&app)?;
+    let account = Account { email: email.clone(), server, mail: Some(conf) };
+    let a = account::sign_in_password(&dir, account.clone(), &password)?;
+    accounts::save(&dir, &accounts::add_account(accounts::load(&dir)?, account))?;
+    start_account(&app, &state, a.clone());
+    *lock(&state.current) = Some(email);
+    status(&app, None);
+    Ok(info(&a))
 }
 
 /// Cari pengaturan IMAP/POP3 + SMTP untuk alamat email (autoconfig, ISPDB, SRV, tebakan).
@@ -490,6 +560,13 @@ pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bo
     let cached = a.db.lock().unwrap_or_else(|p| p.into_inner()).body(&id)?;
     let body = match cached {
         Some(b) => b,
+        None if a.is_pop3() => crate::pop3::body(&a.db, &id)?,
+        None if a.mail().is_some() => {
+            let mut s = a.imap().await?;
+            let b = crate::imap::body(&mut s, &a.db, &id).await?;
+            let _ = s.logout().await;
+            b
+        }
         None => {
             let s = a.session().await?;
             sync::body(Some(&s), &a.db, &id).await?
@@ -529,7 +606,8 @@ fn my_addresses(a: &Active) -> Vec<String> {
 /// Kartu undangan untuk setiap lampiran `.ics`. Gagal per lampiran, tidak menggagalkan email.
 async fn read_invitations(a: &Active, attachments: &[Attachment]) -> Vec<invitation::InvitationInfo> {
     let list: Vec<&Attachment> = attachments.iter().filter(|x| invitation::is_calendar(&x.mime, &x.name)).take(5).collect();
-    if list.is_empty() {
+    // Akun IMAP/POP3 tidak punya kalender di server.
+    if list.is_empty() || a.mail().is_some() {
         return Vec::new();
     }
     let mine = my_addresses(a);
@@ -584,7 +662,20 @@ pub fn send_email(app: AppHandle, state: State<'_, AppState>, mut message: Outgo
     let domain = a.account.email.split('@').nth(1).unwrap_or("lettra.local");
     message.message_id = format!("{}@{domain}", auth::pkce::random_token());
     message.html = sanitize::clean(&message.html, true);
-    let payload = serde_json::to_value(&message).map_err(|e| e.to_string())?;
+    let mut payload = serde_json::to_value(&message).map_err(|e| e.to_string())?;
+    if a.mail().is_some() {
+        payload["account"] = json!(a.account.email);
+        if message.hold_seconds > 0 {
+            let at = chrono::Utc::now() + chrono::Duration::seconds(message.hold_seconds as i64);
+            payload["sendAfter"] = json!(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+            // Refresh lagi saat waktunya tiba.
+            let (app2, a2, wait) = (app.clone(), a.clone(), message.hold_seconds as u64 + 1);
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                refresh(&app2, &a2).await;
+            });
+        }
+    }
     a.db.lock().unwrap_or_else(|p| p.into_inner()).push_op("send", &payload)?;
     let _ = app.emit("changed", ());
     kick(&app, a);
@@ -641,6 +732,26 @@ pub async fn save_draft(state: State<'_, AppState>, draft: DraftInput) -> Result
         db.mailbox_by_role("drafts")?.map(|m| m.id)
     };
     let drafts = drafts.ok_or("Folder Draft tidak ada")?;
+    if a.is_pop3() {
+        return Err("Draft di server tidak tersedia untuk akun POP3".into());
+    }
+    if a.mail().is_some() {
+        let o = ops::Outgoing {
+            to: draft.to.clone(),
+            cc: draft.cc.clone(),
+            bcc: draft.bcc.clone(),
+            subject: draft.subject.clone(),
+            html: sanitize::clean(&draft.html, true),
+            text: draft.text.clone(),
+            attachments: draft.attachments.clone(),
+            message_id: format!("draft-{}@{}", auth::pkce::random_token(), a.account.email.split('@').nth(1).unwrap_or("lettra.local")),
+            ..Default::default()
+        };
+        let mut s = a.imap().await?;
+        let id = crate::smtp::save_draft(&mut s, &a.db, &a.account.email, &o, draft.id.as_deref()).await?;
+        let _ = s.logout().await;
+        return Ok(id);
+    }
     let s = a.session().await?;
     let save = ops::DraftSave {
         id: draft.id.as_deref(),
@@ -659,6 +770,16 @@ pub async fn save_draft(state: State<'_, AppState>, draft: DraftInput) -> Result
 #[tauri::command]
 pub async fn discard_draft(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let a = active(&state)?;
+    if a.is_pop3() {
+        return Ok(());
+    }
+    if a.mail().is_some() {
+        let mut s = a.imap().await?;
+        crate::smtp::destroy_draft(&mut s, &a.db, &id).await?;
+        let _ = s.logout().await;
+        a.db.lock().unwrap_or_else(|p| p.into_inner()).delete_emails(&[id])?;
+        return Ok(());
+    }
     let s = a.session().await?;
     ops::draft_destroy(&s, &id).await.map_err(|e| e.to_string())
 }
@@ -674,6 +795,16 @@ pub async fn thread_emails(state: State<'_, AppState>, thread_id: String) -> Res
 #[tauri::command]
 pub async fn load_older(app: AppHandle, state: State<'_, AppState>, mailbox: String) -> Result<usize, String> {
     let a = active(&state)?;
+    if a.is_pop3() {
+        return Ok(0);
+    }
+    if a.mail().is_some() {
+        let mut s = a.imap().await?;
+        let n = crate::imap::older(&mut s, &a.db, &mailbox).await?;
+        let _ = s.logout().await;
+        let _ = app.emit("changed", ());
+        return Ok(n);
+    }
     let s = a.session().await?;
     let n = sync::older(&s, &a.db, &mailbox).await?;
     let _ = app.emit("changed", ());
@@ -683,6 +814,18 @@ pub async fn load_older(app: AppHandle, state: State<'_, AppState>, mailbox: Str
 #[tauri::command]
 pub async fn search(state: State<'_, AppState>, query: String) -> Result<Vec<Email>, String> {
     let a = active(&state)?;
+    if a.is_pop3() {
+        let f = crate::search::SearchFilter { text: query, ..Default::default() };
+        let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+        let boxes = db.mailboxes()?;
+        return Ok(db.recent(5000)?.into_iter().filter(|m| crate::search::matches_local(&f, m, &boxes)).take(100).collect());
+    }
+    if a.mail().is_some() {
+        let mut s = a.imap().await?;
+        let found = crate::imap::search(&mut s, &a.db, &query).await?;
+        let _ = s.logout().await;
+        return Ok(found);
+    }
     let s = a.session().await?;
     Ok(sync::search(&s, &a.db, &query).await?)
 }
@@ -710,7 +853,7 @@ pub async fn save_attachment(app: AppHandle, state: State<'_, AppState>, email_i
     let a = active(&state)?;
     let body = a.db.lock().unwrap_or_else(|p| p.into_inner()).body(&email_id)?.ok_or("Email belum dibuka")?;
     let att = body.attachments.into_iter().find(|x| x.blob_id == blob_id).ok_or("Lampiran tidak ditemukan")?;
-    let data = a.session().await?.download(&att.blob_id, &safe_name(&att.name), &att.mime).await?;
+    let data = download_blob(&a, &att.blob_id, &safe_name(&att.name), &att.mime).await?;
     let dir = app.path().download_dir().map_err(|e| e.to_string())?;
     let path = unique_download_path(&dir, &safe_name(&att.name));
     std::fs::write(&path, data).map_err(|e| e.to_string())?;
@@ -743,6 +886,21 @@ pub fn action_bulk(app: AppHandle, state: State<'_, AppState>, kind: String, ids
 #[tauri::command]
 pub async fn mark_folder_read(app: AppHandle, state: State<'_, AppState>, mailbox: String) -> Result<u32, String> {
     let a = active(&state)?;
+    if a.mail().is_some() {
+        let total = {
+            let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+            let unread: Vec<Email> = db.emails_in(&mailbox, 1_000_000)?.into_iter().filter(|m| m.unread).map(|mut m| { m.unread = false; m.keywords.push("$seen".into()); m }).collect();
+            db.upsert_emails(&unread)?;
+            unread.len() as u32
+        };
+        if !a.is_pop3() {
+            let mut s = a.imap().await?;
+            crate::imap::flag_all(&mut s, &mailbox, "\\Seen").await?;
+            let _ = s.logout().await;
+        }
+        let _ = app.emit("changed", ());
+        return Ok(total);
+    }
     let s = a.session().await?;
     let total = crate::mail_remote::mark_folder_read(&s, &mailbox).await?;
     sync::run(&s, &a.db).await?;
@@ -761,6 +919,18 @@ pub async fn empty_folder(app: AppHandle, state: State<'_, AppState>, mailbox: S
         return Err("Hanya Sampah dan Junk yang bisa dikosongkan.".into());
     }
     let a = active(&state)?;
+    if a.mail().is_some() {
+        let ids: Vec<String> = a.db.lock().unwrap_or_else(|p| p.into_inner()).emails_in(&mailbox, 1_000_000)?.into_iter().map(|m| m.id).collect();
+        if !a.is_pop3() {
+            let mut s = a.imap().await?;
+            crate::imap::empty(&mut s, &mailbox).await?;
+            let _ = s.logout().await;
+        }
+        a.db.lock().unwrap_or_else(|p| p.into_inner()).delete_emails(&ids)?;
+        let _ = app.emit("changed", ());
+        kick(&app, a);
+        return Ok(ids.len() as u32);
+    }
     let s = a.session().await?;
     let total = crate::mail_remote::empty_folder(&s, &mailbox).await?;
     sync::run(&s, &a.db).await?;
@@ -771,12 +941,34 @@ pub async fn empty_folder(app: AppHandle, state: State<'_, AppState>, mailbox: S
 #[tauri::command]
 pub fn identities(state: State<'_, AppState>) -> Result<Vec<Identity>, String> {
     let a = active(&state)?;
+    if a.mail().is_some() {
+        return Ok(vec![mail_identity(&a)]);
+    }
     Ok(identity::cached(&a.db))
+}
+
+/// Akun IMAP/POP3 punya satu identitas: alamat akun dengan nama dari setelan lokal.
+fn mail_identity(a: &Active) -> Identity {
+    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    Identity {
+        id: "main".into(),
+        name: db.meta("setting.displayName").ok().flatten().unwrap_or_default(),
+        email: a.account.email.clone(),
+        reply_to: String::new(),
+        text_signature: String::new(),
+    }
 }
 
 #[tauri::command]
 pub async fn identity_update(app: AppHandle, state: State<'_, AppState>, id: String, name: String, text_signature: String) -> Result<Identity, String> {
     let a = active(&state)?;
+    if a.mail().is_some() {
+        let _ = (&id, &text_signature);
+        let name: String = name.trim().chars().filter(|c| !c.is_control()).take(100).collect();
+        a.db.lock().unwrap_or_else(|p| p.into_inner()).set_meta("setting.displayName", &name)?;
+        let _ = app.emit("changed", ());
+        return Ok(mail_identity(&a));
+    }
     let s = a.session().await?;
     let updated = identity::update(&s, &a.db, &id, &name, &text_signature).await?;
     let _ = app.emit("changed", ());
@@ -787,6 +979,16 @@ pub async fn identity_update(app: AppHandle, state: State<'_, AppState>, id: Str
 #[tauri::command]
 pub async fn undo_send(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     let a = active(&state)?;
+    if a.mail().is_some() {
+        // Email tertunda masih di antrean lokal: cukup dibuang sebelum waktunya.
+        let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+        let held = db.ops()?.into_iter().rev().find(|o| o.kind == "send" && o.error.is_none() && !crate::imap::due(o));
+        let op = held.ok_or("Tidak ada pengiriman yang bisa dibatalkan")?;
+        db.delete_op(op.id)?;
+        drop(db);
+        let _ = app.emit("changed", ());
+        return Ok(op.payload.to_string());
+    }
     let s = a.session().await?;
     let draft = ops::undo_held(&s, &a.db).await?;
     sync::run(&s, &a.db).await?;
@@ -859,6 +1061,38 @@ async fn email_blob_id(a: &Active, id: &str) -> Result<String, String> {
         .ok_or_else(|| "Email tidak ditemukan di server".to_string())
 }
 
+/// Isi lampiran dari server, untuk akun apa pun: JMAP (blob), IMAP (`imap:`), atau POP3 (`pop:`).
+async fn download_blob(a: &Active, blob_id: &str, name: &str, mime: &str) -> Result<Vec<u8>, String> {
+    if let Some(rest) = blob_id.strip_prefix("pop:") {
+        let (id, n) = rest.rsplit_once(':').ok_or("Lampiran tidak ditemukan")?;
+        let raw = crate::pop3::raw(&a.db, id)?;
+        let index: usize = n.parse().map_err(|_| "Lampiran tidak ditemukan")?;
+        return crate::mime::attachment(&raw, index).map(|x| x.2).ok_or_else(|| "Lampiran tidak ditemukan".into());
+    }
+    if blob_id.starts_with("imap:") {
+        let mut s = a.imap().await?;
+        let data = crate::imap::attachment(&mut s, blob_id).await?.2;
+        let _ = s.logout().await;
+        return Ok(data);
+    }
+    Ok(a.session().await?.download(blob_id, name, mime).await?)
+}
+
+/// Email mentah (RFC 5322) untuk akun apa pun.
+async fn raw_email(a: &Active, id: &str) -> Result<Vec<u8>, String> {
+    if a.is_pop3() {
+        return Ok(crate::pop3::raw(&a.db, id)?);
+    }
+    if a.mail().is_some() {
+        let mut s = a.imap().await?;
+        let data = crate::imap::raw(&mut s, id).await?;
+        let _ = s.logout().await;
+        return Ok(data);
+    }
+    let blob = email_blob_id(a, id).await?;
+    Ok(a.session().await?.download(&blob, "mail.eml", "message/rfc822").await?)
+}
+
 fn subject_of(a: &Active, id: &str) -> String {
     a.db.lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -872,8 +1106,7 @@ fn subject_of(a: &Active, id: &str) -> String {
 #[tauri::command]
 pub async fn save_eml(app: AppHandle, state: State<'_, AppState>, email_id: String) -> Result<String, String> {
     let a = active(&state)?;
-    let blob = email_blob_id(&a, &email_id).await?;
-    let data = a.session().await?.download(&blob, "mail.eml", "message/rfc822").await?;
+    let data = raw_email(&a, &email_id).await?;
     let dir = app.path().download_dir().map_err(|e| e.to_string())?;
     let subject = subject_of(&a, &email_id);
     let base = if subject.trim().is_empty() { "email".to_string() } else { safe_name(&subject) };
@@ -886,6 +1119,16 @@ pub async fn save_eml(app: AppHandle, state: State<'_, AppState>, email_id: Stri
 #[tauri::command]
 pub async fn email_source(state: State<'_, AppState>, email_id: String) -> Result<EmailSource, String> {
     let a = active(&state)?;
+    if a.mail().is_some() {
+        let raw = raw_email(&a, &email_id).await?;
+        let headers = mail_parser::MessageParser::default()
+            .parse_headers(&raw[..])
+            .map(|m| m.headers_raw().map(|(n, v)| HeaderLine { name: n.to_string(), value: v.trim().to_string() }).collect())
+            .unwrap_or_default();
+        let truncated = raw.len() > 200_000;
+        let slice = if truncated { &raw[..200_000] } else { &raw[..] };
+        return Ok(EmailSource { headers, text: String::from_utf8_lossy(slice).to_string(), truncated });
+    }
     let s = a.session().await?;
     let r = s
         .call("Email/get", json!({ "ids": [email_id.clone()], "properties": ["headers"] }))
@@ -925,7 +1168,6 @@ pub async fn save_all_attachments(app: AppHandle, state: State<'_, AppState>, em
         n += 1;
     }
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    let s = a.session().await?;
     let mut count = 0usize;
     let mut dilewati = 0usize;
     for att in list {
@@ -933,7 +1175,7 @@ pub async fn save_all_attachments(app: AppHandle, state: State<'_, AppState>, em
             dilewati += 1;
             continue;
         }
-        let data = match s.download(&att.blob_id, &safe_name(&att.name), &att.mime).await {
+        let data = match download_blob(&a, &att.blob_id, &safe_name(&att.name), &att.mime).await {
             Ok(d) => d,
             Err(_) => { dilewati += 1; continue }
         };
@@ -960,7 +1202,7 @@ pub async fn attachment_preview(state: State<'_, AppState>, email_id: String, bl
     if kind == "none" {
         return Ok(Preview { kind: kind.into(), mime: att.mime, data: String::new() });
     }
-    let data = a.session().await?.download(&att.blob_id, &safe_name(&att.name), &att.mime).await?;
+    let data = download_blob(&a, &att.blob_id, &safe_name(&att.name), &att.mime).await?;
     let isi = if kind == "image" {
         use base64::{Engine, engine::general_purpose::STANDARD};
         format!("data:{};base64,{}", att.mime, STANDARD.encode(&data))
@@ -1181,6 +1423,10 @@ pub fn label_apply(app: AppHandle, state: State<'_, AppState>, ids: Vec<String>,
 pub async fn search_advanced(app: AppHandle, state: State<'_, AppState>, filter: SearchFilter) -> Result<Vec<Email>, String> {
     let a = active(&state)?;
     let mailboxes = { a.db.lock().unwrap_or_else(|p| p.into_inner()).mailboxes()? };
+    if a.mail().is_some() {
+        let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+        return Ok(db.recent(5000)?.into_iter().filter(|m| search::matches_local(&filter, m, &mailboxes)).take(300).collect());
+    }
     let jmap_filter = search::build_filter(&filter, &mailboxes)?;
     let s = a.session().await?;
     let r = s.call("Email/query", json!({ "filter": jmap_filter, "limit": 300 })).await?;
@@ -1300,6 +1546,17 @@ fn cached_folder(state: &State<'_, AppState>, id: &str) -> Result<Option<Mailbox
 #[tauri::command]
 pub async fn folder_create(app: AppHandle, state: State<'_, AppState>, name: String) -> Result<String, String> {
     let a = active(&state)?;
+    if a.is_pop3() {
+        return Err("Folder tidak tersedia untuk akun POP3".into());
+    }
+    if a.mail().is_some() {
+        folders::validate_folder_name(&name)?;
+        let mut s = a.imap().await?;
+        let _id = crate::imap::folder_op(&mut s, &a.db, "create", "", &name).await?;
+        let _ = s.logout().await;
+        let _ = app.emit("changed", ());
+        return Ok(_id);
+    }
     let s = a.session().await?;
     let id = crate::mail_remote::folder_create(&s, &name).await?;
     sync::mailboxes(&s, &a.db).await?;
@@ -1314,6 +1571,16 @@ pub async fn folder_rename(app: AppHandle, state: State<'_, AppState>, id: Strin
         return Err("Hanya folder buatan sendiri yang bisa diubah.".into());
     }
     let a = active(&state)?;
+    if a.is_pop3() {
+        return Err("Folder tidak tersedia untuk akun POP3".into());
+    }
+    if a.mail().is_some() {
+        let mut s = a.imap().await?;
+        let _id = crate::imap::folder_op(&mut s, &a.db, "rename", &id, &name).await?;
+        let _ = s.logout().await;
+        let _ = app.emit("changed", ());
+        return Ok(());
+    }
     let s = a.session().await?;
     crate::mail_remote::folder_rename(&s, &id, &name).await?;
     sync::mailboxes(&s, &a.db).await?;
@@ -1327,6 +1594,16 @@ pub async fn folder_delete(app: AppHandle, state: State<'_, AppState>, id: Strin
         return Err("Hanya folder buatan sendiri yang bisa dihapus.".into());
     }
     let a = active(&state)?;
+    if a.is_pop3() {
+        return Err("Folder tidak tersedia untuk akun POP3".into());
+    }
+    if a.mail().is_some() {
+        let mut s = a.imap().await?;
+        let _id = crate::imap::folder_op(&mut s, &a.db, "delete", &id, "").await?;
+        let _ = s.logout().await;
+        let _ = app.emit("changed", ());
+        return Ok(());
+    }
     let s = a.session().await?;
     crate::mail_remote::folder_delete(&s, &id).await?;
     sync::mailboxes(&s, &a.db).await?;
