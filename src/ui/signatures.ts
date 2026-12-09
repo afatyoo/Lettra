@@ -61,6 +61,7 @@ function escapeHtml(s: string): string {
 }
 
 const ALLOWED = new Set(["B", "STRONG", "I", "EM", "U", "S", "BR", "P", "DIV", "SPAN", "A", "IMG", "HR", "FONT", "UL", "OL", "LI", "TABLE", "TBODY", "TR", "TD", "SMALL", "BIG", "SUB", "SUP", "BLOCKQUOTE", "H1", "H2", "H3", "H4"]);
+const DENY = new Set(["SCRIPT", "STYLE", "IFRAME", "OBJECT", "EMBED", "LINK", "META", "FORM", "INPUT", "BUTTON", "TEXTAREA", "SELECT", "TEMPLATE", "NOSCRIPT", "BASE", "FRAME", "FRAMESET"]);
 const ATTRS = new Set(["href", "src", "alt", "width", "height", "style", "color", "data-cid", "title", "align", "colspan", "rowspan"]);
 
 /**
@@ -73,15 +74,19 @@ export function sanitizeSignatureHtml(html: string): string {
   if (!root) return "";
   const walk = (el: Element) => {
     for (const child of [...el.children]) {
-      if (!ALLOWED.has(child.tagName)) {
-        if (["SCRIPT", "STYLE", "IFRAME", "OBJECT", "EMBED", "LINK", "META", "FORM", "INPUT", "BUTTON", "SVG", "MATH"].includes(child.tagName)) child.remove();
-        else child.replaceWith(...child.childNodes);
+      const tag = child.tagName.toUpperCase();
+      if (!ALLOWED.has(tag)) {
+        if (DENY.has(tag) || child.namespaceURI !== "http://www.w3.org/1999/xhtml") { child.remove(); continue; }
+        // Bersihkan isinya dulu, baru buka pembungkusnya; kalau dibalik, anak yang
+        // naik ke atas tidak pernah ikut diperiksa.
+        walk(child);
+        child.replaceWith(...child.childNodes);
         continue;
       }
       for (const attr of [...child.attributes]) {
         const name = attr.name.toLowerCase();
         const value = attr.value.trim();
-        if (!ATTRS.has(name)) { child.removeAttribute(attr.name); continue; }
+        if (name.startsWith("on") || !ATTRS.has(name)) { child.removeAttribute(attr.name); continue; }
         if (name === "href" && !/^(https?:|mailto:|tel:)/i.test(value)) child.removeAttribute(attr.name);
         if (name === "src" && !/^(data:image\/(png|jpeg|gif|webp);base64,|https:)/i.test(value)) child.removeAttribute(attr.name);
         if (name === "style" && /expression|url\s*\(|javascript:|@import/i.test(value)) child.removeAttribute(attr.name);

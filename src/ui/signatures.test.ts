@@ -44,4 +44,10 @@ describe("tanda tangan berformat dan per identitas", () => {
     expect(bersih).toContain("<b>Hai</b>");
     expect(bersih).toContain('src="data:image/png;base64,AAAA"');
   });
+  it("anak dari tag tak dikenal ikut dibersihkan saat pembungkusnya dibuka", () => {
+    const bersih = sanitizeSignatureHtml('<custom><img src="data:image/png;base64,AAAA" onerror="alert(1)"><a href="javascript:x" onclick="y()">l</a></custom><svg><script>1</script></svg><x><y><b onmouseover="z()">t</b></y></x>');
+    expect(bersih).not.toMatch(/onerror|onclick|onmouseover|javascript|script|svg/i);
+    expect(bersih).toContain("<b>t</b>");
+    expect(bersih).toContain('src="data:image/png;base64,AAAA"');
+  });
 });
