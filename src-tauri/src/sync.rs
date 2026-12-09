@@ -14,7 +14,7 @@ fn db(d: &Db) -> std::sync::MutexGuard<'_, Store> {
 }
 
 fn props() -> Value {
-    json!(["id", "threadId", "mailboxIds", "keywords", "from", "to", "cc", "replyTo", "subject", "preview", "receivedAt", "hasAttachment"])
+    json!(["id", "threadId", "mailboxIds", "keywords", "from", "to", "cc", "replyTo", "subject", "preview", "receivedAt", "hasAttachment", "size"])
 }
 
 fn text(v: &Value) -> String {
@@ -49,6 +49,7 @@ pub fn parse_email(v: &Value) -> Email {
         unread: v["keywords"]["$seen"] != json!(true),
         flagged: v["keywords"]["$flagged"] == json!(true),
         has_attachment: v["hasAttachment"] == json!(true),
+        size: v["size"].as_u64().unwrap_or(0),
         mailbox_ids: v["mailboxIds"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default(),
         keywords: v["keywords"].as_object().map(|o| o.iter().filter(|(_, on)| **on == json!(true)).map(|(k, _)| k.clone()).collect()).unwrap_or_default(),
     }

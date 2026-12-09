@@ -50,4 +50,12 @@ describe("tanda tangan berformat dan per identitas", () => {
     expect(bersih).toContain("<b>t</b>");
     expect(bersih).toContain('src="data:image/png;base64,AAAA"');
   });
+  it("menyimpan data-cid, tautan aman, dan gambar https; membuang gaya url() dan gambar data non-gambar", () => {
+    const bersih = sanitizeSignatureHtml('<img src="data:image/png;base64,AAAA" data-cid="c1" data-x="1"><a href="mailto:a@b.c">m</a><img src="https://a/b.png"><img src="data:text/html;base64,AAAA"><span style="background:url(x)">s</span><a href="vbscript:x">v</a>');
+    expect(bersih).toContain('data-cid="c1"');
+    expect(bersih).not.toContain("data-x");
+    expect(bersih).toContain('href="mailto:a@b.c"');
+    expect(bersih).toContain('src="https://a/b.png"');
+    expect(bersih).not.toMatch(/text\/html|url\(|vbscript/);
+  });
 });

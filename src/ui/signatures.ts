@@ -1,3 +1,5 @@
+import DOMPurify from "dompurify";
+
 // Kumpulan tanda tangan per akun, disimpan di setelan "signatures" sebagai JSON.
 // Setelan lama "signature" (satu teks) tetap diisi dengan tanda tangan email baru,
 // supaya versi lama dan kode yang belum tahu kumpulan ini tetap jalan.
@@ -60,42 +62,41 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-const ALLOWED = new Set(["B", "STRONG", "I", "EM", "U", "S", "BR", "P", "DIV", "SPAN", "A", "IMG", "HR", "FONT", "UL", "OL", "LI", "TABLE", "TBODY", "TR", "TD", "SMALL", "BIG", "SUB", "SUP", "BLOCKQUOTE", "H1", "H2", "H3", "H4"]);
-const DENY = new Set(["SCRIPT", "STYLE", "IFRAME", "OBJECT", "EMBED", "LINK", "META", "FORM", "INPUT", "BUTTON", "TEXTAREA", "SELECT", "TEMPLATE", "NOSCRIPT", "BASE", "FRAME", "FRAMESET"]);
-const ATTRS = new Set(["href", "src", "alt", "width", "height", "style", "color", "data-cid", "title", "align", "colspan", "rowspan"]);
+const ALLOWED_TAGS = ["b", "strong", "i", "em", "u", "s", "br", "p", "div", "span", "a", "img", "hr", "font", "ul", "ol", "li", "table", "tbody", "tr", "td", "small", "big", "sub", "sup", "blockquote", "h1", "h2", "h3", "h4"];
+const ALLOWED_ATTR = ["href", "src", "alt", "width", "height", "style", "color", "data-cid", "title", "align", "colspan", "rowspan"];
+const SAFE_HREF = /^(https?:|mailto:|tel:)/i;
+const SAFE_SRC = /^(data:image\/(png|jpeg|gif|webp);base64,|https:)/i;
+const BAD_STYLE = /expression|url\s*\(|javascript:|@import/i;
+
+// Instance sendiri supaya hook di bawah tidak ikut berlaku di pemakaian DOMPurify lain.
+let purifier: ReturnType<typeof DOMPurify> | null = null;
+function getPurifier() {
+  if (purifier) return purifier;
+  const p = DOMPurify(window);
+  p.addHook("uponSanitizeAttribute", (_node, data) => {
+    const value = data.attrValue.trim();
+    if (data.attrName === "href" && !SAFE_HREF.test(value)) data.keepAttr = false;
+    if (data.attrName === "src" && !SAFE_SRC.test(value)) data.keepAttr = false;
+    if (data.attrName === "style" && BAD_STYLE.test(value)) data.keepAttr = false;
+  });
+  purifier = p;
+  return p;
+}
 
 /**
- * Bersihkan HTML tanda tangan: hanya tag dan atribut tata letak sederhana, tanpa skrip,
- * event handler, atau URL berbahaya. Gambar hanya data:image (logo yang ditempel) atau https.
+ * Bersihkan HTML tanda tangan dengan DOMPurify: hanya tag dan atribut tata letak sederhana,
+ * tanpa skrip, event handler, atau URL berbahaya. Gambar hanya data:image (logo) atau https.
+ * Tag lain dibuka (isinya tetap), kecuali tag berbahaya yang dibuang beserta isinya.
  */
 export function sanitizeSignatureHtml(html: string): string {
-  const doc = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
-  const root = doc.body.firstElementChild as HTMLElement | null;
-  if (!root) return "";
-  const walk = (el: Element) => {
-    for (const child of [...el.children]) {
-      const tag = child.tagName.toUpperCase();
-      if (!ALLOWED.has(tag)) {
-        if (DENY.has(tag) || child.namespaceURI !== "http://www.w3.org/1999/xhtml") { child.remove(); continue; }
-        // Bersihkan isinya dulu, baru buka pembungkusnya; kalau dibalik, anak yang
-        // naik ke atas tidak pernah ikut diperiksa.
-        walk(child);
-        child.replaceWith(...child.childNodes);
-        continue;
-      }
-      for (const attr of [...child.attributes]) {
-        const name = attr.name.toLowerCase();
-        const value = attr.value.trim();
-        if (name.startsWith("on") || !ATTRS.has(name)) { child.removeAttribute(attr.name); continue; }
-        if (name === "href" && !/^(https?:|mailto:|tel:)/i.test(value)) child.removeAttribute(attr.name);
-        if (name === "src" && !/^(data:image\/(png|jpeg|gif|webp);base64,|https:)/i.test(value)) child.removeAttribute(attr.name);
-        if (name === "style" && /expression|url\s*\(|javascript:|@import/i.test(value)) child.removeAttribute(attr.name);
-      }
-      walk(child);
-    }
-  };
-  walk(root);
-  return root.innerHTML;
+  return getPurifier().sanitize(html, {
+    ALLOWED_TAGS,
+    ALLOWED_ATTR,
+    ALLOW_DATA_ATTR: false,
+    ALLOW_UNKNOWN_PROTOCOLS: false,
+    ADD_DATA_URI_TAGS: ["img"],
+    KEEP_CONTENT: true,
+  });
 }
 
 /** Isi blok tanda tangan (tanpa pembungkus) untuk disisipkan ke editor email. */

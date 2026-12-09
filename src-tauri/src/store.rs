@@ -37,6 +37,9 @@ pub struct Email {
     pub unread: bool,
     pub flagged: bool,
     pub has_attachment: bool,
+    /// Ukuran email dalam byte (JMAP `size`), untuk urutan berdasarkan ukuran.
+    #[serde(default)]
+    pub size: u64,
     pub mailbox_ids: Vec<String>,
     /// Keyword JMAP, termasuk label `$label-<slug>`.
     #[serde(default)]
@@ -112,6 +115,8 @@ const MIGRATIONS: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS emails_thread ON emails(json_extract(data, '$.threadId'));
      CREATE INDEX IF NOT EXISTS emails_flagged ON emails(json_extract(data, '$.flagged'), received_at);
      CREATE INDEX IF NOT EXISTS emails_received ON emails(received_at);",
+    // 7: email sekarang menyimpan ukuran; state sync dibuang supaya diambil ulang.
+    "DELETE FROM meta WHERE key = 'emailState';",
 ];
 
 fn user_version(db: &Connection) -> Result<i64> {
