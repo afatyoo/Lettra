@@ -127,6 +127,8 @@ export const en: Record<string, string> = {
   "Tanpa enkripsi": "No encryption",
   "Port": "Port",
   "Nama pengguna": "Username",
+  "Hapus email dari server setelah diunduh": "Delete mail from the server after downloading",
+  "Menambahkan akun…": "Adding account…",
   "Tanpa enkripsi, password dan email terkirim terbuka. Pakai hanya untuk server di jaringan sendiri.": "Without encryption, your password and mail travel in the clear. Use it only for a server on your own network.",
   "berhasil masuk": "signed in",
   "Koneksi berhasil. Menambahkan akun IMAP/POP3 hadir di pembaruan berikutnya.": "Connection works. Adding IMAP/POP3 accounts arrives in the next update.",

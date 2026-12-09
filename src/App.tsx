@@ -43,6 +43,7 @@ export default function App() {
       <Login
         initialError={error}
         onDemo={() => setBackend(demoBackend())}
+        onMailAdded={(a) => setBackend(liveBackend(a.email, a.server))}
         onLogin={async (email, server) => {
           if (!isTauri()) {
             throw t("Login hanya bisa dari aplikasi Lettra. Jalankan pnpm tauri dev, atau pakai data contoh di browser.");

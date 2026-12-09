@@ -3,7 +3,8 @@ import { IconCheck, IconX } from "@tabler/icons-react";
 import { t } from "../i18n";
 import { translateRust } from "../locales/errors";
 import {
-  defaultPort, defaultSmtpPort, discoverMail, isDefaultPort, testMail,
+  addMailAccount, defaultPort, defaultSmtpPort, discoverMail, isDefaultPort, testMail,
+  type AddedAccount,
   type Discovered, type MailConf, type Protocol, type Security, type ServerConf, type TestResult,
 } from "../data/mailSetup";
 
@@ -43,12 +44,12 @@ function ServerFields({ legend, value, onChange, onSecurity }: {
   );
 }
 
-export function MailSetup({ onBack, initialEmail = "" }: { onBack: () => void; initialEmail?: string }) {
+export function MailSetup({ onBack, onAdded, initialEmail = "" }: { onBack: () => void; onAdded?: (a: AddedAccount) => void; initialEmail?: string }) {
   const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState("");
   const [conf, setConf] = useState<MailConf | null>(null);
   const [source, setSource] = useState<Discovered["source"] | null>(null);
-  const [busy, setBusy] = useState<"" | "find" | "test">("");
+  const [busy, setBusy] = useState<"" | "find" | "test" | "add">("");
   const [error, setError] = useState("");
   const [result, setResult] = useState<TestResult | null>(null);
 
@@ -77,6 +78,17 @@ export function MailSetup({ onBack, initialEmail = "" }: { onBack: () => void; i
     } catch (err) {
       setError(String(err));
     } finally {
+      setBusy("");
+    }
+  }
+
+  async function add() {
+    if (!conf || !onAdded) return;
+    setBusy("add"); setError("");
+    try {
+      onAdded(await addMailAccount(email, conf, password));
+    } catch (err) {
+      setError(String(err));
       setBusy("");
     }
   }
@@ -130,8 +142,15 @@ export function MailSetup({ onBack, initialEmail = "" }: { onBack: () => void; i
                 </li>
               </ul>
             )}
-            {ok && <p className="mail-source">{t("Koneksi berhasil. Menambahkan akun IMAP/POP3 hadir di pembaruan berikutnya.")}</p>}
-            <button type="button" className="btn-dark" disabled={busy !== ""} onClick={test}>{busy === "test" ? t("Mengetes koneksi…") : t("Tes koneksi")}</button>
+            {conf.protocol === "pop3" && (
+              <label className="mail-check">
+                <input type="checkbox" checked={!!conf.popDelete} onChange={(e) => edit({ ...conf, popDelete: e.target.checked })} />
+                <span>{t("Hapus email dari server setelah diunduh")}</span>
+              </label>
+            )}
+            {ok && onAdded
+              ? <button type="button" className="btn-dark" disabled={busy !== ""} onClick={add}>{busy === "add" ? t("Menambahkan akun…") : t("Tambah akun")}</button>
+              : <button type="button" className="btn-dark" disabled={busy !== ""} onClick={test}>{busy === "test" ? t("Mengetes koneksi…") : t("Tes koneksi")}</button>}
           </>
         )}
         {error && <p className="error" role="alert">{error}</p>}

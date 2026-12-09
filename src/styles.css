@@ -747,6 +747,8 @@ body.resizing iframe { pointer-events: none; }
 .mail-server { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px 2px; margin: 0 0 14px; }
 .mail-server legend { font-size: 12px; font-weight: 600; color: var(--text-2); padding: 0 4px; }
 .mail-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px; gap: 10px; }
+.mail-check { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--text-2); }
+.mail-check input { margin: 0; }
 .mail-source, .mail-warn { font-size: 12px; margin: 0 0 14px !important; }
 .mail-warn { color: var(--danger) !important; }
 .mail-protocol { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; padding: 2px; margin-bottom: 14px; }

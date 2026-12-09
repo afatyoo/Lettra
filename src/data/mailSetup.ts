@@ -4,7 +4,7 @@ import { errorText } from "../locales/errors";
 export type Security = "tls" | "starttls" | "none";
 export type Protocol = "imap" | "pop3";
 export type ServerConf = { host: string; port: number; security: Security; username: string };
-export type MailConf = { protocol: Protocol; incoming: ServerConf; smtp: ServerConf };
+export type MailConf = { protocol: Protocol; incoming: ServerConf; smtp: ServerConf; popDelete?: boolean };
 export type Discovered = { conf: MailConf; source: "autoconfig" | "ispdb" | "srv" | "guess" };
 /** null berarti berhasil. */
 export type TestResult = { incoming: string | null; smtp: string | null };
@@ -29,4 +29,6 @@ function invoke<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
 }
 
 export const discoverMail = (email: string) => invoke<Discovered>("mail_discover", { email });
+export type AddedAccount = { email: string; server: string };
+export const addMailAccount = (email: string, conf: MailConf, password: string) => invoke<AddedAccount>("mail_add", { email, conf, password });
 export const testMail = (conf: MailConf, password: string) => invoke<TestResult>("mail_test", { conf, password });

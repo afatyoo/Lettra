@@ -2,9 +2,11 @@ import { useState } from "react";
 import { LettraMark } from "./LettraMark";
 import { setLang, t, useLang } from "../i18n";
 import { MailSetup } from "./MailSetup";
+import type { AddedAccount } from "../data/mailSetup";
 
-export function Login({ onLogin, onDemo, initialError }: {
+export function Login({ onLogin, onDemo, onMailAdded, initialError }: {
   initialError?: string;
+  onMailAdded?: (a: AddedAccount) => void;
   onLogin: (email: string, server: string | null) => Promise<void>;
   onDemo: () => void;
 }) {
@@ -30,7 +32,7 @@ export function Login({ onLogin, onDemo, initialError }: {
     }
   }
 
-  if (imap) return <MailSetup initialEmail={import.meta.env.DEV ? "" : email} onBack={() => setImap(false)} />;
+  if (imap) return <MailSetup initialEmail={import.meta.env.DEV ? "" : email} onBack={() => setImap(false)} onAdded={onMailAdded} />;
 
   return (
     <div className="login">
