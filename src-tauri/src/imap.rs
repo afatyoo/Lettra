@@ -569,7 +569,7 @@ pub async fn idle_loop(app: tauri::AppHandle, a: std::sync::Arc<crate::account::
     let mut wait = 30;
     loop {
         let round = async {
-            let mut s = a.imap().await?;
+            let mut s = a.imap_fresh().await?;
             let caps = s.capabilities().await.map_err(imap_err)?;
             if !caps.has_str("IDLE") {
                 return Ok::<bool, Error>(false);
