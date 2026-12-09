@@ -4,6 +4,7 @@ import type { AccountInfo, AccountSummary, Backend, Capabilities, Folder, Identi
 import { RuleEditor } from "./RuleEditor";
 import { formatBytes } from "./format";
 import { newSignatureId, parseLibrary, SIGNATURES_KEY, signatureText, type SignatureLibrary } from "./signatures";
+import { checkForUpdate, inDesktopApp, type AvailableUpdate } from "../updater";
 import { getLang, setLang, t, useLang, type Lang } from "../i18n";
 
 type Section = "aturan" | "penyimpanan" | "umum" | "akun" | "tanda-tangan" | "mengirim" | "libur" | "privasi" | "notifikasi" | "tentang";
@@ -37,6 +38,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   const [section, setSection] = useState<Section>(initialSection);
   const [accountList, setAccountList] = useState<AccountSummary[]>([]);
   const [draft, setDraft] = useState(signature);
+  const [upd, setUpd] = useState<{ state: "idle" | "checking" | "none" | "available" | "installing" | "error"; update?: AvailableUpdate; progress?: number | null; message?: string }>({ state: "idle" });
   const [lib, setLib] = useState<SignatureLibrary>(() => parseLibrary({ signature }, t("Tanda tangan")));
   const [sigId, setSigId] = useState<string | null>(() => parseLibrary({ signature }, t("Tanda tangan")).list[0]?.id ?? null);
   const [sigName, setSigName] = useState(() => parseLibrary({ signature }, t("Tanda tangan")).list[0]?.name ?? "");
@@ -654,6 +656,34 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                 <dt>{t("Kode")}</dt>
                 <dd><button className="link" onClick={() => backend.openLink(REPO).catch((e) => setError(String(e)))}>{t("github.com/afatyoo/Lettra")}</button></dd>
               </dl>
+              {inDesktopApp() && (
+                <div className="update-box">
+                  {upd.state === "available" && upd.update ? (
+                    <>
+                      <p><b>{t("Versi {v} tersedia.", { v: upd.update.version })}</b></p>
+                      <button className="btn-dark inline" onClick={() => {
+                        const u = upd.update!;
+                        setUpd({ state: "installing", update: u, progress: 0 });
+                        u.install((p) => setUpd({ state: "installing", update: u, progress: p }))
+                          .catch((e) => setUpd({ state: "error", message: String(e) }));
+                      }}>{t("Perbarui dan mulai ulang")}</button>
+                    </>
+                  ) : upd.state === "installing" ? (
+                    <p className="note" role="status">{t("Mengunduh pembaruan…")} {upd.progress != null ? `${Math.round(upd.progress * 100)}%` : ""}</p>
+                  ) : (
+                    <>
+                      <button className="btn-line inline" disabled={upd.state === "checking"} onClick={() => {
+                        setUpd({ state: "checking" });
+                        checkForUpdate()
+                          .then((u) => setUpd(u ? { state: "available", update: u } : { state: "none" }))
+                          .catch((e) => setUpd({ state: "error", message: String(e) }));
+                      }}>{upd.state === "checking" ? t("Memeriksa…") : t("Periksa pembaruan")}</button>
+                      {upd.state === "none" && <span className="note" role="status">{t("Lettra sudah versi terbaru.")}</span>}
+                    </>
+                  )}
+                  {upd.state === "error" && <p className="error" role="alert">{t("Gagal memeriksa pembaruan: {m}", { m: upd.message ?? "" })}</p>}
+                </div>
+              )}
               {error && <p className="error" role="alert">{error}</p>}
             </section>
           )}

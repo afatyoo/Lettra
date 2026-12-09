@@ -1,0 +1,29 @@
+name: updater
+
+# Saat rilis diterbitkan, latest.json dari rilis itu disalin ke rilis bertag "updater".
+# Aplikasi selalu membaca alamat tetap releases/download/updater/latest.json, karena
+# pre-release tidak pernah menjadi /releases/latest di GitHub.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  feed:
+    if: github.event.release.tag_name != 'updater'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Ambil latest.json dari rilis yang baru terbit
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern latest.json
+      - name: Pastikan rilis updater ada
+        run: |
+          gh release view updater --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create updater --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+              --title "Update feed" --notes "Used by the app to find new versions. Download Lettra from the versioned releases."
+      - name: Ganti latest.json di rilis updater
+        run: gh release upload updater latest.json --repo "$GITHUB_REPOSITORY" --clobber

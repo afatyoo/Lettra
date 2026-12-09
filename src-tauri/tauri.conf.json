@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "lettra",
-  "version": "0.1.0-beta.2",
+  "version": "0.1.0-beta.3",
   "identifier": "id.web.afatyo.lettra",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -50,7 +50,8 @@
           "English"
         ]
       }
-    }
+    },
+    "createUpdaterArtifacts": true
   },
   "plugins": {
     "deep-link": {
@@ -58,6 +59,15 @@
         "schemes": [
           "mailto"
         ]
+      }
+    },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVCQzhFODZEMUE2RTA2OTIKUldTU0JtNGFiZWpJVzVJNTRnejNtN1kzTkkrM25tMlFiQ2FkbThUN1FBSmczR1BpZkczeTJYdkcK",
+      "endpoints": [
+        "https://github.com/afatyoo/Lettra/releases/download/updater/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }
