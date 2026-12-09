@@ -20,3 +20,34 @@ describe("kumpulan tanda tangan", () => {
     expect(parseLibrary({ signatures: "{rusak", signature: "Lama" }, "x").list[0].text).toBe("Lama");
   });
 });
+
+import { sanitizeSignatureHtml, signatureBlock, signatureFor } from "./signatures";
+describe("tanda tangan berformat dan per identitas", () => {
+  const raw = JSON.stringify({
+    list: [{ id: "a", name: "Excellent", text: "A", html: "<b>A</b>" }, { id: "b", name: "Aktiva", text: "B" }],
+    newId: "a", replyId: "a", byIdentity: { "id-aktiva": { newId: "b", replyId: null } },
+  });
+  it("identitas yang diatur khusus memakai pilihannya sendiri, lainnya pilihan umum", () => {
+    const lib = parseLibrary({ signatures: raw }, "x");
+    expect(signatureFor(lib, "new", "id-aktiva")?.id).toBe("b");
+    expect(signatureFor(lib, "reply", "id-aktiva")).toBeNull();
+    expect(signatureFor(lib, "new", "id-lain")?.id).toBe("a");
+  });
+  it("blok HTML dipakai apa adanya, blok teks di-escape", () => {
+    const lib = parseLibrary({ signatures: raw }, "x");
+    expect(signatureBlock(lib.list[0])).toBe("<div data-signature>--<br><b>A</b></div>");
+    expect(signatureBlock({ id: "t", name: "t", text: "<x>\nB" })).toBe("<div data-signature>--<br>&lt;x&gt;<br>B</div>");
+  });
+  it("membuang skrip, event handler, dan URL berbahaya", () => {
+    const bersih = sanitizeSignatureHtml('<b onclick="x()">Hai</b><script>alert(1)</script><a href="javascript:x">l</a><img src="http://a/b.png"><img src="data:image/png;base64,AAAA" data-cid="c1">');
+    expect(bersih).not.toMatch(/script|onclick|javascript|http:/);
+    expect(bersih).toContain("<b>Hai</b>");
+    expect(bersih).toContain('src="data:image/png;base64,AAAA"');
+  });
+  it("anak dari tag tak dikenal ikut dibersihkan saat pembungkusnya dibuka", () => {
+    const bersih = sanitizeSignatureHtml('<custom><img src="data:image/png;base64,AAAA" onerror="alert(1)"><a href="javascript:x" onclick="y()">l</a></custom><svg><script>1</script></svg><x><y><b onmouseover="z()">t</b></y></x>');
+    expect(bersih).not.toMatch(/onerror|onclick|onmouseover|javascript|script|svg/i);
+    expect(bersih).toContain("<b>t</b>");
+    expect(bersih).toContain('src="data:image/png;base64,AAAA"');
+  });
+});
