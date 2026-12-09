@@ -60,7 +60,7 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: Lettra ${{ github.ref_name }}
-          releaseBody: Build belum bertanda tangan. Lihat docs/server-setup.md untuk menyiapkan server.
+          releaseBody: Unsigned build. See docs/server-setup.md to prepare a server.
           releaseDraft: true
           prerelease: true
           args: ${{ matrix.args }}
