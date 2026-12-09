@@ -12,8 +12,10 @@ Get the installer for your system from [Releases](https://github.com/afatyoo/Let
 
 The beta builds are not signed yet, so the system warns you the first time:
 
-* **macOS:** right-click Lettra in Applications, choose **Open**, then **Open** again. If macOS says the app is damaged, run `xattr -cr /Applications/Lettra.app` in Terminal.
+* **macOS:** open Lettra once, then go to **System Settings > Privacy & Security** and click **Open Anyway**. On macOS 14 or older, right-click Lettra in Applications and choose **Open**.
 * **Windows:** when SmartScreen appears, click **More info**, then **Run anyway**.
+
+Step by step, with a Terminal alternative: [docs/install.md](docs/install.md).
 
 You need a JMAP server with OAuth. See [docs/server-setup.en.md](docs/server-setup.en.md).
 
