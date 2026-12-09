@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   IconAddressBook, IconAlertOctagon, IconCalendar, IconArchive, IconBookmark, IconFileText, IconInbox, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
   IconAdjustmentsHorizontal, IconCheck, IconPaperclip, IconPencil, IconPlus, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
+  IconArrowLeft,
 } from "@tabler/icons-react";
 import type { AccountInfo, Backend, Capabilities, Email, LabelDef, Opened, SavedSearch, Snapshot, Status, View } from "../data/backend";
 import { Composer, draftKey, emptyDraft, escapeHtml, type Draft } from "./Composer";
@@ -28,7 +29,7 @@ import { AccountSwitcher } from "./AccountSwitcher";
 import { t } from "../i18n";
 import { translateRust } from "../locales/errors";
 
-type ListPrefs = { threads: boolean; pane: "right" | "bottom"; sort: "date" | "from" | "subject"; dir: "desc" | "asc"; group: "date" | "none"; listW: number; listH: number };
+type ListPrefs = { threads: boolean; pane: "right" | "bottom" | "off"; sort: "date" | "from" | "subject" | "size"; dir: "desc" | "asc"; group: "date" | "none"; listW: number; listH: number };
 const DEFAULT_PREFS: ListPrefs = { threads: true, pane: "right", sort: "date", dir: "desc", group: "date", listW: 340, listH: 320 };
 function loadPrefs(): ListPrefs {
   try { return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem("lettra.listView") ?? "{}") }; } catch { return DEFAULT_PREFS; }
@@ -196,7 +197,10 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
     list = list.filter((g) => filter === "all" || g.some((m) => m.unread));
     const key = (m: Email) => prefs.sort === "from" ? (m.fromName || m.fromEmail).toLowerCase() : prefs.sort === "subject" ? m.subject.toLowerCase() : m.receivedAt;
     const sign = prefs.dir === "asc" ? 1 : -1;
-    return list.sort((a, b) => sign * key(a[0]).localeCompare(key(b[0])) || b[0].receivedAt.localeCompare(a[0].receivedAt));
+    // Percakapan diurutkan menurut email terbesarnya.
+    const size = (g: Email[]) => Math.max(...g.map((m) => m.size ?? 0));
+    const cmp = prefs.sort === "size" ? (a: Email[], b: Email[]) => size(a) - size(b) : (a: Email[], b: Email[]) => key(a[0]).localeCompare(key(b[0]));
+    return list.sort((a, b) => sign * cmp(a, b) || b[0].receivedAt.localeCompare(a[0].receivedAt));
   }, [emails, filter, prefs.threads, prefs.sort, prefs.dir]);
   const dateHeads = prefs.group === "date" && prefs.sort === "date";
   const selected = emails.find((m) => m.id === selectedId) ?? null;
@@ -367,7 +371,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
       }
       if (e.key === "Escape" && shortcutsOpen) { setShortcutsOpen(false); return; }
       if (typing || mod || draft || menu || shortcutsOpen || folderMenu) return;
-      if (e.key === "Escape") { setSelection(clearSelection()); setConfirm(null); return; }
+      if (e.key === "Escape") { setSelection(clearSelection()); setConfirm(null); if (prefs.pane === "off") setSelectedId(null); return; }
       if (k === "g") { pendingG.current = Date.now(); return; }
 
       const pending = Date.now() - pendingG.current < 1000;
@@ -430,7 +434,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const outboxCount = data.outbox.length;
 
   return (
-    <div className={`app ${collapsed ? "collapsed" : ""} ${section !== "mail" ? "app-wide" : ""} ${section === "mail" && prefs.pane === "bottom" ? "pane-bottom" : ""}`}
+    <div className={`app ${collapsed ? "collapsed" : ""} ${section !== "mail" ? "app-wide" : ""} ${section === "mail" && prefs.pane === "bottom" ? "pane-bottom" : ""} ${section === "mail" && prefs.pane === "off" ? `pane-off ${selectedId && selection.ids.size === 0 ? "reading" : ""}` : ""}`}
       style={{ "--list-w": `${prefs.listW}px`, "--list-h": `${prefs.listH}px` } as React.CSSProperties}>
       <nav className="rail" aria-label={t("Aplikasi")}>
         <span className="rail-mark" aria-hidden="true"><LettraMark size={16} /></span>
@@ -615,9 +619,11 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
               <div className="view-menu" role="menu" aria-label={t("Opsi tampilan")}>
                 {([
                   [t("Tampilkan"), [[t("Per percakapan"), prefs.threads, { threads: true }], [t("Per pesan"), !prefs.threads, { threads: false }]]],
-                  [t("Panel baca"), [[t("Di kanan"), prefs.pane === "right", { pane: "right" }], [t("Di bawah"), prefs.pane === "bottom", { pane: "bottom" }]]],
-                  [t("Urutkan"), [[t("Tanggal"), prefs.sort === "date", { sort: "date", dir: "desc" }], [t("Pengirim"), prefs.sort === "from", { sort: "from", dir: "asc" }], [t("Subjek"), prefs.sort === "subject", { sort: "subject", dir: "asc" }]]],
-                  ["", [[t("Terbaru dulu / Z ke A"), prefs.dir === "desc", { dir: "desc" }], [t("Terlama dulu / A ke Z"), prefs.dir === "asc", { dir: "asc" }]]],
+                  [t("Panel baca"), [[t("Di kanan"), prefs.pane === "right", { pane: "right" }], [t("Di bawah"), prefs.pane === "bottom", { pane: "bottom" }], [t("Mati"), prefs.pane === "off", { pane: "off" }]]],
+                  [t("Urutkan"), [[t("Tanggal"), prefs.sort === "date", { sort: "date", dir: "desc" }], [t("Pengirim"), prefs.sort === "from", { sort: "from", dir: "asc" }], [t("Subjek"), prefs.sort === "subject", { sort: "subject", dir: "asc" }], [t("Ukuran"), prefs.sort === "size", { sort: "size", dir: "desc" }]]],
+                  ["", prefs.sort === "size"
+                    ? [[t("Terbesar dulu"), prefs.dir === "desc", { dir: "desc" }], [t("Terkecil dulu"), prefs.dir === "asc", { dir: "asc" }]]
+                    : [[t("Terbaru dulu / Z ke A"), prefs.dir === "desc", { dir: "desc" }], [t("Terlama dulu / A ke Z"), prefs.dir === "asc", { dir: "asc" }]]],
                   [t("Kelompokkan"), [[t("Per tanggal"), prefs.group === "date", { group: "date" }], [t("Tanpa kelompok"), prefs.group === "none", { group: "none" }]]],
                 ] as [string, [string, boolean, Partial<ListPrefs>][]][]).map(([head, items], i) => (
                   <div key={i} className="view-menu-group">
@@ -722,6 +728,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
       <section className="reader" aria-label={t("Panel baca")}>
         <div className="bar">
           <div className="tools">
+            {prefs.pane === "off" && <button className="tool pane-back" onClick={() => setSelectedId(null)} title={t("Kembali ke daftar (Esc)")}><IconArrowLeft size={16} /> <span>{t("Kembali")}</span></button>}
             <button className="tool" disabled={!selected} onClick={remove} title={t("Hapus")}><IconTrash size={16} /> <span>{confirm === "destroy" ? t("Hapus permanen?") : t("Hapus")}</span></button>
             <button className="tool" disabled={!selected || !roleId("archive")} onClick={() => moveTo(roleId("archive"))} title={t("Arsip (E)")}><IconArchive size={16} /> <span>{t("Arsip")}</span></button>
             <button className="tool" disabled={!selected || !roleId("junk")} onClick={() => moveTo(roleId("junk"))} title={t("Spam")}><IconAlertOctagon size={16} /> <span>{t("Spam")}</span></button>

@@ -13,7 +13,7 @@ export type Folder = { id: string; name: string; role: string | null; unread: nu
 export type Email = {
   id: string; threadId: string; fromName: string; fromEmail: string; to: string; cc: string; replyTo: string;
   subject: string; preview: string; receivedAt: string; unread: boolean; flagged: boolean;
-  hasAttachment: boolean; mailboxIds: string[]; labels?: string[]; keywords?: string[];
+  hasAttachment: boolean; size?: number; mailboxIds: string[]; labels?: string[]; keywords?: string[];
 };
 
 export type Attachment = { blobId: string; name: string; mime: string; size: number; cid?: string };
@@ -271,12 +271,18 @@ function demoRemove(current: string, email: string): AccountInfo | null {
   return demoAccounts[0] ? demoInfo(demoAccounts[0]) : null;
 }
 
+/** Perkiraan ukuran email contoh: isi HTML ditambah lampiran ("240 KB"). */
+function demoSize(m: { html: string; attachments: { size: string }[] }): number {
+  const kb = m.attachments.reduce((n, a) => n + (parseFloat(a.size) || 0) * (/MB/i.test(a.size) ? 1024 : 1), 0);
+  return m.html.length + Math.round(kb * 1024);
+}
+
 /** Data contoh di memori, dipakai untuk melihat tampilan di browser. */
 export function demoBackend(account = "uji@lettra.test"): Backend {
   let emails: Email[] = sampleMessages.map((m) => ({
     id: m.id, threadId: m.subject.replace(/^Re: /, ""), fromName: m.from.name, fromEmail: m.from.email, to: m.to, cc: "", replyTo: "",
     subject: m.subject, preview: m.preview, receivedAt: m.date, unread: m.unread, flagged: m.flagged,
-    hasAttachment: m.attachments.length > 0, mailboxIds: [m.folderId], labels: m.labels,
+    hasAttachment: m.attachments.length > 0, size: demoSize(m), mailboxIds: [m.folderId], labels: m.labels,
   }));
   let changed = () => {};
   const settings: Record<string, string> = {};

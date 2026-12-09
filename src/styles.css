@@ -731,3 +731,11 @@ body.resizing iframe { pointer-events: none; }
 .sig-edit .setting-row { flex-direction: column; align-items: stretch; gap: 4px; }
 .sig-edit .setting-row > label { font-size: 11px; font-weight: 600; color: var(--text-3); width: auto; flex: none; }
 .sig-edit .setting-row > input, .sig-edit .setting-row > select { width: 100%; }
+
+/* Panel baca mati: daftar memenuhi lebar; email yang dibuka menggantikan daftar. */
+.app.pane-off { grid-template-columns: 60px 228px 1fr; }
+.app.pane-off.collapsed { grid-template-columns: 60px 62px 1fr; }
+.app.pane-off > .reader, .app.pane-off.reading > .list { display: none; }
+.app.pane-off.reading > .reader { display: flex; grid-column: 3; }
+.app.pane-off .pane-resizer { display: none; }
+.app:not(.pane-off) .pane-back { display: none; }
