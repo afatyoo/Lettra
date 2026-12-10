@@ -8,7 +8,7 @@ function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   return rawInvoke<T>(cmd, args).catch((e: unknown) => { throw errorText(e); });
 }
 
-export type Folder = { id: string; name: string; role: string | null; unread: number; total: number };
+export type Folder = { id: string; name: string; role: string | null; unread: number; total: number; depth?: number; path?: string };
 
 export type Email = {
   id: string; threadId: string; fromName: string; fromEmail: string; to: string; cc: string; replyTo: string;
@@ -145,6 +145,10 @@ export interface Backend {
   accounts(): Promise<AccountSummary[]>;
   switchAccount(email: string): Promise<AccountInfo>;
   addAccount(email: string, server?: string): Promise<AccountInfo>;
+  /** Akun IMAP: sinkron folder yang baru dibuka. */
+  folderOpened?(mailbox: string): Promise<void>;
+  /** Akun IMAP/POP3: simpan password baru setelah dites. */
+  mailPassword?(password: string): Promise<void>;
   removeAccount(email: string): Promise<AccountInfo | null>;
   /** Jumlah belum dibaca akun lain berubah. */
   subscribeAccounts(onChange: () => void): () => void;
@@ -241,6 +245,8 @@ export function liveBackend(account: string, server?: string): Backend {
     settings: () => invoke("settings"),
     setSetting: (key, value) => invoke("set_setting", { key, value }),
     sync: () => invoke("sync_now"),
+    folderOpened: (mailbox) => invoke("folder_opened", { mailbox }),
+    mailPassword: (password) => invoke("mail_password", { password }),
     logout: () => invoke("logout"),
     accounts: () => invoke("accounts_list"),
     switchAccount: (email) => invoke("account_switch", { email }),

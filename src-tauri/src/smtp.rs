@@ -8,7 +8,7 @@ use crate::sync::Db;
 use futures_util::TryStreamExt;
 use lettre::message::header::{ContentType, HeaderName, HeaderValue};
 use lettre::message::{Attachment, Mailbox, Mailboxes, MultiPart, SinglePart};
-use lettre::{AsyncTransport, Message};
+use lettre::Message;
 
 fn db(d: &Db) -> std::sync::MutexGuard<'_, Store> {
     d.lock().unwrap_or_else(|p| p.into_inner())
@@ -127,12 +127,11 @@ pub async fn append(s: &mut ImapSession, folder: &str, flags: &str, raw: &[u8]) 
 /// Susun lalu kirim lewat SMTP. Mengembalikan email yang terkirim (untuk disalin ke Terkirim).
 pub async fn deliver(store: &Db, conf: &MailConf, password: &str, email: &str, o: &Outgoing, files: &[(String, String, Vec<u8>, Option<String>)]) -> Result<Message, Error> {
     let message = build(sender(store, email)?, o, files)?;
-    let transport = crate::mailconf::smtp_transport(&conf.smtp, password).map_err(Error::Rejected)?;
-    transport.send(message.clone()).await.map_err(|e| {
-        if e.is_permanent() {
-            Error::Rejected(format!("Server SMTP menolak: {e}"))
+    crate::mailconf::smtp_send(&conf.smtp, password, &message).await.map_err(|e| {
+        if e.permanent {
+            Error::Rejected(format!("Server SMTP menolak: {}", e.message))
         } else {
-            Error::Offline(format!("SMTP: {e}"))
+            Error::Offline(format!("SMTP: {}", e.message))
         }
     })?;
     Ok(message)

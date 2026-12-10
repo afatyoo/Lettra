@@ -130,8 +130,8 @@ mod tests {
 
     fn boxes() -> Vec<Mailbox> {
         vec![
-            Mailbox { id: "inbox".into(), name: "Kotak Masuk".into(), role: Some("inbox".into()), unread: 0, total: 0, sort: 0 },
-            Mailbox { id: "sent1".into(), name: "Sent Items".into(), role: Some("sent".into()), unread: 0, total: 0, sort: 1 },
+            Mailbox { id: "inbox".into(), name: "Kotak Masuk".into(), role: Some("inbox".into()), unread: 0, total: 0, sort: 0, ..Default::default() },
+            Mailbox { id: "sent1".into(), name: "Sent Items".into(), role: Some("sent".into()), unread: 0, total: 0, sort: 1, ..Default::default() },
         ]
     }
 

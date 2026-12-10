@@ -238,7 +238,16 @@ async fn refresh_mail(app: &AppHandle, a: &Active) {
         let conf = a.mail().cloned().ok_or_else(|| Error::Rejected("Bukan akun IMAP".into()))?;
         let password = a.password()?;
         if a.is_pop3() {
-            return crate::pop3::refresh(&a.db, &conf, &password, &a.account.email).await;
+            let (problems, fresh, more) = crate::pop3::refresh(&a.db, &conf, &password, &a.account.email).await?;
+            if more {
+                // Masih ada email yang belum diunduh: lanjut di latar setelah putaran ini.
+                let state = app.state::<AppState>();
+                let found = lock(&state.accounts).iter().find(|x| x.account.email == a.account.email).cloned();
+                if let Some(next) = found {
+                    kick(app, next);
+                }
+            }
+            return Ok((problems, fresh));
         }
         let mut s = a.imap().await?;
         let problems = crate::imap::flush(&mut s, &a.db, &conf, &password).await?;
@@ -457,6 +466,33 @@ pub async fn mail_add(app: AppHandle, state: State<'_, AppState>, email: String,
     *lock(&state.current) = Some(email);
     status(&app, None);
     Ok(info(&a))
+}
+
+/// Ganti password akun IMAP/POP3 yang ditolak server. Dites dulu sebelum disimpan.
+#[tauri::command]
+pub async fn mail_password(app: AppHandle, state: State<'_, AppState>, password: String) -> Result<(), String> {
+    let a = active(&state)?;
+    let conf = a.mail().cloned().ok_or("Bukan akun IMAP")?;
+    if password.is_empty() {
+        return Err("Password harus diisi".into());
+    }
+    let r = crate::mailconf::test(&conf, &password).await?;
+    if let Some(e) = r.incoming.or(r.smtp) {
+        return Err(e);
+    }
+    crate::auth::token_store::save(&a.account.email, &password)?;
+    status(&app, None);
+    kick(&app, a);
+    Ok(())
+}
+
+/// Ambil sertifikat server (tanpa login) untuk ditunjukkan sebelum dipercaya pengguna.
+#[tauri::command]
+pub async fn mail_cert(server: crate::mailconf::ServerConf, kind: String) -> Result<crate::mailconf::CertInfo, String> {
+    if !["imap", "pop3", "smtp"].contains(&kind.as_str()) {
+        return Err("Jenis server tidak dikenal".into());
+    }
+    crate::mailconf::fetch_cert(&server, &kind).await
 }
 
 /// Cari pengaturan IMAP/POP3 + SMTP untuk alamat email (autoconfig, ISPDB, SRV, tebakan).
@@ -786,6 +822,20 @@ pub async fn thread_emails(state: State<'_, AppState>, thread_id: String) -> Res
     let a = active(&state)?;
     let session = a.session().await.ok();
     sync::thread(session.as_ref(), &a.db, &thread_id).await.map_err(|e| e.to_string())
+}
+
+/// Folder dibuka di layar: akun IMAP langsung sinkron folder itu.
+#[tauri::command]
+pub async fn folder_opened(app: AppHandle, state: State<'_, AppState>, mailbox: String) -> Result<(), String> {
+    let a = active(&state)?;
+    if a.mail().is_none() || a.is_pop3() {
+        return Ok(());
+    }
+    let _busy = a.busy.lock().await;
+    let mut s = a.imap().await?;
+    crate::imap::sync_one(&mut s, &a.db, &mailbox).await?;
+    let _ = app.emit("changed", ());
+    Ok(())
 }
 
 #[tauri::command]

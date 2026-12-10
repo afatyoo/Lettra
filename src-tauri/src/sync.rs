@@ -63,6 +63,7 @@ pub fn parse_mailbox(m: &Value) -> Mailbox {
         unread: m["unreadEmails"].as_u64().unwrap_or(0),
         total: m["totalEmails"].as_u64().unwrap_or(0),
         sort: m["sortOrder"].as_u64().unwrap_or(0),
+        ..Default::default()
     }
 }
 

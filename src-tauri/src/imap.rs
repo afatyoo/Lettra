@@ -111,6 +111,16 @@ pub fn display_name(raw: &str, delimiter: Option<&str>) -> String {
     }
 }
 
+/// Nama ujung dan kedalaman dari jalur "A/B/C". Anak Kotak Masuk ("INBOX/x") ditampilkan
+/// satu tingkat di bawahnya.
+pub fn leaf(path: &str) -> (String, u32) {
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    match parts.last() {
+        Some(last) if parts.len() > 1 => (last.to_string(), (parts.len() - 1) as u32),
+        _ => (path.to_string(), 0),
+    }
+}
+
 pub struct FolderInfo {
     pub mailbox: Mailbox,
     pub selectable: bool,
@@ -132,7 +142,11 @@ pub async fn folders(s: &mut ImapSession) -> Result<Vec<FolderInfo>, Error> {
             None => 10,
         };
         out.push(FolderInfo {
-            mailbox: Mailbox { id: raw.clone(), name: display_name(&raw, n.delimiter()), role, unread: 0, total: 0, sort },
+            mailbox: {
+                let path = display_name(&raw, n.delimiter());
+                let (name, depth) = leaf(&path);
+                Mailbox { id: raw.clone(), name, role, sort, depth, path, ..Default::default() }
+            },
             selectable,
         });
     }
@@ -199,8 +213,10 @@ fn pending_ids(ops: &[Op]) -> HashSet<String> {
 }
 
 /// Sinkron satu folder. Mengembalikan email yang baru masuk cache.
-async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str) -> Result<(Vec<Email>, u64, u64), Error> {
+async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: bool) -> Result<(Vec<Email>, u64, u64), Error> {
     let mbox = s.examine(folder).await.map_err(imap_err)?;
+    let modseq_key = format!("imap.modseq.{folder}");
+    let since: Option<u64> = if condstore { db(store).meta(&modseq_key)?.and_then(|v| v.parse().ok()) } else { None };
     let uv = mbox.uid_validity.unwrap_or(0);
     let uv_key = format!("imap.uv.{folder}");
     let (local, pending) = {
@@ -235,12 +251,19 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str) -> Result<(V
     }
 
     // Flag email yang sudah dikenal (terbaru dulu, dibatasi).
-    let mut known_uids: Vec<u32> = known.keys().copied().collect();
-    known_uids.sort_unstable_by(|a, b| b.cmp(a));
-    known_uids.truncate(FLAG_CHECK);
+    // Dengan CONDSTORE cukup minta email yang flag-nya berubah sejak sync terakhir.
+    let queries: Vec<(String, String)> = match since {
+        Some(n) if !known.is_empty() => vec![("1:*".into(), format!("(UID FLAGS) (CHANGEDSINCE {n})"))],
+        _ => {
+            let mut known_uids: Vec<u32> = known.keys().copied().collect();
+            known_uids.sort_unstable_by(|a, b| b.cmp(a));
+            known_uids.truncate(FLAG_CHECK);
+            known_uids.chunks(500).map(|c| (uid_set(c), "(UID FLAGS)".to_string())).collect()
+        }
+    };
     let mut changed = Vec::new();
-    for chunk in known_uids.chunks(500) {
-        let list: Vec<_> = s.uid_fetch(uid_set(chunk), "(UID FLAGS)").await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+    for (set, query) in queries {
+        let list: Vec<_> = s.uid_fetch(set, query).await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
         for f in &list {
             let Some(m) = f.uid.and_then(|u| known.get(&u)) else { continue };
             if pending.contains(&m.id) {
@@ -274,6 +297,9 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str) -> Result<(V
     }
     let total = on_server.len() as u64;
     let unread = s.uid_search("UNSEEN").await.map(|u| u.len() as u64).unwrap_or(0);
+    if let Some(m) = mbox.highest_modseq.filter(|_| condstore) {
+        db(store).set_meta(&modseq_key, &m.to_string())?;
+    }
     // Saat pertama sync semua email "baru"; jangan dianggap email masuk untuk notifikasi.
     Ok((if max_known == 0 { Vec::new() } else { fresh }, unread, total))
 }
@@ -281,16 +307,36 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str) -> Result<(V
 /// Sinkron folder dan email. Email baru (untuk notifikasi) dikembalikan.
 pub async fn sync(s: &mut ImapSession, store: &Db) -> Result<Vec<Email>, Error> {
     let list = folders(s).await?;
+    let condstore = s.capabilities().await.map(|c| c.has_str("CONDSTORE") || c.has_str("QRESYNC")).unwrap_or(false);
+    // Tanpa CONDSTORE, perubahan flag tidak terlihat di STATUS: periksa penuh tiap 10 putaran.
+    let round: u64 = db(store).meta("imap.round")?.and_then(|v| v.parse().ok()).unwrap_or(0) + 1;
+    db(store).set_meta("imap.round", &round.to_string())?;
+    let full = round % 10 == 1;
+    let old: HashMap<String, Mailbox> = db(store).mailboxes()?.into_iter().map(|m| (m.id.clone(), m)).collect();
     let mut boxes = Vec::new();
     let mut fresh = Vec::new();
     for f in list {
         let mut mb = f.mailbox;
         if f.selectable {
-            match sync_folder(s, store, &mb.id).await {
+            // Folder yang tidak berubah (STATUS sama) dilewati tanpa EXAMINE.
+            let items = if condstore { "(MESSAGES UIDNEXT UIDVALIDITY UNSEEN HIGHESTMODSEQ)" } else { "(MESSAGES UIDNEXT UIDVALIDITY UNSEEN)" };
+            let sig = s.status(&mb.id, items).await.ok().map(|m| format!("{:?}:{:?}:{}:{:?}:{:?}", m.uid_validity, m.uid_next, m.exists, m.unseen, m.highest_modseq));
+            let sig_key = format!("imap.sig.{}", mb.id);
+            let same = sig.is_some() && db(store).meta(&sig_key)? == sig && (condstore || !full);
+            if let (true, Some(prev)) = (same, old.get(&mb.id)) {
+                mb.unread = prev.unread;
+                mb.total = prev.total;
+                boxes.push(mb);
+                continue;
+            }
+            match sync_folder(s, store, &mb.id, condstore).await {
                 Ok((new, unread, total)) => {
                     fresh.extend(new);
                     mb.unread = unread;
                     mb.total = total;
+                    if let Some(sig) = &sig {
+                        db(store).set_meta(&sig_key, sig)?;
+                    }
                 }
                 // Satu folder yang bermasalah tidak menghentikan folder lain.
                 Err(Error::Rejected(_)) => {}
@@ -312,6 +358,20 @@ pub async fn sync(s: &mut ImapSession, store: &Db) -> Result<Vec<Email>, Error> 
         st.replace_mailboxes(&boxes)?;
     }
     Ok(fresh)
+}
+
+/// Sinkron satu folder saja, mis. saat dibuka pengguna (IDLE hanya menjaga Kotak Masuk).
+pub async fn sync_one(s: &mut ImapSession, store: &Db, folder: &str) -> Result<usize, Error> {
+    let condstore = s.capabilities().await.map(|c| c.has_str("CONDSTORE") || c.has_str("QRESYNC")).unwrap_or(false);
+    let (fresh, unread, total) = sync_folder(s, store, folder, condstore).await?;
+    let mut st = db(store);
+    let mut boxes = st.mailboxes()?;
+    if let Some(b) = boxes.iter_mut().find(|b| b.id == folder) {
+        b.unread = unread;
+        b.total = total;
+    }
+    st.replace_mailboxes(&boxes)?;
+    Ok(fresh.len())
 }
 
 /// Ambil batch email yang lebih lama dari yang ada di cache.
@@ -342,13 +402,164 @@ pub async fn raw(s: &mut ImapSession, id: &str) -> Result<Vec<u8>, Error> {
     list.iter().find_map(|f| f.body().map(<[u8]>::to_vec)).ok_or_else(|| Error::Rejected("Email tidak ditemukan".into()))
 }
 
+/// Email di atas ukuran ini diambil per bagian: teks dan gambar tertanam saja, lampiran nanti.
+const PARTIAL_FROM: u64 = 512 * 1024;
+
+/// Satu bagian daun dari BODYSTRUCTURE.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Leaf {
+    pub section: String,
+    pub mime: String,
+    pub charset: Option<String>,
+    pub encoding: String,
+    pub name: Option<String>,
+    pub cid: Option<String>,
+    pub size: u64,
+    pub attachment: bool,
+}
+
+fn param(p: &async_imap::imap_proto::BodyParams<'_>, key: &str) -> Option<String> {
+    p.as_ref()?.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.to_string())
+}
+
+/// Daftar bagian daun beserta nomor seksinya (1, 1.2, 2, ...).
+pub fn leaves(b: &async_imap::imap_proto::BodyStructure<'_>, path: &[u32], out: &mut Vec<Leaf>) {
+    use async_imap::imap_proto::{BodyStructure as B, ContentEncoding as E};
+    let (common, other, is_text) = match b {
+        B::Multipart { bodies, .. } => {
+            for (i, child) in bodies.iter().enumerate() {
+                let mut p = path.to_vec();
+                p.push(i as u32 + 1);
+                leaves(child, &p, out);
+            }
+            return;
+        }
+        B::Text { common, other, .. } => (common, other, true),
+        B::Basic { common, other, .. } | B::Message { common, other, .. } => (common, other, false),
+    };
+    let section = if path.is_empty() { "1".to_string() } else { path.iter().map(u32::to_string).collect::<Vec<_>>().join(".") };
+    let mime = format!("{}/{}", common.ty.ty, common.ty.subtype).to_ascii_lowercase();
+    let disposition = common.disposition.as_ref();
+    let name = disposition.and_then(|d| param(&d.params, "filename")).or_else(|| param(&common.ty.params, "name"));
+    let declared_attachment = disposition.map(|d| d.ty.eq_ignore_ascii_case("attachment")).unwrap_or(false);
+    let encoding = match &other.transfer_encoding {
+        E::Base64 => "base64".to_string(),
+        E::QuotedPrintable => "quoted-printable".to_string(),
+        E::SevenBit => "7bit".to_string(),
+        E::EightBit => "8bit".to_string(),
+        E::Binary => "binary".to_string(),
+        E::Other(o) => o.to_string(),
+    };
+    let body_text = is_text && !declared_attachment && (mime == "text/plain" || mime == "text/html");
+    out.push(Leaf {
+        section,
+        mime,
+        charset: param(&common.ty.params, "charset"),
+        encoding,
+        name,
+        cid: other.id.as_deref().map(crate::sanitize::cid_key).filter(|c| !c.is_empty()),
+        size: other.octets as u64,
+        attachment: !body_text,
+    });
+}
+
+/// Satu bagian MIME buatan dari isi seksi yang diambil, agar bisa diurai mail-parser.
+fn part_bytes(l: &Leaf, data: &[u8]) -> Vec<u8> {
+    let mut h = format!("Content-Type: {}", l.mime);
+    if let Some(c) = &l.charset {
+        h.push_str(&format!("; charset=\"{}\"", c.replace('"', "")));
+    }
+    h.push_str(&format!("\r\nContent-Transfer-Encoding: {}\r\n", l.encoding));
+    if let Some(c) = &l.cid {
+        h.push_str(&format!("Content-ID: <{c}>\r\nContent-Disposition: inline\r\n"));
+    }
+    h.push_str("\r\n");
+    let mut out = h.into_bytes();
+    out.extend_from_slice(data);
+    out.extend_from_slice(b"\r\n");
+    out
+}
+
+/// Susun isi email dari header dan bagian yang diambil. Lampiran hanya dicatat (unduh nanti).
+pub fn body_from_parts(id: &str, header: &[u8], all: &[Leaf], fetched: &[(Leaf, Vec<u8>)]) -> Option<Body> {
+    let meta = crate::mime::body_from(header, "")?;
+    let texts: Vec<&(Leaf, Vec<u8>)> = fetched.iter().filter(|(l, _)| !l.attachment).collect();
+    let images: Vec<&(Leaf, Vec<u8>)> = fetched.iter().filter(|(l, _)| l.attachment).collect();
+    let mut sk = b"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"lettra-m\"\r\n\r\n--lettra-m\r\nContent-Type: multipart/alternative; boundary=\"lettra-a\"\r\n\r\n".to_vec();
+    for (l, d) in &texts {
+        sk.extend_from_slice(b"--lettra-a\r\n");
+        sk.extend_from_slice(&part_bytes(l, d));
+    }
+    sk.extend_from_slice(b"--lettra-a--\r\n");
+    for (l, d) in &images {
+        sk.extend_from_slice(b"--lettra-m\r\n");
+        sk.extend_from_slice(&part_bytes(l, d));
+    }
+    sk.extend_from_slice(b"--lettra-m--\r\n");
+    let mut b = crate::mime::body_from(&sk, "")?;
+    b.message_id = meta.message_id;
+    b.receipt_requested = meta.receipt_requested;
+    b.unsubscribe = meta.unsubscribe;
+    b.attachments = all
+        .iter()
+        .filter(|l| l.attachment)
+        .map(|l| crate::store::Attachment {
+            blob_id: format!("imap:{id}:s{}", l.section),
+            name: l.name.clone().unwrap_or_else(|| "lampiran".into()),
+            mime: l.mime.clone(),
+            // Ukuran base64 di server sekitar 4/3 ukuran berkas.
+            size: if l.encoding == "base64" { l.size * 3 / 4 } else { l.size },
+            cid: l.cid.clone(),
+        })
+        .collect();
+    Some(b)
+}
+
+async fn body_partial(s: &mut ImapSession, id: &str) -> Result<Body, Error> {
+    let gone = || Error::Rejected("Email tidak ditemukan".into());
+    let (uv, uid, folder) = parse_id(id).ok_or_else(gone)?;
+    let mbox = s.examine(folder).await.map_err(imap_err)?;
+    if mbox.uid_validity.unwrap_or(0) != uv {
+        return Err(gone());
+    }
+    let list: Vec<_> = s.uid_fetch(uid.to_string(), "(BODYSTRUCTURE BODY.PEEK[HEADER])").await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+    let f = list.first().ok_or_else(gone)?;
+    let mut all = Vec::new();
+    leaves(f.bodystructure().ok_or_else(gone)?, &[], &mut all);
+    let header = f.header().ok_or_else(gone)?.to_vec();
+    let mut want: Vec<Leaf> = Vec::new();
+    for mime in ["text/plain", "text/html"] {
+        if let Some(l) = all.iter().find(|l| !l.attachment && l.mime == mime) {
+            want.push(l.clone());
+        }
+    }
+    want.extend(all.iter().filter(|l| l.cid.is_some() && l.mime.starts_with("image/") && l.size as usize <= 1_400_000).cloned());
+    let mut fetched = Vec::new();
+    if !want.is_empty() {
+        let items = want.iter().map(|l| format!("BODY.PEEK[{}]", l.section)).collect::<Vec<_>>().join(" ");
+        let got: Vec<_> = s.uid_fetch(uid.to_string(), format!("({items})")).await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+        for l in want {
+            let path = async_imap::imap_proto::SectionPath::Part(l.section.split('.').filter_map(|n| n.parse().ok()).collect(), None);
+            if let Some(d) = got.iter().find_map(|g| g.section(&path)) {
+                fetched.push((l, d.to_vec()));
+            }
+        }
+    }
+    body_from_parts(id, &header, &all, &fetched).ok_or_else(|| Error::Rejected("Isi email tidak bisa dibaca".into()))
+}
+
 /// Isi email: dari cache, atau diunduh lalu disimpan. Pratinjau di daftar ikut diisi.
 pub async fn body(s: &mut ImapSession, store: &Db, id: &str) -> Result<Body, Error> {
     if let Some(b) = db(store).body(id)? {
         return Ok(b);
     }
-    let bytes = raw(s, id).await?;
-    let b = crate::mime::body_from(&bytes, &format!("imap:{id}:")).ok_or_else(|| Error::Rejected("Isi email tidak bisa dibaca".into()))?;
+    let big = db(store).email(id)?.map(|m| m.size > PARTIAL_FROM).unwrap_or(false);
+    let b = if big {
+        body_partial(s, id).await?
+    } else {
+        let bytes = raw(s, id).await?;
+        crate::mime::body_from(&bytes, &format!("imap:{id}:")).ok_or_else(|| Error::Rejected("Isi email tidak bisa dibaca".into()))?
+    };
     let mut st = db(store);
     st.set_body(id, &b)?;
     if let Some(mut m) = st.email(id)? {
@@ -364,9 +575,36 @@ pub async fn body(s: &mut ImapSession, store: &Db, id: &str) -> Result<Body, Err
 pub async fn attachment(s: &mut ImapSession, blob_id: &str) -> Result<(String, String, Vec<u8>), Error> {
     let rest = blob_id.strip_prefix("imap:").ok_or_else(|| Error::Rejected("Lampiran tidak ditemukan".into()))?;
     let (id, n) = rest.rsplit_once(':').ok_or_else(|| Error::Rejected("Lampiran tidak ditemukan".into()))?;
+    if let Some(section) = n.strip_prefix('s') {
+        return attachment_section(s, id, section).await;
+    }
     let index: usize = n.parse().map_err(|_| Error::Rejected("Lampiran tidak ditemukan".into()))?;
     let bytes = raw(s, id).await?;
     crate::mime::attachment(&bytes, index).ok_or_else(|| Error::Rejected("Lampiran tidak ditemukan".into()))
+}
+
+/// Satu lampiran berdasarkan nomor seksi IMAP, tanpa mengunduh email utuh.
+async fn attachment_section(s: &mut ImapSession, id: &str, section: &str) -> Result<(String, String, Vec<u8>), Error> {
+    let gone = || Error::Rejected("Lampiran tidak ditemukan".into());
+    if !section.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return Err(gone());
+    }
+    let (uv, uid, folder) = parse_id(id).ok_or_else(gone)?;
+    let mbox = s.examine(folder).await.map_err(imap_err)?;
+    if mbox.uid_validity.unwrap_or(0) != uv {
+        return Err(gone());
+    }
+    let list: Vec<_> = s.uid_fetch(uid.to_string(), format!("(BODYSTRUCTURE BODY.PEEK[{section}])")).await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+    let f = list.first().ok_or_else(gone)?;
+    let mut all = Vec::new();
+    leaves(f.bodystructure().ok_or_else(gone)?, &[], &mut all);
+    let leaf = all.into_iter().find(|l| l.section == section).ok_or_else(gone)?;
+    let path = async_imap::imap_proto::SectionPath::Part(section.split('.').filter_map(|n| n.parse().ok()).collect(), None);
+    let data = f.section(&path).ok_or_else(gone)?;
+    let one = part_bytes(&leaf, data);
+    let msg = mail_parser::MessageParser::default().parse(&one[..]).ok_or_else(gone)?;
+    let bytes = msg.parts.first().map(|p| p.contents().to_vec()).ok_or_else(gone)?;
+    Ok((leaf.name.unwrap_or_else(|| "lampiran".into()), leaf.mime, bytes))
 }
 
 /// Cari di server: TEXT di setiap folder yang bisa dipilih, hasil terbaru dulu.
@@ -549,7 +787,17 @@ pub async fn folder_op(s: &mut ImapSession, store: &Db, op: &str, id: &str, name
     let raw = utf7_imap::encode_utf7_imap(name.trim().to_string());
     match op {
         "create" => s.create(&raw).await.map_err(imap_err)?,
-        "rename" => s.rename(id, &raw).await.map_err(imap_err)?,
+        "rename" => {
+            // Folder bertingkat tetap di induknya: ganti bagian ujung saja.
+            let names: Vec<_> = s.list(Some(""), Some(id)).await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+            let target = match names.first().and_then(|n| n.delimiter().map(str::to_string)).and_then(|d| id.rsplit_once(d.as_str()).map(|(p, _)| format!("{p}{d}{raw}"))) {
+                Some(t) => t,
+                None => raw.clone(),
+            };
+            s.rename(id, &target).await.map_err(imap_err)?;
+            sync(s, store).await?;
+            return Ok(target);
+        }
         _ => s.delete(id).await.map_err(imap_err)?,
     }
     sync(s, store).await?;
@@ -602,6 +850,47 @@ pub async fn idle_loop(app: tauri::AppHandle, a: std::sync::Arc<crate::account::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isi_dari_bagian_dan_lampiran_belum_diunduh() {
+        let leaf = |section: &str, mime: &str, attachment: bool, cid: Option<&str>, encoding: &str| Leaf {
+            section: section.into(),
+            mime: mime.into(),
+            charset: Some("utf-8".into()),
+            encoding: encoding.into(),
+            name: attachment.then(|| "a.pdf".to_string()),
+            cid: cid.map(str::to_string),
+            size: 400,
+            attachment,
+        };
+        let all = vec![
+            leaf("1.1", "text/plain", false, None, "7bit"),
+            leaf("1.2", "text/html", false, None, "quoted-printable"),
+            leaf("2", "image/png", true, Some("logo"), "base64"),
+            leaf("3", "application/pdf", true, None, "base64"),
+        ];
+        let fetched = vec![
+            (all[0].clone(), b"Halo".to_vec()),
+            (all[1].clone(), b"<p>Halo =C3=A7</p>".to_vec()),
+            (all[2].clone(), b"iVBORw0KGgo=".to_vec()),
+        ];
+        let header = b"Message-ID: <x@y>\r\nList-Unsubscribe: <https://y/u>\r\nSubject: t\r\n\r\n";
+        let b = body_from_parts("i1.5.INBOX", header, &all, &fetched).unwrap();
+        assert_eq!(b.text.trim(), "Halo");
+        assert!(b.html.contains("Halo ç"), "{}", b.html);
+        assert_eq!(b.message_id, "x@y");
+        assert!(b.unsubscribe.is_some());
+        assert!(b.inline.contains_key("logo"));
+        let ids: Vec<_> = b.attachments.iter().map(|a| a.blob_id.as_str()).collect();
+        assert_eq!(ids, vec!["imap:i1.5.INBOX:s2", "imap:i1.5.INBOX:s3"]);
+    }
+
+    #[test]
+    fn folder_bertingkat_jadi_nama_ujung() {
+        assert_eq!(leaf("INBOX/Billing"), ("Billing".to_string(), 1));
+        assert_eq!(leaf("Proyek/2026/Q1"), ("Q1".to_string(), 2));
+        assert_eq!(leaf("Notes"), ("Notes".to_string(), 0));
+    }
 
     #[test]
     fn id_email_bolak_balik_termasuk_folder_bertitik() {
