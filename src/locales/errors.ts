@@ -46,6 +46,7 @@ export const RUST_EN: [string, string][] = [
   ["Berkas PST tidak bisa dibaca: {m}", "The PST file could not be read: {m}"],
   ["Format PST lama (ANSI, Outlook 97-2002) belum didukung. Simpan ulang sebagai PST Unicode dari Outlook.", "Old PST format (ANSI, Outlook 97-2002) is not supported yet. Save it again as a Unicode PST from Outlook."],
   ["Folder tidak ada di berkas PST", "Folder not found in the PST file"],
+  ["{n} item tidak bisa dibaca dari berkas PST", "{n} items could not be read from the PST file"],
   ["Undangan tidak ditemukan", "Invitation not found"],
   ["Tidak ada kalender yang bisa ditulisi", "There is no writable calendar"],
   ["Waktu acara tidak terbaca", "The event time could not be read"],
