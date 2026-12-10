@@ -2352,7 +2352,13 @@ async fn pst_import_pim(a: &Arc<Active>, path: &str, f: &crate::pst::PstFolder) 
     let (mut ok, mut dup, mut failed, mut first) = (0, 0, 0, None);
     if contacts {
         let list = match tauri::async_runtime::spawn_blocking(move || crate::pst::read_contacts(std::path::Path::new(&p), &id)).await {
-            Ok(Ok(l)) => l,
+            Ok(Ok((l, bad))) => {
+                if bad > 0 {
+                    failed += bad;
+                    first.get_or_insert(format!("{bad} item tidak bisa dibaca dari berkas PST"));
+                }
+                l
+            }
             Ok(Err(e)) => return (0, 0, f.count as usize, Some(e)),
             Err(e) => return (0, 0, f.count as usize, Some(e.to_string())),
         };
@@ -2381,7 +2387,13 @@ async fn pst_import_pim(a: &Arc<Active>, path: &str, f: &crate::pst::PstFolder) 
         }
     } else {
         let list = match tauri::async_runtime::spawn_blocking(move || crate::pst::read_events(std::path::Path::new(&p), &id)).await {
-            Ok(Ok(l)) => l,
+            Ok(Ok((l, bad))) => {
+                if bad > 0 {
+                    failed += bad;
+                    first.get_or_insert(format!("{bad} item tidak bisa dibaca dari berkas PST"));
+                }
+                l
+            }
             Ok(Err(e)) => return (0, 0, f.count as usize, Some(e)),
             Err(e) => return (0, 0, f.count as usize, Some(e.to_string())),
         };
@@ -2393,7 +2405,7 @@ async fn pst_import_pim(a: &Arc<Active>, path: &str, f: &crate::pst::PstFolder) 
             (cal, seen)
         };
         let Some(calendar) = calendar else {
-            return (0, 0, list.len(), Some("Tidak ada kalender yang bisa ditulisi".into()));
+            return (0, 0, failed + list.len(), Some("Tidak ada kalender yang bisa ditulisi".into()));
         };
         for e in &list {
             let Some(input) = pst_event_input(e, &calendar, &a.account.email) else {

@@ -96,8 +96,17 @@ fn text(v: Option<&PropertyValue>) -> Option<String> {
         PropertyValue::String8(x) => x.to_string(),
         _ => return None,
     };
-    let s = s.trim_end_matches('\0').to_string();
+    let s = clean(&s);
     (!s.is_empty()).then_some(s)
+}
+
+/// Buang NUL di akhir dan penanda awalan subjek Outlook (\u{1} lalu satu karakter panjang awalan).
+fn clean(s: &str) -> String {
+    let s = s.trim_end_matches('\0');
+    match s.strip_prefix('\u{1}') {
+        Some(rest) => rest.chars().skip(1).collect(),
+        None => s.to_string(),
+    }
 }
 
 fn int(v: Option<&PropertyValue>) -> Option<i32> {
@@ -283,27 +292,34 @@ impl Named {
     }
 }
 
-fn items(store: &Rc<UnicodeStore>, id: &str, mut each: impl FnMut(&Rc<UnicodeMessage>)) -> Result<(), String> {
+/// Mengembalikan jumlah item yang tidak bisa dibaca library.
+fn items(store: &Rc<UnicodeStore>, id: &str, mut each: impl FnMut(&Rc<UnicodeMessage>)) -> Result<usize, String> {
     let Some((_, folder)) = all_folders(store)?.into_iter().find(|(p, _)| folder_id(p) == id) else {
         return Err("Folder tidak ada di berkas PST".into());
     };
-    let Some(table) = folder.contents_table() else { return Ok(()) };
+    let Some(table) = folder.contents_table() else { return Ok(0) };
+    let mut unreadable = 0;
     for row in table.rows_matrix() {
-        let Ok(eid) = store.properties().make_entry_id(NodeId::from(u32::from(row.id()))) else { continue };
-        if let Ok(m) = UnicodeMessage::read(store.clone(), &eid, None) {
-            each(&m);
+        let Ok(eid) = store.properties().make_entry_id(NodeId::from(u32::from(row.id()))) else {
+            unreadable += 1;
+            continue;
+        };
+        match UnicodeMessage::read(store.clone(), &eid, None) {
+            Ok(m) => each(&m),
+            Err(_) => unreadable += 1,
         }
     }
-    Ok(())
+    Ok(unreadable)
 }
 
 /// Kontak (IPM.Contact) di satu folder PST.
-pub fn read_contacts(path: &Path, id: &str) -> Result<Vec<PstContact>, String> {
+/// Mengembalikan (kontak, item tak terbaca).
+pub fn read_contacts(path: &Path, id: &str) -> Result<(Vec<PstContact>, usize), String> {
     let store = open(path)?;
     let named = Named::load(&store);
     let email_ids: Vec<u16> = [0x8083, 0x8093, 0x80A3].iter().filter_map(|l| named.id(PSETID_ADDRESS, *l)).collect();
     let mut out = Vec::new();
-    items(&store, id, |m| {
+    let bad = items(&store, id, |m| {
         let p = m.properties();
         if !text(p.get(0x001A)).unwrap_or_default().starts_with("IPM.Contact") {
             return;
@@ -325,11 +341,12 @@ pub fn read_contacts(path: &Path, id: &str) -> Result<Vec<PstContact>, String> {
             out.push(c);
         }
     })?;
-    Ok(out)
+    Ok((out, bad))
 }
 
 /// Acara (IPM.Appointment) di satu folder PST. Pengulangan belum dibaca: tiap acara satu kejadian.
-pub fn read_events(path: &Path, id: &str) -> Result<Vec<PstEvent>, String> {
+/// Mengembalikan (acara, item tak terbaca).
+pub fn read_events(path: &Path, id: &str) -> Result<(Vec<PstEvent>, usize), String> {
     let store = open(path)?;
     let named = Named::load(&store);
     let start_id = named.id(PSETID_APPOINTMENT, 0x820D);
@@ -337,7 +354,7 @@ pub fn read_events(path: &Path, id: &str) -> Result<Vec<PstEvent>, String> {
     let all_day_id = named.id(PSETID_APPOINTMENT, 0x8215);
     let location_id = named.id(PSETID_APPOINTMENT, 0x8208);
     let mut out = Vec::new();
-    items(&store, id, |m| {
+    let bad = items(&store, id, |m| {
         let p = m.properties();
         if !text(p.get(0x001A)).unwrap_or_default().starts_with("IPM.Appointment") {
             return;
@@ -354,7 +371,7 @@ pub fn read_events(path: &Path, id: &str) -> Result<Vec<PstEvent>, String> {
             all_day,
         });
     })?;
-    Ok(out)
+    Ok((out, bad))
 }
 
 fn recipients(m: &dyn Message) -> [Vec<(String, String)>; 3] {
@@ -741,6 +758,16 @@ mod tests {
         println!("named props: {} (Address email1: {:?}, Appt start: {:?})", named.0.len(), named.id(PSETID_ADDRESS, 0x8083), named.id(PSETID_APPOINTMENT, 0x820D));
         for f in &folders {
             println!("{:?}", f);
+            if f.kind == "contacts" {
+                let (c, bad) = read_contacts(Path::new(&path), &f.id).unwrap();
+                println!("  contacts={} unreadable={bad}", c.len());
+                for x in c.iter().take(5) { println!("  {:?}", x); }
+            }
+            if f.kind == "calendar" {
+                let (e, bad) = read_events(Path::new(&path), &f.id).unwrap();
+                println!("  events={} unreadable={bad} no_start={}", e.len(), e.iter().filter(|x| x.start.is_none()).count());
+                for x in e.iter().take(5) { println!("  {:?} {:?} {:?} allday={} loc={:?}", x.title, x.start, x.end, x.all_day, x.location); }
+            }
             if !f.mail {
                 continue;
             }
@@ -757,5 +784,16 @@ mod tests {
             .unwrap();
             println!("  read={n} skipped={skipped} failed={failed}");
         }
+    }
+}
+
+
+#[cfg(test)]
+mod subject_tests {
+    use super::*;
+    #[test]
+    fn strips_outlook_subject_prefix_marker() {
+        assert_eq!(clean("\u{1}\u{1}TOWN HALL\0"), "TOWN HALL");
+        assert_eq!(clean("Rapat"), "Rapat");
     }
 }
