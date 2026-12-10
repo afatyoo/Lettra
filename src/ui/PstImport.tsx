@@ -1,0 +1,148 @@
+import { useState } from "react";
+import type { Backend, Folder, PstFolder, PstProgress, PstResult } from "../data/backend";
+import { translateRust } from "../locales/errors";
+import { t } from "../i18n";
+
+const importable = (f: PstFolder) => f.mail || f.kind === "contacts" || f.kind === "calendar";
+const KIND_NOTE: Record<string, string> = { contacts: "kontak", calendar: "kalender" };
+
+/** Impor email dari berkas Outlook .pst ke akun yang sedang aktif. */
+export function PstImport({ backend }: { backend: Backend }) {
+  const [path, setPath] = useState<string | null>(null);
+  const [folders, setFolders] = useState<PstFolder[]>([]);
+  const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<PstProgress | null>(null);
+  const [result, setResult] = useState<PstResult | null>(null);
+  const [error, setError] = useState("");
+  /** auto = folder baru bernama otomatis; new = folder baru bernama pilihan; existing = folder yang ada. */
+  const [mode, setMode] = useState<"auto" | "new" | "existing">("auto");
+  const [newName, setNewName] = useState("");
+  const [target, setTarget] = useState("");
+  const [mailboxes, setMailboxes] = useState<Folder[]>([]);
+
+  const pick = async () => {
+    setError("");
+    setResult(null);
+    try {
+      const p = await backend.pstPick();
+      if (!p) return;
+      setBusy(true);
+      const list = await backend.pstScan(p);
+      setPath(p);
+      setFolders(list);
+      setChosen(new Set(list.filter((f) => importable(f) && f.count > 0).map((f) => f.id)));
+      backend.snapshot({ mailbox: null }, 1).then((snap) => {
+        setMailboxes(snap.folders);
+        setTarget((cur) => cur || snap.folders[0]?.id || "");
+      }).catch(() => {});
+    } catch (e) {
+      setError(translateRust(String(e)));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const start = async () => {
+    if (!path) return;
+    setError("");
+    setResult(null);
+    setBusy(true);
+    setProgress({ done: 0, failed: 0, total: folders.filter((f) => chosen.has(f.id)).reduce((n, f) => n + f.count, 0), folder: "" });
+    try {
+      const dest = mode === "existing" ? { target } : mode === "new" ? { newName: newName.trim() } : {};
+      setResult(await backend.pstImport(path, [...chosen], dest, setProgress));
+    } catch (e) {
+      setError(translateRust(String(e)));
+    } finally {
+      setBusy(false);
+      setProgress(null);
+    }
+  };
+
+  const toggle = (id: string) => {
+    const next = new Set(chosen);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    setChosen(next);
+  };
+
+  const mail = folders.filter(importable);
+  const hasMail = folders.some((f) => f.mail && chosen.has(f.id));
+  const count = mail.filter((f) => chosen.has(f.id)).reduce((n, f) => n + f.count, 0);
+  const persen = progress && progress.total ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : 0;
+
+  return (
+    <div className="pst-import">
+      <p className="note">{t("Pindahkan email dari berkas Outlook (.pst) ke akun ini. Email masuk ke folder baru bernama \"Impor <nama berkas> <tanggal>\" dengan susunan folder seperti di Outlook, jadi tidak tercampur dengan email yang sudah ada.")}</p>
+      {error && <p className="error" role="alert">{error}</p>}
+      <button className="btn-line inline" disabled={busy} onClick={pick}>{path ? t("Pilih berkas lain") : t("Pilih berkas .pst")}</button>
+      {path && <p className="pst-path" title={path}>{path.split(/[\\/]/).pop()}</p>}
+
+      {mail.length > 0 && (
+        <fieldset className="pst-folders" disabled={busy}>
+          <legend>{t("Folder yang diimpor")}</legend>
+          {mail.map((f) => (
+            <label key={f.id} style={{ paddingLeft: f.depth * 16 }}>
+              <input type="checkbox" checked={chosen.has(f.id)} onChange={() => toggle(f.id)} />
+              <span>{f.name}{f.kind && KIND_NOTE[f.kind] ? <span className="pst-kind"> ({t(KIND_NOTE[f.kind])})</span> : null}</span>
+              <span className="pst-count">{f.count}</span>
+            </label>
+          ))}
+          {folders.length > mail.length && <p className="note">{t("Tugas, catatan, dan jurnal belum ikut diimpor. Kontak masuk ke buku alamat, acara ke kalender utama.")}</p>}
+        </fieldset>
+      )}
+
+      {path && mail.length === 0 && !busy && <p className="note">{t("Tidak ada folder email di berkas ini.")}</p>}
+
+      {mail.length > 0 && hasMail && (
+        <fieldset className="pst-dest" disabled={busy}>
+          <legend>{t("Simpan di")}</legend>
+          <label>
+            <input type="radio" name="pst-dest" checked={mode === "auto"} onChange={() => setMode("auto")} />
+            <span>{t("Folder baru otomatis")} <span className="pst-count">{t("Impor {f} <tanggal>", { f: (path ?? "").split(/[\\/]/).pop()?.replace(/\.pst$/i, "") ?? "" })}</span></span>
+          </label>
+          <label>
+            <input type="radio" name="pst-dest" checked={mode === "new"} onChange={() => setMode("new")} />
+            <span>{t("Folder baru dengan nama")}</span>
+          </label>
+          {mode === "new" && <input className="pst-input" aria-label={t("Nama folder baru")} value={newName} maxLength={100} placeholder={t("mis. Arsip Outlook")} onChange={(e) => setNewName(e.target.value)} />}
+          <label>
+            <input type="radio" name="pst-dest" checked={mode === "existing"} onChange={() => setMode("existing")} disabled={mailboxes.length === 0} />
+            <span>{t("Folder yang sudah ada")}</span>
+          </label>
+          {mode === "existing" && (
+            <select className="pst-input" aria-label={t("Folder tujuan")} value={target} onChange={(e) => setTarget(e.target.value)}>
+              {mailboxes.map((m) => <option key={m.id} value={m.id}>{"\u00a0\u00a0".repeat(m.depth ?? 0)}{m.name}</option>)}
+            </select>
+          )}
+          <p className="note">{t("Susunan folder dari Outlook dibuat di dalam folder tujuan.")}</p>
+        </fieldset>
+      )}
+
+      {mail.length > 0 && !progress && (
+        <button className="btn-dark inline" disabled={busy || count === 0 || (hasMail && ((mode === "new" && !newName.trim()) || (mode === "existing" && !target)))} onClick={start}>{t("Impor {n} item", { n: count })}</button>
+      )}
+
+      {progress && (
+        <div className="quota" aria-live="polite">
+          <div className="quota-head"><b>{progress.folder || t("Menyiapkan…")}</b><span>{t("{v0} dari {v1}", { v0: progress.done, v1: progress.total })}</span></div>
+          <div className="quota-bar"><span style={{ width: `${persen}%` }} /></div>
+          <button className="btn-line inline" onClick={() => backend.pstCancel()}>{t("Batal")}</button>
+        </div>
+      )}
+
+      {result && (
+        <p className={result.failed ? "error" : "note"} role="status">
+          {result.cancelled ? t("Impor dibatalkan.") + " " : ""}
+          {result.folder ? t("{n} email diimpor ke folder \"{f}\".", { n: result.imported, f: result.folder }) : t("{n} email diimpor.", { n: result.imported })}
+          {result.failed > 0 && " " + t("{n} gagal.", { n: result.failed })}
+          {(result.contacts ?? 0) > 0 && " " + t("{n} kontak masuk.", { n: result.contacts ?? 0 })}
+          {(result.events ?? 0) > 0 && " " + t("{n} acara masuk.", { n: result.events ?? 0 })}
+          {(result.duplicates ?? 0) > 0 && " " + t("{n} sudah ada, dilewati.", { n: result.duplicates ?? 0 })}
+          {result.skipped > 0 && " " + t("{n} item bukan email dilewati.", { n: result.skipped })}
+          {result.error && <><br />{translateRust(result.error)}</>}
+        </p>
+      )}
+    </div>
+  );
+}

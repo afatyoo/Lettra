@@ -47,6 +47,11 @@ export type RuleAction =
   | { kind: "discard" };
 export type Rule = { id: string; name: string; enabled: boolean; matchAll: boolean; conditions: RuleCondition[]; actions: RuleAction[]; stop: boolean };
 export type SieveState = { rules: Rule[]; editable: boolean; otherActive: string | null; raw: string | null };
+export type PstFolder = { id: string; name: string; depth: number; count: number; role: string | null; mail: boolean; kind?: "mail" | "contacts" | "calendar" | "other" };
+/** Tujuan impor: folder baru otomatis, folder baru bernama, atau folder yang sudah ada. */
+export type PstDestination = { target?: string | null; newName?: string | null };
+export type PstProgress = { done: number; failed: number; total: number; folder: string };
+export type PstResult = { imported: number; failed: number; skipped: number; cancelled: boolean; error: string | null; folder?: string | null; duplicates?: number; contacts?: number; events?: number };
 export type QuotaInfo = { used: number; limit: number | null; name: string };
 export type DraftPayload = { id: string | null; to: string; cc: string; bcc: string; subject: string; html: string; text: string; attachments: Upload[] };
 export type MailtoDraft = { to: string; cc: string; bcc: string; subject: string; body: string };
@@ -99,6 +104,11 @@ export interface Backend {
   invitationRespond(blobId: string, status: string): Promise<CalendarEvent>;
   /** Impor isi berkas .ics (base64). Mengembalikan jumlah acara yang dibuat. */
   importIcs(dataBase64: string): Promise<number>;
+  /** Pilih berkas .pst; null kalau dibatalkan. */
+  pstPick(): Promise<string | null>;
+  pstScan(path: string): Promise<PstFolder[]>;
+  pstImport(path: string, folders: string[], dest: PstDestination, onProgress: (p: PstProgress) => void): Promise<PstResult>;
+  pstCancel(): Promise<void>;
   vacation(): Promise<Vacation>;
   setVacation(value: Vacation): Promise<void>;
   createFolder(name: string): Promise<string>;
@@ -190,6 +200,17 @@ export function liveBackend(account: string, server?: string): Backend {
     deleteEvent: (id) => invoke("event_delete", { id }),
     invitationRespond: (blobId, status) => invoke("invitation_respond", { blobId, status }),
     importIcs: (dataBase64) => invoke("import_ics_data", { dataBase64 }),
+    pstPick: () => invoke("pst_pick"),
+    pstScan: (path) => invoke("pst_scan", { path }),
+    pstImport: async (path, folders, dest, onProgress) => {
+      const off = await listen<PstProgress>("pst-progress", (e) => onProgress(e.payload));
+      try {
+        return await invoke<PstResult>("pst_import", { path, folders, target: dest.target ?? null, newName: dest.newName ?? null });
+      } finally {
+        off();
+      }
+    },
+    pstCancel: () => invoke("pst_cancel"),
     vacation: () => invoke("vacation_get"),
     setVacation: (vacation) => invoke("vacation_set", { vacation }),
     createFolder: (name) => invoke("folder_create", { name }),
@@ -518,6 +539,23 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
       if (!dataBase64) throw "Berkas kosong";
       return 0;
     },
+    async pstPick() {
+      return "/demo/arsip.pst";
+    },
+    async pstScan() {
+      return [
+        { id: "Inbox", name: "Inbox", depth: 0, count: 3, role: "inbox", mail: true },
+        { id: "Inbox/Proyek", name: "Proyek", depth: 1, count: 2, role: null, mail: true },
+        { id: "Contacts", name: "Contacts", depth: 0, count: 5, role: null, mail: false, kind: "contacts" },
+        { id: "Tasks", name: "Tasks", depth: 0, count: 2, role: null, mail: false, kind: "other" },
+      ];
+    },
+    async pstImport(_path, folders, _dest, onProgress) {
+      const total = folders.length;
+      for (let i = 1; i <= total; i++) onProgress({ done: i, failed: 0, total, folder: folders[i - 1] });
+      return { imported: total, failed: 0, skipped: 0, cancelled: false, error: null, folder: "Impor arsip 2026-12-10 14.00" };
+    },
+    async pstCancel() {},
     async vacation() { return { ...demoVacation }; },
     async setVacation(value) { demoVacation = { ...value }; },
     async createFolder(name) {

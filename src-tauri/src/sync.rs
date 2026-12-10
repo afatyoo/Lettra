@@ -67,6 +67,33 @@ pub fn parse_mailbox(m: &Value) -> Mailbox {
     }
 }
 
+/// Folder JMAP dengan susunan bertingkat dari `parentId`: kedalaman, jalur lengkap untuk urutan,
+/// dan urutan milik folder teratasnya supaya subfolder selalu tepat di bawah induknya.
+pub fn nest_mailboxes(list: &[Value]) -> Vec<Mailbox> {
+    let by_id: std::collections::HashMap<String, &Value> = list.iter().map(|m| (text(&m["id"]), m)).collect();
+    list.iter()
+        .map(|m| {
+            let mut mb = parse_mailbox(m);
+            let mut names = vec![mb.name.clone()];
+            let mut top = m;
+            let mut cur = m;
+            for _ in 0..32 {
+                let Some(parent) = cur["parentId"].as_str().and_then(|p| by_id.get(p)) else { break };
+                names.push(text(&parent["name"]));
+                top = parent;
+                cur = parent;
+            }
+            if names.len() > 1 {
+                names.reverse();
+                mb.depth = (names.len() - 1) as u32;
+                mb.path = names.join("/");
+                mb.sort = top["sortOrder"].as_u64().unwrap_or(0);
+            }
+            mb
+        })
+        .collect()
+}
+
 fn ids(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect()
 }
@@ -106,7 +133,7 @@ pub async fn mailboxes(s: &Session, store: &Db) -> Result<(), Error> {
         s.call("Mailbox/set", json!({ "create": { "a": { "name": "Archive", "role": "archive" } } })).await?;
         r = s.call("Mailbox/get", json!({})).await?;
     }
-    let list: Vec<Mailbox> = r["list"].as_array().into_iter().flatten().map(parse_mailbox).collect();
+    let list = nest_mailboxes(r["list"].as_array().map(Vec::as_slice).unwrap_or_default());
     db(store).replace_mailboxes(&list)?;
     Ok(())
 }
@@ -281,6 +308,20 @@ pub async fn body(s: Option<&Session>, store: &Db, id: &str) -> Result<Body, Err
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nests_jmap_folders_under_parent() {
+        let list = vec![
+            serde_json::json!({ "id": "a", "name": "Impor backup", "sortOrder": 10 }),
+            serde_json::json!({ "id": "b", "name": "Inbox", "parentId": "a", "sortOrder": 0 }),
+            serde_json::json!({ "id": "c", "name": "Proyek", "parentId": "b" }),
+            serde_json::json!({ "id": "x", "name": "Loop", "parentId": "x" }),
+        ];
+        let out = super::nest_mailboxes(&list);
+        assert_eq!((out[0].depth, out[0].path.as_str()), (0, ""));
+        assert_eq!((out[1].depth, out[1].path.as_str(), out[1].sort), (1, "Impor backup/Inbox", 10));
+        assert_eq!((out[2].depth, out[2].path.as_str()), (2, "Impor backup/Inbox/Proyek"));
+        assert!(out[3].depth <= 32);
+    }
     use super::*;
 
     #[test]

@@ -5,6 +5,7 @@ import { demoBackend, liveBackend, type AccountInfo, type Backend } from "./data
 import { nextAfterLogout } from "./ui/accountFlow";
 import { Login } from "./ui/Login";
 import { Mailbox } from "./ui/Mailbox";
+import { Splash } from "./ui/Splash";
 import { applyDensity, applyTheme } from "./ui/theme";
 import { t, useLang } from "./i18n";
 import { errorText } from "./locales/errors";
@@ -18,6 +19,14 @@ export default function App() {
   const [backend, setBackend] = useState<Backend | null>(null);
   const [checking, setChecking] = useState(isTauri());
   const [error, setError] = useState("");
+  // Layar pembuka tampil minimal sampai animasinya selesai, supaya tidak berkedip.
+  const [intro, setIntro] = useState(isTauri());
+  useEffect(() => {
+    if (!intro) return;
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const timer = setTimeout(() => setIntro(false), reduce ? 300 : 1500);
+    return () => clearTimeout(timer);
+  }, [intro]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -37,7 +46,7 @@ export default function App() {
       .catch(() => {});
   }, [backend]);
 
-  if (checking) return <div className="login">{t("Membuka…")}</div>;
+  if (checking || intro) return <Splash />;
   if (!backend) {
     return (
       <Login

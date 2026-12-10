@@ -56,3 +56,24 @@ describe("Mailbox, pintasan keyboard", () => {
     expect((screen.getByLabelText("Kepada") as HTMLInputElement).value).toBe("a@b.test");
   });
 });
+
+describe("Mailbox, subfolder folder sistem", () => {
+  it("menaruh Inbox/Billing di bawah Inbox, bukan di daftar Folder", async () => {
+    const backend = demoBackend();
+    const asli = backend.snapshot.bind(backend);
+    backend.snapshot = async (...args: Parameters<typeof asli>) => {
+      const s = await asli(...args);
+      const inbox = s.folders.find((f) => f.role === "inbox")!;
+      return { ...s, folders: [...s.folders, { id: "bill", name: "TagihanX", role: null, unread: 0, total: 0, depth: 1, path: `${inbox.path || inbox.name}/TagihanX` }, { id: "imp", name: "Impor backup", role: null, unread: 0, total: 0 }] };
+    };
+    render(<Mailbox backend={backend} onAccount={() => {}} />);
+    const billing = (await screen.findAllByText("TagihanX"))[0];
+    const rows = [...document.querySelectorAll(".side .nav-item")].map((b) => b.textContent ?? "");
+    const iInbox = rows.findIndex((r) => r.trim().startsWith("Kotak Masuk"));
+    const iBill = rows.findIndex((r) => r.includes("TagihanX"));
+    const iImpor = rows.findIndex((r) => r.includes("Impor backup"));
+    expect(billing).toBeTruthy();
+    expect(iBill).toBe(iInbox + 1);
+    expect(iImpor).toBeGreaterThan(iBill);
+  });
+});
