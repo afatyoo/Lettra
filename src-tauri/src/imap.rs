@@ -811,7 +811,7 @@ pub async fn folder_op(s: &mut ImapSession, store: &Db, op: &str, id: &str, name
 pub async fn idle_loop(app: tauri::AppHandle, a: std::sync::Arc<crate::account::Active>) {
     use async_imap::extensions::idle::IdleResponse;
     use std::time::Duration;
-    if a.is_pop3() {
+    if a.is_pop3() || a.is_ews() {
         return;
     }
     let mut wait = 30;

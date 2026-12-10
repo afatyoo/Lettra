@@ -8,6 +8,8 @@ pub mod contact_tools;
 pub mod contacts;
 pub mod desktop;
 pub mod discovery;
+pub mod ews;
+pub mod ews_pim;
 pub mod folders;
 pub mod identity;
 pub mod invitation;
@@ -61,6 +63,7 @@ pub fn run() {
             commands::mail_discover,
             commands::mail_test,
             commands::mail_add,
+            commands::mail_ews_discover,
             commands::mail_cert,
             commands::mail_password,
             commands::set_lang,

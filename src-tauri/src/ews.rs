@@ -1,0 +1,1053 @@
+//! Exchange Web Services (EWS): klien SOAP kecil di atas reqwest, Autodiscover, dan tes login.
+//! Target: Exchange on-premise (2010 SP2 sampai Subscription Edition) dan server yang kompatibel
+//! seperti Stalwart. Login Basic (username dan password).
+use crate::jmap::Error;
+use crate::mailconf::{MailConf, Protocol, Security, ServerConf};
+use quick_xml::events::Event;
+use quick_xml::Reader;
+use serde::Serialize;
+use std::time::Duration;
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+/// Skema yang didukung luas, termasuk Stalwart (Exchange 2010 SP2 sampai 2016).
+const VERSION: &str = "Exchange2010_SP2";
+
+/// Klien EWS untuk satu akun.
+pub struct Ews {
+    http: reqwest::Client,
+    url: String,
+    username: String,
+    password: String,
+}
+
+/// Lengkapi alamat: "mail.contoh.test" atau "https://mail.contoh.test" menjadi
+/// "https://mail.contoh.test/EWS/Exchange.asmx". Alamat yang sudah punya path dibiarkan.
+pub fn normalize_url(input: &str) -> String {
+    let t = input.trim().trim_end_matches('/');
+    if t.is_empty() {
+        return String::new();
+    }
+    let with_scheme = if t.contains("://") { t.to_string() } else { format!("https://{t}") };
+    match url::Url::parse(&with_scheme) {
+        Ok(u) if u.path().is_empty() || u.path() == "/" => format!("{}/EWS/Exchange.asmx", with_scheme.trim_end_matches('/')),
+        _ => with_scheme,
+    }
+}
+
+/// Escape teks untuk isi XML.
+pub fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
+}
+
+pub fn envelope(body: &str) -> String {
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="utf-8"?>"#,
+            r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" "#,
+            r#"xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types" "#,
+            r#"xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages">"#,
+            r#"<soap:Header><t:RequestServerVersion Version="{}"/></soap:Header>"#,
+            r#"<soap:Body>{}</soap:Body></soap:Envelope>"#
+        ),
+        VERSION, body
+    )
+}
+
+fn http_client(pin: Option<&str>) -> Result<reqwest::Client, String> {
+    let tls = crate::mailconf::client_config(pin)?;
+    reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        .timeout(TIMEOUT)
+        // Alamat EWS sudah final; jangan ikuti pengalihan (bisa membawa password ke host lain).
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+fn send_error(e: reqwest::Error) -> String {
+    let text = format!("{e:?}");
+    if text.to_ascii_lowercase().contains("certificate") || text.contains("UnknownIssuer") {
+        crate::mailconf::CERT_ERROR.to_string()
+    } else if e.is_timeout() {
+        "Server tidak menjawab (waktu habis)".to_string()
+    } else if e.is_connect() {
+        "Tidak bisa terhubung ke server Exchange".to_string()
+    } else {
+        format!("Tidak bisa terhubung: {e}")
+    }
+}
+
+impl Ews {
+    pub fn new(conf: &MailConf, password: &str) -> Result<Self, String> {
+        let url = normalize_url(conf.ews_url.as_deref().ok_or("Alamat EWS belum diisi")?);
+        Ok(Ews { http: http_client(conf.incoming.pinned_cert.as_deref())?, url, username: conf.incoming.username.trim().to_string(), password: password.to_string() })
+    }
+
+    /// Kirim satu permintaan SOAP. Mengembalikan isi XML jawaban.
+    pub async fn call(&self, body: &str) -> Result<String, Error> {
+        let r = self
+            .http
+            .post(&self.url)
+            .basic_auth(&self.username, Some(&self.password))
+            .header("Content-Type", "text/xml; charset=utf-8")
+            .body(envelope(body))
+            .send()
+            .await
+            .map_err(|e| Error::Offline(send_error(e)))?;
+        let status = r.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(Error::Unauthorized);
+        }
+        if status == reqwest::StatusCode::FORBIDDEN {
+            // 403 tanpa tantangan login: server (atau proxy) menolak alamat ini, bukan password.
+            return Err(Error::Rejected("Server menolak akses ke alamat ini (403). Mungkin bukan alamat EWS.".into()));
+        }
+        if status.is_redirection() {
+            return Err(Error::Rejected("Alamat EWS dialihkan server. Periksa alamatnya.".into()));
+        }
+        let text = r.text().await.map_err(|e| Error::Offline(e.to_string()))?;
+        if let Some(fault) = first_text(&text, "faultstring") {
+            return Err(Error::Rejected(format!("Exchange menolak: {fault}")));
+        }
+        if !status.is_success() {
+            return Err(Error::Offline(format!("Server menjawab HTTP {status}")));
+        }
+        Ok(text)
+    }
+}
+
+/// Teks elemen pertama dengan nama lokal ini (tanpa awalan namespace).
+pub fn first_text(xml: &str, local: &str) -> Option<String> {
+    all_text(xml, local).into_iter().next()
+}
+
+/// Semua teks elemen dengan nama lokal ini.
+pub fn all_text(xml: &str, local: &str) -> Vec<String> {
+    let mut r = Reader::from_str(xml);
+    let mut out = Vec::new();
+    let mut inside = 0usize;
+    let mut buf = String::new();
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) if e.local_name().as_ref() == local => {
+                inside += 1;
+                buf.clear();
+            }
+            Ok(Event::Text(t)) if inside > 0 => buf.push_str(&t.xml_content(quick_xml::XmlVersion::Implicit1_0)),
+            Ok(Event::GeneralRef(g)) if inside > 0 => {
+                if let Ok(Some(c)) = g.resolve_char_ref() {
+                    buf.push(c);
+                    continue;
+                }
+                let name: &str = g.as_ref();
+                buf.push_str(match name {
+                    "amp" => "&",
+                    "lt" => "<",
+                    "gt" => ">",
+                    "quot" => "\"",
+                    "apos" => "'",
+                    _ => "",
+                });
+            }
+            Ok(Event::End(e)) if inside > 0 && e.local_name().as_ref() == local => {
+                inside -= 1;
+                if inside == 0 {
+                    out.push(buf.trim().to_string());
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Nilai atribut `ResponseClass` pertama dan pesan errornya bila bukan Success.
+pub fn response_error(xml: &str) -> Option<String> {
+    let mut r = Reader::from_str(xml);
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+                if let Some(a) = e.attributes().flatten().find(|a| a.key.local_name().as_ref() == "ResponseClass") {
+                    let class = a.value.to_string();
+                    if class == "Success" {
+                        return None;
+                    }
+                    return Some(first_text(xml, "MessageText").or_else(|| first_text(xml, "ResponseCode")).unwrap_or(class));
+                }
+            }
+            Ok(Event::Eof) | Err(_) => return None,
+            _ => {}
+        }
+    }
+}
+
+/// Tes login: ambil folder akar. Error dalam kalimat untuk pengguna.
+pub async fn test(conf: &MailConf, password: &str) -> Result<(), String> {
+    let ews = Ews::new(conf, password)?;
+    let body = r#"<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape></m:FolderShape><m:FolderIds><t:DistinguishedFolderId Id="msgfolderroot"/></m:FolderIds></m:GetFolder>"#;
+    match ews.call(body).await {
+        Ok(xml) => match response_error(&xml) {
+            None if xml.contains("ResponseClass") => Ok(()),
+            None => Err("Jawaban server bukan EWS. Periksa alamatnya.".into()),
+            Some(m) => Err(format!("Exchange menolak: {m}")),
+        },
+        Err(Error::Unauthorized) => Err("Login Exchange ditolak. Periksa nama pengguna dan password.".into()),
+        Err(Error::Offline(m)) | Err(Error::Rejected(m)) => Err(m),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+// ---------- Autodiscover ----------
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct EwsFound {
+    pub conf: MailConf,
+    /// "autodiscover" bila dari server, "guess" bila tebakan yang lolos tes.
+    pub source: String,
+}
+
+fn autodiscover_body(email: &str) -> String {
+    format!(
+        concat!(
+            r#"<?xml version="1.0" encoding="utf-8"?>"#,
+            r#"<Autodiscover xmlns="http://schemas.microsoft.com/exchange/autodiscover/outlook/requestschema/2006">"#,
+            r#"<Request><EMailAddress>{}</EMailAddress>"#,
+            r#"<AcceptableResponseSchema>http://schemas.microsoft.com/exchange/autodiscover/outlook/responseschema/2006a</AcceptableResponseSchema>"#,
+            r#"</Request></Autodiscover>"#
+        ),
+        esc(email)
+    )
+}
+
+/// Alamat EWS dari jawaban Autodiscover POX: `EwsUrl` (EXCH dulu, lalu EXPR).
+pub fn parse_autodiscover(xml: &str) -> Option<String> {
+    all_text(xml, "EwsUrl").into_iter().find(|u| u.starts_with("https://"))
+}
+
+/// Host yang dicoba, hanya di bawah domain email itu sendiri agar password tidak terkirim
+/// ke pihak lain.
+pub fn candidates(domain: &str, srv: &[String]) -> Vec<String> {
+    let mut out = vec![format!("https://autodiscover.{domain}/autodiscover/autodiscover.xml"), format!("https://{domain}/autodiscover/autodiscover.xml")];
+    for t in srv {
+        let t = t.trim_end_matches('.').to_ascii_lowercase();
+        if t == domain || t.ends_with(&format!(".{domain}")) {
+            out.push(format!("https://{t}/autodiscover/autodiscover.xml"));
+        }
+    }
+    out.dedup();
+    out
+}
+
+fn conf_for(url: &str, username: &str) -> Option<MailConf> {
+    let host = url::Url::parse(url).ok()?.host_str()?.to_string();
+    let server = ServerConf { host, port: 443, security: Security::Tls, username: username.to_string(), pinned_cert: None };
+    Some(MailConf { protocol: Protocol::Ews, incoming: server.clone(), smtp: server, pop_delete: false, ews_url: Some(url.to_string()) })
+}
+
+/// Cari alamat EWS: Autodiscover (butuh password), lalu tebakan umum yang diuji dengan login.
+pub async fn discover(email: &str, password: &str) -> Result<EwsFound, String> {
+    let email = email.trim().to_ascii_lowercase();
+    let domain = crate::discovery::email_domain(&email)?.to_string();
+    let srv: Vec<String> = crate::discovery::srv_lookup(&format!("_autodiscover._tcp.{domain}")).await.into_iter().map(|s| s.target).collect();
+    let http = http_client(None)?;
+    let mut last_err = None;
+    for url in candidates(&domain, &srv) {
+        let r = http.post(&url).basic_auth(&email, Some(password)).header("Content-Type", "text/xml; charset=utf-8").body(autodiscover_body(&email)).send().await;
+        match r {
+            Ok(r) if r.status().is_success() => {
+                let text = r.text().await.unwrap_or_default();
+                if let Some(ews) = parse_autodiscover(&text) {
+                    if let Some(conf) = conf_for(&ews, &email) {
+                        // Alamat dari Autodiscover bisa saja tidak bisa dipakai (diblokir proxy): uji dulu.
+                        if test(&conf, password).await.is_ok() {
+                            return Ok(EwsFound { conf, source: "autodiscover".into() });
+                        }
+                    }
+                }
+            }
+            Ok(r) if r.status() == reqwest::StatusCode::UNAUTHORIZED => last_err = Some("Login Exchange ditolak. Periksa nama pengguna dan password.".to_string()),
+            Ok(_) => {}
+            Err(e) => {
+                let m = send_error(e);
+                if m == crate::mailconf::CERT_ERROR {
+                    last_err = Some(m);
+                }
+            }
+        }
+    }
+    for guess in [format!("https://autodiscover.{domain}/EWS/Exchange.asmx"), format!("https://mail.{domain}/EWS/Exchange.asmx")] {
+        if let Some(conf) = conf_for(&guess, &email) {
+            if test(&conf, password).await.is_ok() {
+                return Ok(EwsFound { conf, source: "guess".into() });
+            }
+        }
+    }
+    // Tidak ketemu: kembalikan tebakan pertama agar bisa diperbaiki manual.
+    match (last_err, conf_for(&format!("https://mail.{domain}/EWS/Exchange.asmx"), &email)) {
+        (Some(e), _) if e != crate::mailconf::CERT_ERROR => Err(e),
+        (_, Some(conf)) => Ok(EwsFound { conf, source: "none".into() }),
+        _ => Err("Alamat Exchange tidak ditemukan".into()),
+    }
+}
+
+// ---------- pohon XML ----------
+
+/// Simpul XML sederhana: nama lokal (tanpa awalan), atribut, teks, anak.
+#[derive(Debug, Default, Clone)]
+pub struct Node {
+    pub name: String,
+    pub attrs: Vec<(String, String)>,
+    pub text: String,
+    pub children: Vec<Node>,
+}
+
+impl Node {
+    pub fn child(&self, name: &str) -> Option<&Node> {
+        self.children.iter().find(|c| c.name == name)
+    }
+    pub fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> + 'a {
+        self.children.iter().filter(move |c| c.name == name)
+    }
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+    /// Teks anak langsung, kosong bila tidak ada.
+    pub fn text_of(&self, name: &str) -> String {
+        self.child(name).map(|c| c.text.trim().to_string()).unwrap_or_default()
+    }
+    /// Cari turunan pertama (dalam) dengan nama ini.
+    pub fn find(&self, name: &str) -> Option<&Node> {
+        for c in &self.children {
+            if c.name == name {
+                return Some(c);
+            }
+            if let Some(f) = c.find(name) {
+                return Some(f);
+            }
+        }
+        None
+    }
+    /// Semua turunan dengan nama ini, berurutan.
+    pub fn find_all<'a>(&'a self, name: &str, out: &mut Vec<&'a Node>) {
+        for c in &self.children {
+            if c.name == name {
+                out.push(c);
+            } else {
+                c.find_all(name, out);
+            }
+        }
+    }
+}
+
+pub fn parse_tree(xml: &str) -> Node {
+    fn start(e: &quick_xml::events::BytesStart<'_>) -> Node {
+        let attrs = e
+            .attributes()
+            .flatten()
+            .map(|a| (a.key.local_name().as_ref().to_string(), a.value.to_string()))
+            .collect();
+        Node { name: e.local_name().as_ref().to_string(), attrs, ..Default::default() }
+    }
+    let mut r = Reader::from_str(xml);
+    let mut stack: Vec<Node> = vec![Node::default()];
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) => stack.push(start(&e)),
+            Ok(Event::Empty(e)) => {
+                let n = start(&e);
+                if let Some(top) = stack.last_mut() {
+                    top.children.push(n);
+                }
+            }
+            Ok(Event::Text(t)) => {
+                if let Some(top) = stack.last_mut() {
+                    top.text.push_str(&t.xml_content(quick_xml::XmlVersion::Implicit1_0));
+                }
+            }
+            Ok(Event::GeneralRef(g)) => {
+                if let Some(top) = stack.last_mut() {
+                    if let Ok(Some(c)) = g.resolve_char_ref() {
+                        top.text.push(c);
+                    } else {
+                        let name: &str = g.as_ref();
+                        top.text.push_str(match name {
+                            "amp" => "&",
+                            "lt" => "<",
+                            "gt" => ">",
+                            "quot" => "\"",
+                            "apos" => "'",
+                            _ => "",
+                        });
+                    }
+                }
+            }
+            Ok(Event::End(_)) => {
+                if stack.len() > 1 {
+                    let n = stack.pop().unwrap_or_default();
+                    if let Some(top) = stack.last_mut() {
+                        top.children.push(n);
+                    }
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    while stack.len() > 1 {
+        let n = stack.pop().unwrap_or_default();
+        if let Some(top) = stack.last_mut() {
+            top.children.push(n);
+        }
+    }
+    stack.pop().unwrap_or_default()
+}
+
+/// Pesan respons pertama yang gagal (ResponseClass bukan Success) di pohon jawaban.
+fn tree_error(root: &Node) -> Option<String> {
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        if let Some(class) = n.attr("ResponseClass") {
+            if class != "Success" {
+                let m = n.text_of("MessageText");
+                return Some(if m.is_empty() { n.text_of("ResponseCode") } else { m });
+            }
+        }
+        stack.extend(n.children.iter());
+    }
+    None
+}
+
+impl Ews {
+    /// Panggil dan urai; respons Error menjadi `Rejected`.
+    pub async fn tree(&self, body: &str) -> Result<Node, Error> {
+        let xml = self.call(body).await?;
+        let root = parse_tree(&xml);
+        match tree_error(&root) {
+            Some(m) => Err(Error::Rejected(format!("Exchange menolak: {m}"))),
+            None => Ok(root),
+        }
+    }
+}
+
+fn db(d: &crate::sync::Db) -> std::sync::MutexGuard<'_, crate::store::Store> {
+    d.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+// ---------- folder ----------
+
+const ROLES: [(&str, &str); 5] = [("inbox", "inbox"), ("sentitems", "sent"), ("drafts", "drafts"), ("deleteditems", "trash"), ("junkemail", "junk")];
+
+/// Daftar folder email beserta perannya, kedalaman, dan jumlah email.
+pub async fn folders(ews: &Ews) -> Result<Vec<crate::store::Mailbox>, Error> {
+    use crate::store::Mailbox;
+    // Id folder sistem dan akar.
+    let ids: String = ROLES.iter().map(|(d, _)| format!(r#"<t:DistinguishedFolderId Id="{d}"/>"#)).collect();
+    let body = format!(r#"<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape></m:FolderShape><m:FolderIds><t:DistinguishedFolderId Id="msgfolderroot"/>{ids}</m:FolderIds></m:GetFolder>"#);
+    // Satu pesan respons per folder, berurutan; folder yang tidak ada menjawab Error.
+    let xml = ews.call(&body).await?;
+    let tree = parse_tree(&xml);
+    let mut msgs = Vec::new();
+    tree.find_all("GetFolderResponseMessage", &mut msgs);
+    let ids: Vec<Option<String>> = msgs.iter().map(|m| m.find("FolderId").and_then(|f| f.attr("Id")).map(str::to_string)).collect();
+    let root_id = ids.first().cloned().flatten().ok_or_else(|| Error::Rejected("Folder akar Exchange tidak ditemukan".into()))?;
+    let role_ids: Vec<(String, &str)> = ids.iter().skip(1).zip(ROLES.iter().map(|(_, r)| *r)).filter_map(|(id, r)| id.clone().map(|i| (i, r))).collect();
+
+    let body = r#"<m:FindFolder Traversal="Deep"><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="folder:DisplayName"/><t:FieldURI FieldURI="folder:FolderClass"/><t:FieldURI FieldURI="folder:ParentFolderId"/><t:FieldURI FieldURI="folder:TotalCount"/><t:FieldURI FieldURI="folder:UnreadCount"/></t:AdditionalProperties></m:FolderShape><m:ParentFolderIds><t:DistinguishedFolderId Id="msgfolderroot"/></m:ParentFolderIds></m:FindFolder>"#;
+    let root = ews.tree(body).await?;
+    let mut nodes = Vec::new();
+    root.find_all("Folder", &mut nodes);
+    struct F {
+        id: String,
+        parent: String,
+        name: String,
+        total: u64,
+        unread: u64,
+    }
+    let list: Vec<F> = nodes
+        .iter()
+        .filter(|n| {
+            let class = n.text_of("FolderClass");
+            class.is_empty() || class.starts_with("IPF.Note")
+        })
+        .filter_map(|n| {
+            Some(F {
+                id: n.child("FolderId")?.attr("Id")?.to_string(),
+                parent: n.child("ParentFolderId").and_then(|p| p.attr("Id")).unwrap_or_default().to_string(),
+                name: n.text_of("DisplayName"),
+                total: n.text_of("TotalCount").parse().unwrap_or(0),
+                unread: n.text_of("UnreadCount").parse().unwrap_or(0),
+            })
+        })
+        .collect();
+    let by_id: std::collections::HashMap<&str, &F> = list.iter().map(|f| (f.id.as_str(), f)).collect();
+    let mut out = Vec::new();
+    for f in &list {
+        // Jalur dari akar untuk urutan dan kedalaman.
+        let mut parts = vec![f.name.clone()];
+        let mut cur = f.parent.as_str();
+        let mut guard = 0;
+        while cur != root_id && guard < 20 {
+            match by_id.get(cur) {
+                Some(p) => {
+                    parts.push(p.name.clone());
+                    cur = p.parent.as_str();
+                }
+                None => break,
+            }
+            guard += 1;
+        }
+        parts.reverse();
+        let role = role_ids.iter().find(|(id, _)| *id == f.id).map(|(_, r)| r.to_string());
+        let sort = match role.as_deref() {
+            Some("inbox") => 0,
+            Some(_) => 1,
+            None => 10,
+        };
+        out.push(Mailbox { id: f.id.clone(), name: f.name.clone(), role, unread: f.unread, total: f.total, sort, depth: (parts.len() - 1) as u32, path: parts.join("/") });
+    }
+    Ok(out)
+}
+
+// ---------- email ----------
+
+const ITEM_PROPS: &str = concat!(
+    r#"<t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="item:DateTimeReceived"/>"#,
+    r#"<t:FieldURI FieldURI="item:Size"/><t:FieldURI FieldURI="item:HasAttachments"/>"#,
+    r#"<t:FieldURI FieldURI="item:ConversationId"/><t:FieldURI FieldURI="message:From"/>"#,
+    r#"<t:FieldURI FieldURI="message:ToRecipients"/><t:FieldURI FieldURI="message:CcRecipients"/>"#,
+    r#"<t:FieldURI FieldURI="message:ReplyTo"/><t:FieldURI FieldURI="message:IsRead"/>"#,
+    r#"<t:FieldURI FieldURI="message:InternetMessageId"/>"#,
+    r#"<t:ExtendedFieldURI PropertyTag="0x1090" PropertyType="Integer"/>"#
+);
+
+fn mailboxes_of(n: Option<&Node>) -> Vec<(String, String)> {
+    let Some(n) = n else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut boxes = Vec::new();
+    n.find_all("Mailbox", &mut boxes);
+    for b in boxes {
+        out.push((b.text_of("Name"), b.text_of("EmailAddress")));
+    }
+    out
+}
+
+fn join(list: &[(String, String)]) -> String {
+    list.iter()
+        .map(|(n, e)| if n.is_empty() || n == e { e.clone() } else { format!("{n} <{e}>") })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Email dari elemen `Message` EWS.
+pub fn email_of(n: &Node, folder: &str) -> Option<crate::store::Email> {
+    let id = n.child("ItemId")?.attr("Id")?.to_string();
+    let read = n.text_of("IsRead") == "true";
+    // PidTagFlagStatus: 2 = ditandai.
+    let flagged = n.all("ExtendedProperty").any(|e| e.text_of("Value") == "2");
+    let mut keywords = Vec::new();
+    if read {
+        keywords.push("$seen".to_string());
+    }
+    if flagged {
+        keywords.push("$flagged".to_string());
+    }
+    let from = mailboxes_of(n.child("From"));
+    let (from_name, from_email) = from.first().cloned().unwrap_or_default();
+    let conv = n.child("ConversationId").and_then(|c| c.attr("Id")).map(str::to_string);
+    let mid = n.text_of("InternetMessageId");
+    let thread = match (conv, mid.is_empty()) {
+        (Some(c), _) => format!("tc:{c}"),
+        (None, false) => format!("t:{}", mid.trim_matches(['<', '>'])),
+        _ => format!("t:{id}"),
+    };
+    let received = chrono::DateTime::parse_from_rfc3339(&n.text_of("DateTimeReceived"))
+        .map(|d| d.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into());
+    Some(crate::store::Email {
+        id,
+        thread_id: thread,
+        from_name: if from_name.is_empty() { from_email.clone() } else { from_name },
+        from_email,
+        to: join(&mailboxes_of(n.child("ToRecipients"))),
+        cc: join(&mailboxes_of(n.child("CcRecipients"))),
+        reply_to: join(&mailboxes_of(n.child("ReplyTo"))),
+        subject: n.text_of("Subject"),
+        preview: String::new(),
+        received_at: received,
+        unread: !read,
+        flagged,
+        has_attachment: n.text_of("HasAttachments") == "true",
+        size: n.text_of("Size").parse().unwrap_or(0),
+        mailbox_ids: vec![folder.to_string()],
+        keywords,
+    })
+}
+
+/// Halaman perubahan per folder; sisanya menyusul di putaran berikutnya.
+const PAGES: usize = 3;
+const PAGE_SIZE: usize = 200;
+
+/// Sinkron satu folder dengan SyncFolderItems. Mengembalikan email baru dan apakah masih ada sisa.
+pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Result<(Vec<crate::store::Email>, bool), Error> {
+    let key = format!("ews.sync.{folder}");
+    let mut state = db(store).meta(&key)?;
+    let first = state.is_none();
+    let pending: std::collections::HashSet<String> = db(store).ops()?.iter().filter_map(|o| o.payload["id"].as_str().map(str::to_string)).collect();
+    let mut fresh = Vec::new();
+    let mut more = false;
+    for _ in 0..PAGES {
+        let st = state.as_deref().map(|s| format!("<m:SyncState>{}</m:SyncState>", esc(s))).unwrap_or_default();
+        let body = format!(
+            r#"<m:SyncFolderItems><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{ITEM_PROPS}</t:AdditionalProperties></m:ItemShape><m:SyncFolderId><t:FolderId Id="{}"/></m:SyncFolderId>{st}<m:MaxChangesReturned>{PAGE_SIZE}</m:MaxChangesReturned></m:SyncFolderItems>"#,
+            esc(folder)
+        );
+        let root = ews.tree(&body).await?;
+        let changes = root.find("Changes");
+        let mut upserts = Vec::new();
+        let mut deletes = Vec::new();
+        let mut reads = Vec::new();
+        if let Some(c) = changes {
+            for ch in &c.children {
+                match ch.name.as_str() {
+                    "Create" | "Update" => {
+                        if let Some(m) = ch.children.iter().find_map(|i| email_of(i, folder)) {
+                            if !pending.contains(&m.id) {
+                                upserts.push(m);
+                            }
+                        }
+                    }
+                    "Delete" => {
+                        if let Some(id) = ch.child("ItemId").and_then(|i| i.attr("Id")) {
+                            deletes.push(id.to_string());
+                        }
+                    }
+                    "ReadFlagChange" => {
+                        if let Some(id) = ch.child("ItemId").and_then(|i| i.attr("Id")) {
+                            reads.push((id.to_string(), ch.text_of("IsRead") == "true"));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        {
+            let mut st = db(store);
+            let mut changed = upserts.clone();
+            for (id, read) in reads {
+                if pending.contains(&id) {
+                    continue;
+                }
+                if let Some(mut m) = st.email(&id)? {
+                    m.unread = !read;
+                    m.keywords.retain(|k| k != "$seen");
+                    if read {
+                        m.keywords.push("$seen".into());
+                    }
+                    changed.push(m);
+                }
+            }
+            st.upsert_emails(&changed)?;
+            st.delete_emails(&deletes)?;
+        }
+        fresh.extend(upserts.into_iter().filter(|m| m.unread));
+        let new_state = root.find("SyncState").map(|n| n.text.trim().to_string()).filter(|s| !s.is_empty());
+        if let Some(ns) = &new_state {
+            db(store).set_meta(&key, ns)?;
+        }
+        state = new_state;
+        let last = root.find("IncludesLastItemInRange").map(|n| n.text.trim() == "true").unwrap_or(true);
+        if last {
+            more = false;
+            break;
+        }
+        more = true;
+    }
+    // Sync pertama bukan "email masuk" untuk notifikasi.
+    Ok((if first { Vec::new() } else { fresh }, more))
+}
+
+/// Folder, lalu email tiap folder. `more` = ada folder yang belum selesai.
+pub async fn sync(ews: &Ews, store: &crate::sync::Db) -> Result<(Vec<crate::store::Email>, bool), Error> {
+    let boxes = folders(ews).await?;
+    let old = db(store).mailboxes()?;
+    let mut fresh = Vec::new();
+    let mut more = false;
+    for b in &boxes {
+        // Folder tak berubah (jumlah sama) dilewati, kecuali sync-nya belum tuntas.
+        let prev = old.iter().find(|o| o.id == b.id);
+        let unfinished = db(store).meta(&format!("ews.more.{}", b.id))?.is_some();
+        if !unfinished && prev.map(|p| p.total == b.total && p.unread == b.unread).unwrap_or(false) && db(store).meta(&format!("ews.sync.{}", b.id))?.is_some() {
+            continue;
+        }
+        match sync_folder(ews, store, &b.id).await {
+            Ok((new, m)) => {
+                fresh.extend(new);
+                let k = format!("ews.more.{}", b.id);
+                if m {
+                    db(store).set_meta(&k, "1")?;
+                    more = true;
+                } else {
+                    db(store).remove_meta(&k)?;
+                }
+            }
+            Err(Error::Rejected(_)) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let ids: std::collections::HashSet<&str> = boxes.iter().map(|b| b.id.as_str()).collect();
+    let mut st = db(store);
+    for o in old.iter().filter(|o| !ids.contains(o.id.as_str())) {
+        let gone: Vec<String> = st.emails_in(&o.id, 1_000_000)?.into_iter().map(|m| m.id).collect();
+        st.delete_emails(&gone)?;
+    }
+    st.replace_mailboxes(&boxes)?;
+    Ok((fresh, more))
+}
+
+/// Email mentah (MIME) dari Exchange.
+pub async fn raw(ews: &Ews, id: &str) -> Result<Vec<u8>, Error> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let body = format!(r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:IncludeMimeContent>true</t:IncludeMimeContent></m:ItemShape><m:ItemIds><t:ItemId Id="{}"/></m:ItemIds></m:GetItem>"#, esc(id));
+    let root = ews.tree(&body).await?;
+    let mime = root.find("MimeContent").map(|n| n.text.replace(['\r', '\n', ' '], "")).ok_or_else(|| Error::Rejected("Email tidak ditemukan".into()))?;
+    STANDARD.decode(mime).map_err(|_| Error::Rejected("Isi email tidak bisa dibaca".into()))
+}
+
+/// Isi email: dari cache, atau diunduh lalu disimpan.
+pub async fn body(ews: &Ews, store: &crate::sync::Db, id: &str) -> Result<crate::store::Body, Error> {
+    if let Some(b) = db(store).body(id)? {
+        return Ok(b);
+    }
+    let bytes = raw(ews, id).await?;
+    let b = crate::mime::body_from(&bytes, &format!("ews:{id}:")).ok_or_else(|| Error::Rejected("Isi email tidak bisa dibaca".into()))?;
+    let mut st = db(store);
+    st.set_body(id, &b)?;
+    if let Some(mut m) = st.email(id)? {
+        if m.preview.is_empty() {
+            m.preview = crate::mime::preview_of(&b.text);
+            st.upsert_emails(&[m])?;
+        }
+    }
+    Ok(b)
+}
+
+/// Lampiran dari blob id `ews:<item id>:<nomor>`.
+pub async fn attachment(ews: &Ews, blob_id: &str) -> Result<(String, String, Vec<u8>), Error> {
+    let gone = || Error::Rejected("Lampiran tidak ditemukan".into());
+    let rest = blob_id.strip_prefix("ews:").ok_or_else(gone)?;
+    let (id, n) = rest.rsplit_once(':').ok_or_else(gone)?;
+    let index: usize = n.parse().map_err(|_| gone())?;
+    let bytes = raw(ews, id).await?;
+    crate::mime::attachment(&bytes, index).ok_or_else(gone)
+}
+
+// ---------- aksi (Tahap C) ----------
+
+fn item_ids(ids: &[String]) -> String {
+    ids.iter().map(|i| format!(r#"<t:ItemId Id="{}"/>"#, esc(i))).collect()
+}
+
+/// Folder tujuan: id folder, atau id folder sesuai peran ("junk", "inbox", ...).
+fn folder_by_role(store: &crate::sync::Db, role: &str) -> Result<String, Error> {
+    db(store).mailbox_by_role(role)?.map(|m| m.id).ok_or_else(|| Error::Rejected("Folder tujuan tidak ada".into()))
+}
+
+/// Ubah status baca atau bendera satu/lebih email.
+pub async fn set_flags(ews: &Ews, ids: &[String], field: &str, on: bool) -> Result<(), Error> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let change = match field {
+        "seen" => format!(r#"<t:SetItemField><t:FieldURI FieldURI="message:IsRead"/><t:Message><t:IsRead>{on}</t:IsRead></t:Message></t:SetItemField>"#),
+        _ => format!(
+            r#"<t:SetItemField><t:ExtendedFieldURI PropertyTag="0x1090" PropertyType="Integer"/><t:Message><t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0x1090" PropertyType="Integer"/><t:Value>{}</t:Value></t:ExtendedProperty></t:Message></t:SetItemField>"#,
+            if on { 2 } else { 0 }
+        ),
+    };
+    let changes: String = ids.iter().map(|i| format!(r#"<t:ItemChange><t:ItemId Id="{}"/><t:Updates>{change}</t:Updates></t:ItemChange>"#, esc(i))).collect();
+    let body = format!(r#"<m:UpdateItem ConflictResolution="AlwaysOverwrite" MessageDisposition="SaveOnly"><m:ItemChanges>{changes}</m:ItemChanges></m:UpdateItem>"#);
+    ews.tree(&body).await.map(|_| ())
+}
+
+pub async fn move_items(ews: &Ews, ids: &[String], folder: &str) -> Result<(), Error> {
+    let body = format!(r#"<m:MoveItem><m:ToFolderId><t:FolderId Id="{}"/></m:ToFolderId><m:ItemIds>{}</m:ItemIds></m:MoveItem>"#, esc(folder), item_ids(ids));
+    ews.tree(&body).await.map(|_| ())
+}
+
+/// Hapus permanen (sama seperti expunge di IMAP).
+pub async fn delete_items(ews: &Ews, ids: &[String]) -> Result<(), Error> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    for chunk in ids.chunks(100) {
+        let body = format!(r#"<m:DeleteItem DeleteType="HardDelete"><m:ItemIds>{}</m:ItemIds></m:DeleteItem>"#, item_ids(chunk));
+        match ews.tree(&body).await {
+            Ok(_) => {}
+            // Sudah tidak ada di server: anggap beres.
+            Err(Error::Rejected(m)) if m.contains("ErrorItemNotFound") || m.to_ascii_lowercase().contains("not found") => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Jalankan satu aksi dari antrean.
+pub async fn execute(ews: &Ews, store: &crate::sync::Db, op: &crate::store::Op) -> Result<(), Error> {
+    let id = op.payload["id"].as_str().unwrap_or_default().to_string();
+    if id.is_empty() {
+        return Ok(());
+    }
+    let on = op.payload["value"].as_bool().unwrap_or(false);
+    let ids = vec![id];
+    match op.kind.as_str() {
+        "seen" => set_flags(ews, &ids, "seen", on).await,
+        "flag" => set_flags(ews, &ids, "flag", on).await,
+        // Label Lettra tidak punya padanan di EWS 2010: cukup lokal.
+        "label" => Ok(()),
+        "junk" => {
+            let spam = op.payload["value"].as_bool().unwrap_or(true);
+            let target = folder_by_role(store, if spam { "junk" } else { "inbox" })?;
+            move_items(ews, &ids, &target).await
+        }
+        "move" => {
+            let target = op.payload["mailbox"].as_str().unwrap_or_default();
+            if target.is_empty() {
+                return Err(Error::Rejected("Pilih folder tujuan".into()));
+            }
+            move_items(ews, &ids, target).await
+        }
+        "destroy" => delete_items(ews, &ids).await,
+        other => Err(Error::Rejected(format!("Aksi tidak dikenal: {other}"))),
+    }
+}
+
+/// Lampiran untuk email keluar: data dari antrean, atau diambil dari email Exchange lain.
+async fn files(ews: &Ews, o: &crate::ops::Outgoing) -> Result<Vec<(String, String, Vec<u8>, Option<String>)>, Error> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut out = Vec::new();
+    for a in &o.attachments {
+        let data = if !a.data.is_empty() {
+            STANDARD.decode(a.data.as_bytes()).map_err(|_| Error::Rejected(format!("Lampiran rusak: {}", a.name)))?
+        } else if let Some(blob) = a.blob_id.as_deref().filter(|b| b.starts_with("ews:")) {
+            attachment(ews, blob).await?.2
+        } else {
+            return Err(Error::Rejected(format!("Lampiran tidak ditemukan: {}", a.name)));
+        };
+        out.push((a.name.clone(), a.mime.clone(), data, a.cid.clone()));
+    }
+    Ok(out)
+}
+
+/// Buat item dari MIME. `send` = kirim dan simpan salinan di Terkirim; selain itu simpan saja.
+async fn create_mime(ews: &Ews, raw: &[u8], folder: &str, send: bool) -> Result<Option<String>, Error> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let (disp, saved) = if send {
+        ("SendAndSaveCopy", r#"<m:SavedItemFolderId><t:DistinguishedFolderId Id="sentitems"/></m:SavedItemFolderId>"#.to_string())
+    } else {
+        ("SaveOnly", format!(r#"<m:SavedItemFolderId><t:FolderId Id="{}"/></m:SavedItemFolderId>"#, esc(folder)))
+    };
+    let extra = if send { "" } else { r#"<t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0x0E07" PropertyType="Integer"/><t:Value>9</t:Value></t:ExtendedProperty>"# };
+    let body = format!(
+        r#"<m:CreateItem MessageDisposition="{disp}">{saved}<m:Items><t:Message><t:MimeContent CharacterSet="UTF-8">{}</t:MimeContent>{extra}</t:Message></m:Items></m:CreateItem>"#,
+        STANDARD.encode(raw)
+    );
+    let root = ews.tree(&body).await?;
+    Ok(root.find("ItemId").and_then(|n| n.attr("Id")).map(str::to_string))
+}
+
+/// Kirim satu email dari antrean lewat EWS.
+pub async fn send_queued(ews: &Ews, store: &crate::sync::Db, op: &crate::store::Op) -> Result<(), Error> {
+    let o: crate::ops::Outgoing = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
+    let email = op.payload["account"].as_str().unwrap_or_default().to_string();
+    let files = files(ews, &o).await?;
+    let message = crate::smtp::build(crate::smtp::sender(store, &email)?, &o, &files)?;
+    create_mime(ews, &message.formatted(), "", true).await.map(|_| ())
+}
+
+/// Simpan draft di folder Draft, ganti yang lama. Mengembalikan id item baru.
+pub async fn save_draft(ews: &Ews, store: &crate::sync::Db, email: &str, o: &crate::ops::Outgoing, replace: Option<&str>) -> Result<String, Error> {
+    let drafts = folder_by_role(store, "drafts").map_err(|_| Error::Rejected("Folder Draft tidak ada".into()))?;
+    let files = files(ews, o).await?;
+    let mut draft = o.clone();
+    if draft.to.trim().is_empty() {
+        draft.to = email.to_string();
+    }
+    let message = crate::smtp::build(crate::smtp::sender(store, email)?, &draft, &files)?;
+    let id = create_mime(ews, &message.formatted(), &drafts, false).await?.ok_or_else(|| Error::Rejected("Draft gagal disimpan".into()))?;
+    if let Some(old) = replace {
+        delete_items(ews, &[old.to_string()]).await?;
+        db(store).delete_emails(&[old.to_string()])?;
+    }
+    Ok(id)
+}
+
+/// Tandai semua email di folder sudah dibaca (id dari cache lokal).
+pub async fn mark_all_read(ews: &Ews, ids: &[String]) -> Result<(), Error> {
+    for chunk in ids.chunks(100) {
+        set_flags(ews, chunk, "seen", true).await?;
+    }
+    Ok(())
+}
+
+/// Buat, ganti nama, atau hapus folder (folder baru di bawah akar).
+pub async fn folder_op(ews: &Ews, store: &crate::sync::Db, op: &str, id: &str, name: &str) -> Result<String, Error> {
+    let name = esc(name.trim());
+    let body = match op {
+        "create" => format!(r#"<m:CreateFolder><m:ParentFolderId><t:DistinguishedFolderId Id="msgfolderroot"/></m:ParentFolderId><m:Folders><t:Folder><t:FolderClass>IPF.Note</t:FolderClass><t:DisplayName>{name}</t:DisplayName></t:Folder></m:Folders></m:CreateFolder>"#),
+        "rename" => format!(r#"<m:UpdateFolder><m:FolderChanges><t:FolderChange><t:FolderId Id="{}"/><t:Updates><t:SetFolderField><t:FieldURI FieldURI="folder:DisplayName"/><t:Folder><t:DisplayName>{name}</t:DisplayName></t:Folder></t:SetFolderField></t:Updates></t:FolderChange></m:FolderChanges></m:UpdateFolder>"#, esc(id)),
+        _ => format!(r#"<m:DeleteFolder DeleteType="HardDelete"><m:FolderIds><t:FolderId Id="{}"/></m:FolderIds></m:DeleteFolder>"#, esc(id)),
+    };
+    let root = ews.tree(&body).await?;
+    let new_id = if op == "create" { root.find("FolderId").and_then(|n| n.attr("Id")).unwrap_or_default().to_string() } else { id.to_string() };
+    sync(ews, store).await?;
+    Ok(new_id)
+}
+
+/// Kirim antrean aksi dan email keluar.
+pub async fn flush(ews: &Ews, store: &crate::sync::Db) -> Result<Vec<String>, Error> {
+    let mut queued = db(store).ops()?;
+    if queued.is_empty() {
+        return Ok(Vec::new());
+    }
+    let stale = crate::ops::redundant(&queued);
+    {
+        let st = db(store);
+        for id in &stale {
+            st.delete_op(*id)?;
+        }
+    }
+    queued.retain(|o| !stale.contains(&o.id));
+    let mut problems = Vec::new();
+    for op in queued {
+        if op.kind == "send" && (op.error.is_some() || !crate::imap::due(&op)) {
+            continue;
+        }
+        let id = op.payload["id"].as_str().unwrap_or_default().to_string();
+        let result = if op.kind == "send" {
+            send_queued(ews, store, &op).await
+        } else if crate::ops::EMAIL_KINDS.contains(&op.kind.as_str()) {
+            execute(ews, store, &op).await
+        } else if crate::ops::PIM_KINDS.contains(&op.kind.as_str()) {
+            db(store).set_meta("ews.pim.dirty", "1")?;
+            crate::ews_pim::execute(ews, &op).await
+        } else {
+            Err(Error::Rejected("Belum tersedia untuk akun Exchange".into()))
+        };
+        match result {
+            Ok(()) => db(store).delete_op(op.id)?,
+            Err(Error::Rejected(m)) => {
+                if op.kind == "send" {
+                    problems.push(m.clone());
+                    db(store).set_op_error(op.id, &m)?;
+                } else {
+                    problems.push(format!("Perubahan pada \"{}\" ditolak server: {m}", crate::ops::subject_of(store, &id)));
+                    db(store).delete_op(op.id)?;
+                }
+            }
+            Err(other) => return Err(other),
+        }
+    }
+    Ok(problems)
+}
+
+/// Satu putaran untuk akun Exchange.
+pub async fn refresh(store: &crate::sync::Db, conf: &MailConf, password: &str) -> Result<(Vec<String>, Vec<crate::store::Email>, bool), Error> {
+    let ews = Ews::new(conf, password).map_err(Error::Rejected)?;
+    let problems = flush(&ews, store).await?;
+    let (fresh, more) = sync(&ews, store).await?;
+    // Kontak dan kalender: tiap 5 putaran, atau segera setelah ada perubahan dari Lettra.
+    let round: u64 = db(store).meta("ews.round")?.and_then(|r| r.parse().ok()).unwrap_or(0);
+    db(store).set_meta("ews.round", &(round + 1).to_string())?;
+    let dirty = db(store).meta("ews.pim.dirty")?.is_some();
+    if dirty || round % 5 == 0 {
+        crate::ews_pim::sync(&ews, store).await?;
+        db(store).remove_meta("ews.pim.dirty")?;
+    }
+    Ok((problems, fresh, more))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn amplop_soap_dan_escape() {
+        let e = envelope("<m:X/>");
+        assert!(e.contains(r#"Version="Exchange2010_SP2""#) && e.contains("<soap:Body><m:X/></soap:Body>"));
+        assert_eq!(esc(r#"a<b>&"c'"#), "a&lt;b&gt;&amp;&quot;c&apos;");
+    }
+
+    #[test]
+    fn jawaban_sukses_dan_gagal_dikenali() {
+        let ok = r#"<s:Envelope xmlns:s="x"><s:Body><m:GetFolderResponse xmlns:m="m"><m:ResponseMessages><m:GetFolderResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode></m:GetFolderResponseMessage></m:ResponseMessages></m:GetFolderResponse></s:Body></s:Envelope>"#;
+        assert_eq!(response_error(ok), None);
+        let bad = r#"<m:R xmlns:m="m"><m:GetFolderResponseMessage ResponseClass="Error"><m:MessageText>Folder &amp; tidak ada</m:MessageText><m:ResponseCode>ErrorFolderNotFound</m:ResponseCode></m:GetFolderResponseMessage></m:R>"#;
+        assert_eq!(response_error(bad).as_deref(), Some("Folder & tidak ada"));
+    }
+
+    #[test]
+    fn autodiscover_mengambil_ews_https() {
+        let xml = r#"<Autodiscover><Response><Account><Protocol><Type>EXCH</Type><EwsUrl>https://mail.contoh.test/EWS/Exchange.asmx</EwsUrl></Protocol></Account></Response></Autodiscover>"#;
+        assert_eq!(parse_autodiscover(xml).as_deref(), Some("https://mail.contoh.test/EWS/Exchange.asmx"));
+        assert_eq!(parse_autodiscover("<EwsUrl>http://x/EWS</EwsUrl>"), None);
+    }
+
+    #[test]
+    fn srv_di_luar_domain_tidak_dicoba() {
+        let c = candidates("contoh.test", &["ex.contoh.test.".into(), "jahat.test".into()]);
+        assert!(c.iter().any(|u| u.contains("ex.contoh.test")));
+        assert!(!c.iter().any(|u| u.contains("jahat.test")));
+    }
+
+    #[test]
+    fn validasi_ews() {
+        let mut c = conf_for("https://mail.contoh.test/EWS/Exchange.asmx", "a@contoh.test").unwrap();
+        assert!(crate::mailconf::validate(&c).is_ok());
+        c.ews_url = Some("http://mail.contoh.test/EWS".into());
+        assert!(crate::mailconf::validate(&c).is_err());
+    }
+
+    /// LETTRA_EWS_EMAIL=halo@vaulty.id cargo test live_ews_wrong_password -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore]
+    async fn live_ews_wrong_password() {
+        let email = std::env::var("LETTRA_EWS_EMAIL").unwrap();
+        let conf = conf_for("https://autodiscover.vaulty.id/EWS/Exchange.asmx", &email).unwrap();
+        println!("tes: {:?}", test(&conf, "password-salah-sengaja").await);
+        println!("discover: {:?}", discover(&email, "password-salah-sengaja").await.map(|f| (f.source, f.conf.ews_url)));
+    }
+
+    #[test]
+    fn pohon_xml_dan_email_dari_sync() {
+        let xml = r#"<s:Envelope xmlns:s="s" xmlns:t="t" xmlns:m="m"><s:Body><m:SyncFolderItemsResponse><m:ResponseMessages><m:SyncFolderItemsResponseMessage ResponseClass="Success"><m:SyncState>ST1</m:SyncState><m:IncludesLastItemInRange>true</m:IncludesLastItemInRange><m:Changes><t:Create><t:Message><t:ItemId Id="AAA=" ChangeKey="CK"/><t:Subject>Halo &amp; apa kabar</t:Subject><t:DateTimeReceived>2026-12-10T03:04:05Z</t:DateTimeReceived><t:Size>1234</t:Size><t:HasAttachments>true</t:HasAttachments><t:From><t:Mailbox><t:Name>Budi</t:Name><t:EmailAddress>budi@contoh.test</t:EmailAddress></t:Mailbox></t:From><t:ToRecipients><t:Mailbox><t:EmailAddress>a@contoh.test</t:EmailAddress></t:Mailbox></t:ToRecipients><t:IsRead>false</t:IsRead><t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0x1090" PropertyType="Integer"/><t:Value>2</t:Value></t:ExtendedProperty></t:Message></t:Create><t:Delete><t:ItemId Id="BBB="/></t:Delete></m:Changes></m:SyncFolderItemsResponseMessage></m:ResponseMessages></m:SyncFolderItemsResponse></s:Body></s:Envelope>"#;
+        let root = parse_tree(xml);
+        assert!(tree_error(&root).is_none());
+        assert_eq!(root.find("SyncState").unwrap().text, "ST1");
+        let ch = root.find("Changes").unwrap();
+        let m = ch.child("Create").unwrap().children.iter().find_map(|i| email_of(i, "F1")).unwrap();
+        assert_eq!(m.id, "AAA=");
+        assert_eq!(m.subject, "Halo & apa kabar");
+        assert_eq!(m.from_name, "Budi");
+        assert_eq!(m.to, "a@contoh.test");
+        assert!(m.unread && m.flagged && m.has_attachment);
+        assert_eq!(m.received_at, "2026-12-10T03:04:05Z");
+        assert_eq!(m.mailbox_ids, vec!["F1".to_string()]);
+        assert_eq!(ch.child("Delete").unwrap().child("ItemId").unwrap().attr("Id"), Some("BBB="));
+    }
+
+    #[test]
+    fn respons_error_di_pohon() {
+        let root = parse_tree(r#"<R><M ResponseClass="Error"><MessageText>Tidak boleh</MessageText></M></R>"#);
+        assert_eq!(tree_error(&root).as_deref(), Some("Tidak boleh"));
+    }
+
+    #[test]
+    fn hostname_saja_dilengkapi() {
+        assert_eq!(normalize_url("mail.contoh.test"), "https://mail.contoh.test/EWS/Exchange.asmx");
+        assert_eq!(normalize_url("https://mail.contoh.test/"), "https://mail.contoh.test/EWS/Exchange.asmx");
+        assert_eq!(normalize_url("https://x.test/ews/exchange.asmx"), "https://x.test/ews/exchange.asmx");
+        assert_eq!(normalize_url("http://x.test"), "http://x.test/EWS/Exchange.asmx");
+    }
+}

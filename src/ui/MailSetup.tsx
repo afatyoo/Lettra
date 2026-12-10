@@ -3,7 +3,7 @@ import { IconCheck, IconX } from "@tabler/icons-react";
 import { t } from "../i18n";
 import { translateRust } from "../locales/errors";
 import {
-  addMailAccount, CERT_ERROR, fetchCert, defaultPort, defaultSmtpPort, discoverMail, isDefaultPort, testMail,
+  addMailAccount, CERT_ERROR, discoverEws, fetchCert, normalizeEwsUrl, withEwsUrl, defaultPort, defaultSmtpPort, discoverMail, isDefaultPort, testMail,
   type AddedAccount, type CertInfo,
   type Discovered, type MailConf, type Protocol, type Security, type ServerConf, type TestResult,
 } from "../data/mailSetup";
@@ -69,7 +69,7 @@ function CertTrust({ server, kind, onTrust }: { server: ServerConf; kind: "imap"
   );
 }
 
-export function MailSetup({ onBack, onAdded, initialEmail = "" }: { onBack: () => void; onAdded?: (a: AddedAccount) => void; initialEmail?: string }) {
+export function MailSetup({ onBack, onAdded, initialEmail = "", initialProtocol = "imap" }: { onBack: () => void; onAdded?: (a: AddedAccount) => void; initialEmail?: string; initialProtocol?: Protocol }) {
   const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState("");
   const [conf, setConf] = useState<MailConf | null>(null);
@@ -77,6 +77,7 @@ export function MailSetup({ onBack, onAdded, initialEmail = "" }: { onBack: () =
   const [busy, setBusy] = useState<"" | "find" | "test" | "add">("");
   const [error, setError] = useState("");
   const [result, setResult] = useState<TestResult | null>(null);
+  const [ewsSource, setEwsSource] = useState<"autodiscover" | "guess" | "none" | null>(null);
 
   const edit = (next: MailConf) => { setConf(next); setResult(null); };
 
@@ -85,8 +86,19 @@ export function MailSetup({ onBack, onAdded, initialEmail = "" }: { onBack: () =
     if (!email.includes("@")) { setError(t("Masukkan alamat email yang valid.")); return; }
     setBusy("find"); setError("");
     try {
+      if (initialProtocol === "ews" && password) {
+        const f = await discoverEws(email, password);
+        setConf(f.conf); setEwsSource(f.source); setResult(null);
+        return;
+      }
       const d = await discoverMail(email);
-      setConf(d.conf); setSource(d.source); setResult(null);
+      let next = d.conf;
+      if (initialProtocol === "ews") {
+        next = withEwsUrl({ ...next, protocol: "ews" }, `https://mail.${email.split("@")[1] ?? ""}/EWS/Exchange.asmx`);
+      } else if (initialProtocol !== next.protocol) {
+        next = { ...next, protocol: initialProtocol, incoming: { ...next.incoming, port: isDefaultPort(next.incoming.port) ? defaultPort(initialProtocol, next.incoming.security) : next.incoming.port } };
+      }
+      setConf(next); setSource(d.source); setResult(null);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -118,16 +130,38 @@ export function MailSetup({ onBack, onAdded, initialEmail = "" }: { onBack: () =
     }
   }
 
-  const setProtocol = (protocol: Protocol) => conf && edit({
-    ...conf, protocol,
-    incoming: { ...conf.incoming, port: isDefaultPort(conf.incoming.port) ? defaultPort(protocol, conf.incoming.security) : conf.incoming.port },
-  });
+  const setProtocol = (protocol: Protocol) => {
+    if (!conf) return;
+    if (protocol === "ews") {
+      const domain = email.split("@")[1] ?? "";
+      edit(withEwsUrl({ ...conf, protocol }, conf.ewsUrl || `https://mail.${domain}/EWS/Exchange.asmx`));
+      return;
+    }
+    edit({
+      ...conf, protocol,
+      incoming: { ...conf.incoming, port: isDefaultPort(conf.incoming.port) ? defaultPort(protocol, conf.incoming.security) : conf.incoming.port },
+    });
+  };
+
+  async function findEws() {
+    if (!password) { setError(t("Password harus diisi")); return; }
+    setBusy("find"); setError(""); setResult(null);
+    try {
+      const f = await discoverEws(email, password);
+      setConf(f.conf);
+      setEwsSource(f.source);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy("");
+    }
+  }
   const ok = result && !result.incoming && !result.smtp;
 
   return (
     <div className="login">
       <form className={`login-card mail-setup${conf ? " wide" : ""}`} onSubmit={find}>
-        <h1>{t("Akun IMAP atau POP3")}</h1>
+        <h1>{t(initialProtocol === "ews" ? "Akun Exchange" : initialProtocol === "pop3" ? "Akun POP3" : "Akun IMAP")}</h1>
         <p>{t("Untuk server email yang belum mendukung JMAP.")}</p>
         <div className="mail-creds">
         <label className="login-field"><span>{t("Alamat email")}</span>
@@ -143,13 +177,31 @@ export function MailSetup({ onBack, onAdded, initialEmail = "" }: { onBack: () =
           <>
             {source && <p className="mail-source">{t(SOURCE[source])}</p>}
             <div className="mail-protocol" role="radiogroup" aria-label={t("Protokol penerimaan")}>
-              {(["imap", "pop3"] as const).map((p) => (
+              {(["imap", "pop3", "ews"] as const).map((p) => (
                 <button key={p} type="button" role="radio" aria-checked={conf.protocol === p} className={conf.protocol === p ? "on" : ""} onClick={() => setProtocol(p)}>
-                  {p === "imap" ? "IMAP" : "POP3"}
+                  {p === "imap" ? "IMAP" : p === "pop3" ? "POP3" : "Exchange"}
                 </button>
               ))}
             </div>
             {conf.protocol === "pop3" && <p className="mail-source">{t("POP3 hanya mengambil Kotak Masuk. Folder lain dan status baca tidak tersinkron.")}</p>}
+            {conf.protocol === "ews" ? (
+              <fieldset className="mail-server">
+                <legend>{t("Server Exchange (EWS)")}</legend>
+                <label className="login-field"><span>{t("Server Exchange atau alamat EWS")}</span>
+                  <input value={conf.ewsUrl ?? ""} spellCheck={false} placeholder="mail.perusahaan.co.id"
+                    onChange={(e) => edit(withEwsUrl(conf, e.target.value.trim()))}
+                    onBlur={(e) => { const full = normalizeEwsUrl(e.target.value); if (full !== conf.ewsUrl) edit(withEwsUrl(conf, full)); }} />
+                </label>
+                <label className="login-field"><span>{t("Nama pengguna")}</span>
+                  <input value={conf.incoming.username} spellCheck={false} autoComplete="username"
+                    onChange={(e) => edit({ ...conf, incoming: { ...conf.incoming, username: e.target.value } })} />
+                </label>
+                <button type="button" className="link" disabled={busy !== ""} onClick={findEws}>
+                  {busy === "find" ? t("Mencari pengaturan…") : t("Cari alamat EWS otomatis (Autodiscover)")}
+                </button>
+                {ewsSource && <p className="mail-source">{t(ewsSource === "autodiscover" ? "Alamat ditemukan lewat Autodiscover." : ewsSource === "guess" ? "Alamat tebakan ini berhasil login." : "Autodiscover tidak menemukan alamat. Isi alamat EWS dari admin server.")}</p>}
+              </fieldset>
+            ) : (
             <div className="mail-servers">
             <ServerFields legend={t("Server penerimaan")} value={conf.incoming}
               onChange={(incoming) => edit({ ...conf, incoming })}
@@ -158,20 +210,21 @@ export function MailSetup({ onBack, onAdded, initialEmail = "" }: { onBack: () =
               onChange={(smtp) => edit({ ...conf, smtp })}
               onSecurity={(security) => edit({ ...conf, smtp: { ...conf.smtp, security, port: isDefaultPort(conf.smtp.port) ? defaultSmtpPort(security) : conf.smtp.port } })} />
             </div>
+            )}
 
             {result && (
               <ul className="mail-result" aria-live="polite">
                 <li className={result.incoming ? "bad" : "good"}>
                   {result.incoming ? <IconX size={14} /> : <IconCheck size={14} />}
-                  <span>{conf.protocol.toUpperCase()}: {result.incoming ? translateRust(result.incoming) : t("berhasil masuk")}</span>
+                  <span>{conf.protocol === "ews" ? "Exchange" : conf.protocol.toUpperCase()}: {result.incoming ? translateRust(result.incoming) : t("berhasil masuk")}</span>
                 </li>
                 {result.incoming === CERT_ERROR && (
-                  <CertTrust server={conf.incoming} kind={conf.protocol} onTrust={(der) => edit({ ...conf, incoming: { ...conf.incoming, pinnedCert: der } })} />
+                  <CertTrust server={conf.incoming} kind={conf.protocol === "ews" ? "imap" : conf.protocol} onTrust={(der) => edit({ ...conf, incoming: { ...conf.incoming, pinnedCert: der } })} />
                 )}
-                <li className={result.smtp ? "bad" : "good"}>
+                {conf.protocol !== "ews" && <li className={result.smtp ? "bad" : "good"}>
                   {result.smtp ? <IconX size={14} /> : <IconCheck size={14} />}
                   <span>SMTP: {result.smtp ? translateRust(result.smtp) : t("berhasil masuk")}</span>
-                </li>
+                </li>}
                 {result.smtp === CERT_ERROR && (
                   <CertTrust server={conf.smtp} kind="smtp" onTrust={(der) => edit({ ...conf, smtp: { ...conf.smtp, pinnedCert: der } })} />
                 )}

@@ -2704,7 +2704,7 @@ dependencies = [
 
 [[package]]
 name = "lettra"
-version = "0.1.0-beta.7"
+version = "0.1.0-beta.8"
 dependencies = [
  "ammonia",
  "async-imap",

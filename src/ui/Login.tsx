@@ -1,8 +1,9 @@
 import { useState } from "react";
+import { IconBuildingSkyscraper, IconInbox, IconMail } from "@tabler/icons-react";
 import { LettraMark } from "./LettraMark";
 import { setLang, t, useLang } from "../i18n";
 import { MailSetup } from "./MailSetup";
-import type { AddedAccount } from "../data/mailSetup";
+import type { AddedAccount, Protocol } from "../data/mailSetup";
 
 export function Login({ onLogin, onDemo, onMailAdded, initialError }: {
   initialError?: string;
@@ -15,7 +16,7 @@ export function Login({ onLogin, onDemo, onMailAdded, initialError }: {
   const [manual, setManual] = useState(import.meta.env.DEV);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError ?? "");
-  const [imap, setImap] = useState(false);
+  const [imap, setImap] = useState<Protocol | null>(null);
   const lang = useLang();
 
   async function submit(e: React.FormEvent) {
@@ -32,7 +33,7 @@ export function Login({ onLogin, onDemo, onMailAdded, initialError }: {
     }
   }
 
-  if (imap) return <MailSetup initialEmail={import.meta.env.DEV ? "" : email} onBack={() => setImap(false)} onAdded={onMailAdded} />;
+  if (imap) return <MailSetup initialEmail={import.meta.env.DEV ? "" : email} initialProtocol={imap} onBack={() => setImap(null)} onAdded={onMailAdded} />;
 
   return (
     <div className="login">
@@ -54,7 +55,12 @@ export function Login({ onLogin, onDemo, onMailAdded, initialError }: {
         <button className="btn-dark" disabled={busy}>{busy ? t("Menunggu login di browser…") : t("Masuk")}</button>
         <div className="divider">{t("atau")}</div>
         <button type="button" className="btn-line" onClick={onDemo}>{t("Lihat dengan data contoh")}</button>
-        <button type="button" className="link login-imap" onClick={() => setImap(true)}>{t("Pakai IMAP atau POP3")}</button>
+        <p className="login-kinds-label">{t("Atau tambah akun dengan")}</p>
+        <div className="login-kinds" role="group" aria-label={t("Jenis akun lain")}>
+          <button type="button" onClick={() => setImap("imap")}><IconMail size={16} stroke={1.75} /><span>IMAP</span></button>
+          <button type="button" onClick={() => setImap("pop3")}><IconInbox size={16} stroke={1.75} /><span>POP3</span></button>
+          <button type="button" onClick={() => setImap("ews")}><IconBuildingSkyscraper size={16} stroke={1.75} /><span>Exchange</span></button>
+        </div>
         <div className="login-lang" role="group" aria-label="Language / Bahasa">
           <button type="button" aria-pressed={lang === "en"} className={lang === "en" ? "on" : ""} onClick={() => setLang("en")}>English</button>
           <button type="button" aria-pressed={lang === "id"} className={lang === "id" ? "on" : ""} onClick={() => setLang("id")}>Bahasa Indonesia</button>

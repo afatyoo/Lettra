@@ -191,6 +191,16 @@ input, textarea { font: inherit; color: inherit; }
 .btn-dark { width: 100%; height: 38px; border-radius: 8px; background: var(--ink); color: var(--on-ink); font-weight: 600; }
 .btn-line { width: 100%; height: 38px; border-radius: 8px; border: 1px solid var(--border); }
 .btn-line:hover { background: var(--hover); }
+.login-card .login-kinds-label { text-align: center; color: var(--text-3); font-size: 12px; margin: 14px 0 8px; }
+.login-kinds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.login-kinds button {
+  display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; height: 38px; padding: 0 6px;
+  border: 1px solid var(--border); border-radius: 8px; background: none; color: var(--text); cursor: pointer; font-size: 13px;
+}
+.login-kinds button svg { color: var(--text-2); }
+.login-kinds button:hover { background: var(--hover); }
+.login-kinds button:hover svg { color: var(--text); }
+.login-kinds button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Tambahan */
 .app.collapsed { grid-template-columns: 60px 62px var(--list-w, 340px) 1fr; }

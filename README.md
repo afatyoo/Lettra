@@ -2,9 +2,9 @@
 
 # Lettra
 
-A desktop email client for macOS and Windows that talks to the server over [JMAP](https://jmap.io). Developed and tested against [Stalwart](https://stalw.art).
+A desktop email client for macOS and Windows that talks to the server over [JMAP](https://jmap.io), with IMAP, POP3 and Microsoft Exchange (EWS) accounts as well. Developed and tested against [Stalwart](https://stalw.art).
 
-> **Status: beta.** The latest beta, `v0.1.0-beta.4`, is on the [Releases page](https://github.com/afatyoo/Lettra/releases). Do not use it with an important email account yet.
+> **Status: beta.** The latest beta is on the [Releases page](https://github.com/afatyoo/Lettra/releases). Do not use it with an important email account yet.
 
 ## Download
 
@@ -17,7 +17,7 @@ The beta builds are not signed yet, so the system warns you the first time:
 
 Step by step, with a Terminal alternative: [docs/install.md](docs/install.md).
 
-You need a JMAP server with OAuth. See [docs/server-setup.en.md](docs/server-setup.en.md).
+For the full feature set you need a JMAP server with OAuth, see [docs/server-setup.en.md](docs/server-setup.en.md). Other servers work through IMAP or POP3 (with SMTP), or Exchange Web Services.
 
 ## Features
 
@@ -38,10 +38,12 @@ You need a JMAP server with OAuth. See [docs/server-setup.en.md](docs/server-set
 * Offline queue for actions, outgoing mail, contacts and calendar events
 * Email HTML is sanitized in Rust and rendered in a script-free iframe, remote images are blocked by default
 * Light and dark mode
+* IMAP and POP3 accounts with SMTP, including self signed server certificates you choose to trust
+* Exchange accounts over EWS (Exchange 2010 SP2 and later, Stalwart): Autodiscover, mail, contacts, calendar and vacation reply
 
 ## Not done yet
 
-Signed installers and auto update: update by downloading each new beta from Releases. JMAP servers get the full feature set. IMAP and POP3 accounts (with SMTP on port 465 or 587) cover mail only: no contacts, calendar, rules or vacation reply. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
+Signed installers and auto update: update by downloading each new beta from Releases. JMAP servers get the full feature set. IMAP and POP3 accounts (with SMTP on port 465 or 587) cover mail only: no contacts, calendar, rules or vacation reply. Exchange accounts have no filter rules, contact groups or answering invitations from an email yet, and Lettra labels stay on the device. Microsoft 365 needs modern sign-in and is not supported. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
 
 ## Running
 
