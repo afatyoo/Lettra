@@ -24,6 +24,8 @@ pub enum Security {
 pub enum Protocol {
     Imap,
     Pop3,
+    /// Exchange Web Services. Server penerimaan = host dari `ews_url`; SMTP tidak dipakai.
+    Ews,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -48,6 +50,9 @@ pub struct MailConf {
     /// POP3: hapus email di server setelah diunduh. Bawaan: salinan tetap di server.
     #[serde(default)]
     pub pop_delete: bool,
+    /// Alamat EWS lengkap, mis. https://mail.contoh.test/EWS/Exchange.asmx (akun Exchange).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ews_url: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -72,6 +77,7 @@ pub fn default_port(protocol: Protocol, security: Security) -> u16 {
         (Protocol::Imap, _) => 143,
         (Protocol::Pop3, Security::Tls) => 995,
         (Protocol::Pop3, _) => 110,
+        (Protocol::Ews, _) => 443,
     }
 }
 
@@ -88,6 +94,16 @@ fn valid_host(host: &str) -> bool {
 }
 
 pub fn validate(conf: &MailConf) -> Result<(), String> {
+    if conf.protocol == Protocol::Ews {
+        let ok = conf.ews_url.as_deref().and_then(|u| url::Url::parse(&crate::ews::normalize_url(u)).ok()).map(|u| u.scheme() == "https" && u.host_str().is_some()).unwrap_or(false);
+        if !ok {
+            return Err("Alamat EWS harus https://".into());
+        }
+        if conf.incoming.username.trim().is_empty() {
+            return Err("Nama pengguna server penerimaan harus diisi".into());
+        }
+        return Ok(());
+    }
     let (i, o) = (&conf.incoming, &conf.smtp);
     let checks = [
         (!valid_host(i.host.trim()), "Alamat server penerimaan tidak valid"),
@@ -111,6 +127,7 @@ pub fn guess(email: &str, domain: &str) -> MailConf {
         incoming: ServerConf { host: host.clone(), port: 993, security: Security::Tls, username: email.to_string(), pinned_cert: None },
         smtp: ServerConf { host, port: 465, security: Security::Tls, username: email.to_string(), pinned_cert: None },
         pop_delete: false,
+        ews_url: None,
     }
 }
 
@@ -186,7 +203,7 @@ pub fn parse_autoconfig(xml: &str, email: &str) -> Option<MailConf> {
         Some(s) => (Protocol::Imap, s),
         None => (Protocol::Pop3, best("pop3", &p.incoming)?),
     };
-    Some(MailConf { protocol, incoming, smtp: best("smtp", &p.outgoing)?, pop_delete: false })
+    Some(MailConf { protocol, incoming, smtp: best("smtp", &p.outgoing)?, pop_delete: false, ews_url: None })
 }
 
 async fn fetch_xml(url: &str) -> Option<String> {
@@ -228,7 +245,7 @@ async fn from_srv(email: &str, domain: &str) -> Option<MailConf> {
         Some(s) => (Protocol::Imap, s),
         None => (Protocol::Pop3, pop3s.or(pop3)?),
     };
-    Some(MailConf { protocol, incoming, smtp: subs.or(sub)?, pop_delete: false })
+    Some(MailConf { protocol, incoming, smtp: subs.or(sub)?, pop_delete: false, ews_url: None })
 }
 
 /// Cari pengaturan server: autoconfig milik domain, lalu ISPDB Thunderbird, lalu SRV, lalu tebakan.
@@ -299,6 +316,15 @@ fn decode_pin(pin: Option<&str>) -> Result<Option<Vec<u8>>, String> {
 }
 
 fn connector_with(pin: Option<Vec<u8>>, capture: Option<Arc<std::sync::Mutex<Option<Vec<u8>>>>>) -> Result<tokio_rustls::TlsConnector, String> {
+    Ok(tokio_rustls::TlsConnector::from(Arc::new(client_config_with(pin, capture)?)))
+}
+
+/// Konfigurasi TLS untuk HTTPS (EWS): sertifikat sistem, atau sertifikat yang di-pin.
+pub fn client_config(pin: Option<&str>) -> Result<rustls::ClientConfig, String> {
+    client_config_with(decode_pin(pin)?, None)
+}
+
+fn client_config_with(pin: Option<Vec<u8>>, capture: Option<Arc<std::sync::Mutex<Option<Vec<u8>>>>>) -> Result<rustls::ClientConfig, String> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let inner = Arc::new(rustls_platform_verifier::Verifier::new(provider.clone()).map_err(|e| e.to_string())?);
     let config = rustls::ClientConfig::builder_with_provider(provider)
@@ -307,7 +333,7 @@ fn connector_with(pin: Option<Vec<u8>>, capture: Option<Arc<std::sync::Mutex<Opt
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(PinnedVerifier { inner, pin, capture }))
         .with_no_client_auth();
-    Ok(tokio_rustls::TlsConnector::from(Arc::new(config)))
+    Ok(config)
 }
 
 pub fn tls_connector() -> Result<tokio_rustls::TlsConnector, String> {
@@ -326,7 +352,7 @@ fn server_name(host: &str) -> Result<rustls::pki_types::ServerName<'static>, Str
     rustls::pki_types::ServerName::try_from(host.trim_matches(|c| c == '[' || c == ']').to_string()).map_err(|_| "Alamat server tidak valid".to_string())
 }
 
-const CERT_ERROR: &str = "Sertifikat server tidak dipercaya. Sertifikat buatan sendiri atau nama server tidak cocok.";
+pub const CERT_ERROR: &str = "Sertifikat server tidak dipercaya. Sertifikat buatan sendiri atau nama server tidak cocok.";
 
 fn is_cert_error(text: &str) -> bool {
     let t = text.to_ascii_lowercase();
@@ -734,10 +760,14 @@ pub async fn test_smtp(s: &ServerConf, password: &str) -> Result<(), String> {
 /// Tes server penerimaan dan pengiriman bersamaan. Password SMTP sama dengan penerimaan.
 pub async fn test(conf: &MailConf, password: &str) -> Result<TestResult, String> {
     validate(conf)?;
+    if conf.protocol == Protocol::Ews {
+        return Ok(TestResult { incoming: crate::ews::test(conf, password).await.err(), smtp: None });
+    }
     let incoming = async {
         match conf.protocol {
             Protocol::Imap => test_imap(&conf.incoming, password).await,
             Protocol::Pop3 => test_pop3(&conf.incoming, password).await,
+            Protocol::Ews => Ok(()),
         }
     };
     let (a, b) = tokio::join!(incoming, test_smtp(&conf.smtp, password));

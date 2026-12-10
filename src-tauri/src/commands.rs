@@ -237,6 +237,17 @@ async fn refresh_mail(app: &AppHandle, a: &Active) {
     let result = async {
         let conf = a.mail().cloned().ok_or_else(|| Error::Rejected("Bukan akun IMAP".into()))?;
         let password = a.password()?;
+        if a.is_ews() {
+            let (problems, fresh, more) = crate::ews::refresh(&a.db, &conf, &password).await?;
+            if more {
+                let state = app.state::<AppState>();
+                let found = lock(&state.accounts).iter().find(|x| x.account.email == a.account.email).cloned();
+                if let Some(next) = found {
+                    kick(app, next);
+                }
+            }
+            return Ok((problems, fresh));
+        }
         if a.is_pop3() {
             let (problems, fresh, more) = crate::pop3::refresh(&a.db, &conf, &password, &a.account.email).await?;
             if more {
@@ -316,6 +327,13 @@ fn kick(app: &AppHandle, a: Arc<Active>) {
 
 /// Push dari server, dan cek berkala 5 menit sebagai cadangan.
 async fn push_loop(app: AppHandle, a: Arc<Active>) {
+    if a.is_ews() {
+        // Exchange: tarik tiap menit; folder yang jumlahnya tidak berubah dilewati.
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            refresh(&app, &a).await;
+        }
+    }
     if a.mail().is_some() {
         return crate::imap::idle_loop(app, a).await;
     }
@@ -456,6 +474,7 @@ pub async fn mail_add(app: AppHandle, state: State<'_, AppState>, email: String,
     let scheme = match conf.protocol {
         crate::mailconf::Protocol::Imap => "imap",
         crate::mailconf::Protocol::Pop3 => "pop",
+        crate::mailconf::Protocol::Ews => "ews",
     };
     let server = url::Url::parse(&format!("{scheme}://{}:{}", conf.incoming.host.trim(), conf.incoming.port)).map_err(|_| "Alamat server tidak valid".to_string())?;
     let dir = data_dir(&app)?;
@@ -493,6 +512,15 @@ pub async fn mail_cert(server: crate::mailconf::ServerConf, kind: String) -> Res
         return Err("Jenis server tidak dikenal".into());
     }
     crate::mailconf::fetch_cert(&server, &kind).await
+}
+
+/// Cari alamat EWS akun Exchange lewat Autodiscover (butuh password), lalu tebakan umum.
+#[tauri::command]
+pub async fn mail_ews_discover(email: String, password: String) -> Result<crate::ews::EwsFound, String> {
+    if password.is_empty() {
+        return Err("Password harus diisi".into());
+    }
+    crate::ews::discover(&email, &password).await
 }
 
 /// Cari pengaturan IMAP/POP3 + SMTP untuk alamat email (autoconfig, ISPDB, SRV, tebakan).
@@ -596,6 +624,7 @@ pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bo
     let body = match cached {
         Some(b) => b,
         None if a.is_pop3() => crate::pop3::body(&a.db, &id)?,
+        None if a.is_ews() => crate::ews::body(&a.ews()?, &a.db, &id).await?,
         None if a.mail().is_some() => {
             let mut s = a.imap().await?;
             let b = crate::imap::body(&mut s, &a.db, &id).await?;
@@ -781,6 +810,9 @@ pub async fn save_draft(state: State<'_, AppState>, draft: DraftInput) -> Result
             message_id: format!("draft-{}@{}", auth::pkce::random_token(), a.account.email.split('@').nth(1).unwrap_or("lettra.local")),
             ..Default::default()
         };
+        if a.is_ews() {
+            return Ok(crate::ews::save_draft(&a.ews()?, &a.db, &a.account.email, &o, draft.id.as_deref()).await?);
+        }
         let mut s = a.imap().await?;
         let id = crate::smtp::save_draft(&mut s, &a.db, &a.account.email, &o, draft.id.as_deref()).await?;
         return Ok(id);
@@ -804,6 +836,11 @@ pub async fn save_draft(state: State<'_, AppState>, draft: DraftInput) -> Result
 pub async fn discard_draft(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let a = active(&state)?;
     if a.is_pop3() {
+        return Ok(());
+    }
+    if a.is_ews() {
+        crate::ews::delete_items(&a.ews()?, &[id.clone()]).await?;
+        a.db.lock().unwrap_or_else(|p| p.into_inner()).delete_emails(&[id])?;
         return Ok(());
     }
     if a.mail().is_some() {
@@ -832,6 +869,11 @@ pub async fn folder_opened(app: AppHandle, state: State<'_, AppState>, mailbox: 
         return Ok(());
     }
     let _busy = a.busy.lock().await;
+    if a.is_ews() {
+        crate::ews::sync_folder(&a.ews()?, &a.db, &mailbox).await?;
+        let _ = app.emit("changed", ());
+        return Ok(());
+    }
     let mut s = a.imap().await?;
     crate::imap::sync_one(&mut s, &a.db, &mailbox).await?;
     let _ = app.emit("changed", ());
@@ -841,7 +883,8 @@ pub async fn folder_opened(app: AppHandle, state: State<'_, AppState>, mailbox: 
 #[tauri::command]
 pub async fn load_older(app: AppHandle, state: State<'_, AppState>, mailbox: String) -> Result<usize, String> {
     let a = active(&state)?;
-    if a.is_pop3() {
+    // POP3 dan Exchange: semua email sudah ikut tersinkron bertahap.
+    if a.is_pop3() || a.is_ews() {
         return Ok(0);
     }
     if a.mail().is_some() {
@@ -859,7 +902,7 @@ pub async fn load_older(app: AppHandle, state: State<'_, AppState>, mailbox: Str
 #[tauri::command]
 pub async fn search(state: State<'_, AppState>, query: String) -> Result<Vec<Email>, String> {
     let a = active(&state)?;
-    if a.is_pop3() {
+    if a.is_pop3() || a.is_ews() {
         let f = crate::search::SearchFilter { text: query, ..Default::default() };
         let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
         let boxes = db.mailboxes()?;
@@ -931,13 +974,15 @@ pub fn action_bulk(app: AppHandle, state: State<'_, AppState>, kind: String, ids
 pub async fn mark_folder_read(app: AppHandle, state: State<'_, AppState>, mailbox: String) -> Result<u32, String> {
     let a = active(&state)?;
     if a.mail().is_some() {
-        let total = {
+        let (total, ids) = {
             let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
             let unread: Vec<Email> = db.emails_in(&mailbox, 1_000_000)?.into_iter().filter(|m| m.unread).map(|mut m| { m.unread = false; m.keywords.push("$seen".into()); m }).collect();
             db.upsert_emails(&unread)?;
-            unread.len() as u32
+            (unread.len() as u32, unread.into_iter().map(|m| m.id).collect::<Vec<_>>())
         };
-        if !a.is_pop3() {
+        if a.is_ews() {
+            crate::ews::mark_all_read(&a.ews()?, &ids).await?;
+        } else if !a.is_pop3() {
             let mut s = a.imap().await?;
             crate::imap::flag_all(&mut s, &mailbox, "\\Seen").await?;
         }
@@ -964,7 +1009,9 @@ pub async fn empty_folder(app: AppHandle, state: State<'_, AppState>, mailbox: S
     let a = active(&state)?;
     if a.mail().is_some() {
         let ids: Vec<String> = a.db.lock().unwrap_or_else(|p| p.into_inner()).emails_in(&mailbox, 1_000_000)?.into_iter().map(|m| m.id).collect();
-        if !a.is_pop3() {
+        if a.is_ews() {
+            crate::ews::delete_items(&a.ews()?, &ids).await?;
+        } else if !a.is_pop3() {
             let mut s = a.imap().await?;
             crate::imap::empty(&mut s, &mailbox).await?;
         }
@@ -1111,6 +1158,9 @@ async fn download_blob(a: &Active, blob_id: &str, name: &str, mime: &str) -> Res
         let index: usize = n.parse().map_err(|_| "Lampiran tidak ditemukan")?;
         return crate::mime::attachment(&raw, index).map(|x| x.2).ok_or_else(|| "Lampiran tidak ditemukan".into());
     }
+    if blob_id.starts_with("ews:") {
+        return Ok(crate::ews::attachment(&a.ews()?, blob_id).await?.2);
+    }
     if blob_id.starts_with("imap:") {
         let mut s = a.imap().await?;
         let data = crate::imap::attachment(&mut s, blob_id).await?.2;
@@ -1123,6 +1173,9 @@ async fn download_blob(a: &Active, blob_id: &str, name: &str, mime: &str) -> Res
 async fn raw_email(a: &Active, id: &str) -> Result<Vec<u8>, String> {
     if a.is_pop3() {
         return Ok(crate::pop3::raw(&a.db, id)?);
+    }
+    if a.is_ews() {
+        return Ok(crate::ews::raw(&a.ews()?, id).await?);
     }
     if a.mail().is_some() {
         let mut s = a.imap().await?;
@@ -1565,6 +1618,9 @@ fn setting_on(a: &Active, key: &str, default: bool) -> bool {
 #[tauri::command]
 pub async fn vacation_get(state: State<'_, AppState>) -> Result<Vacation, String> {
     let a = active(&state)?;
+    if a.is_ews() {
+        return Ok(crate::ews_pim::vacation_get(&a.ews()?, &a.account.email).await?);
+    }
     let s = a.session().await?;
     crate::mail_remote::vacation_get(&s).await
 }
@@ -1572,6 +1628,10 @@ pub async fn vacation_get(state: State<'_, AppState>) -> Result<Vacation, String
 #[tauri::command]
 pub async fn vacation_set(state: State<'_, AppState>, vacation: Vacation) -> Result<(), String> {
     let a = active(&state)?;
+    if a.is_ews() {
+        crate::vacation::validate(&vacation)?;
+        return Ok(crate::ews_pim::vacation_set(&a.ews()?, &a.account.email, &vacation).await?);
+    }
     let s = a.session().await?;
     crate::mail_remote::vacation_set(&s, &vacation).await
 }
@@ -1591,8 +1651,12 @@ pub async fn folder_create(app: AppHandle, state: State<'_, AppState>, name: Str
     }
     if a.mail().is_some() {
         folders::validate_folder_name(&name)?;
-        let mut s = a.imap().await?;
-        let _id = crate::imap::folder_op(&mut s, &a.db, "create", "", &name).await?;
+        let _id = if a.is_ews() {
+            crate::ews::folder_op(&a.ews()?, &a.db, "create", "", &name).await?
+        } else {
+            let mut s = a.imap().await?;
+            crate::imap::folder_op(&mut s, &a.db, "create", "", &name).await?
+        };
         let _ = app.emit("changed", ());
         return Ok(_id);
     }
@@ -1614,8 +1678,12 @@ pub async fn folder_rename(app: AppHandle, state: State<'_, AppState>, id: Strin
         return Err("Folder tidak tersedia untuk akun POP3".into());
     }
     if a.mail().is_some() {
-        let mut s = a.imap().await?;
-        let _id = crate::imap::folder_op(&mut s, &a.db, "rename", &id, &name).await?;
+        let _id = if a.is_ews() {
+            crate::ews::folder_op(&a.ews()?, &a.db, "rename", &id, &name).await?
+        } else {
+            let mut s = a.imap().await?;
+            crate::imap::folder_op(&mut s, &a.db, "rename", &id, &name).await?
+        };
         let _ = app.emit("changed", ());
         return Ok(());
     }
@@ -1636,8 +1704,12 @@ pub async fn folder_delete(app: AppHandle, state: State<'_, AppState>, id: Strin
         return Err("Folder tidak tersedia untuk akun POP3".into());
     }
     if a.mail().is_some() {
-        let mut s = a.imap().await?;
-        let _id = crate::imap::folder_op(&mut s, &a.db, "delete", &id, "").await?;
+        let _id = if a.is_ews() {
+            crate::ews::folder_op(&a.ews()?, &a.db, "delete", &id, "").await?
+        } else {
+            let mut s = a.imap().await?;
+            crate::imap::folder_op(&mut s, &a.db, "delete", &id, "").await?
+        };
         let _ = app.emit("changed", ());
         return Ok(());
     }
@@ -1825,6 +1897,9 @@ fn cached_caps(a: &Active) -> Option<Capabilities> {
 #[tauri::command]
 pub async fn capabilities(state: State<'_, AppState>) -> Result<Capabilities, String> {
     let a = active(&state)?;
+    if a.is_ews() {
+        return Ok(Capabilities { contacts: true, calendars: true, vacation: true, sieve: false });
+    }
     let caps = match a.session().await {
         Ok(s) => Capabilities {
             contacts: s.supports(jmap::CONTACTS),

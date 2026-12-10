@@ -161,6 +161,10 @@ impl Active {
         self.account.mail.as_ref()
     }
 
+    pub fn is_ews(&self) -> bool {
+        self.mail().map(|m| m.protocol == crate::mailconf::Protocol::Ews).unwrap_or(false)
+    }
+
     pub fn is_pop3(&self) -> bool {
         self.mail().map(|m| m.protocol == crate::mailconf::Protocol::Pop3).unwrap_or(false)
     }
@@ -171,13 +175,25 @@ impl Active {
     }
 
     /// Koneksi IMAP baru, di luar kumpulan (untuk IDLE yang memegangnya lama).
+    /// Klien EWS untuk akun Exchange.
+    pub fn ews(&self) -> Result<crate::ews::Ews, Error> {
+        let conf = self.mail().filter(|m| m.protocol == crate::mailconf::Protocol::Ews).ok_or_else(|| Error::Rejected("Bukan akun Exchange".into()))?;
+        crate::ews::Ews::new(conf, &self.password()?).map_err(Error::Rejected)
+    }
+
     pub async fn imap_fresh(&self) -> Result<crate::mailconf::ImapSession, Error> {
         let conf = self.mail().ok_or_else(|| Error::Rejected("Bukan akun IMAP".into()))?;
+        if conf.protocol == crate::mailconf::Protocol::Ews {
+            return Err(Error::Rejected("Belum tersedia untuk akun Exchange".into()));
+        }
         crate::imap::connect(conf, &self.password()?).await
     }
 
     /// Pinjam koneksi IMAP dari kumpulan; koneksi lama dicek dulu dengan NOOP.
     pub async fn imap(&self) -> Result<PooledImap<'_>, Error> {
+        if self.is_ews() {
+            return Err(Error::Rejected("Belum tersedia untuk akun Exchange".into()));
+        }
         let slot = self.imap_slots.clone().acquire_owned().await.map_err(|_| Error::Offline("IMAP".into()))?;
         loop {
             let reuse = self.imap_idle.lock().unwrap_or_else(|p| p.into_inner()).pop();
