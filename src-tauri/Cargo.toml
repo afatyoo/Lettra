@@ -1,6 +1,6 @@
 [package]
 name = "lettra"
-version = "0.1.0-beta.8"
+version = "0.1.0-beta.9"
 description = "Desktop email client built on JMAP"
 license = "MIT"
 authors = ["Afatyo"]
@@ -51,6 +51,9 @@ quick-xml = { version = "0.42.0", features = ["serialize"] }
 futures-util = "0.3.34"
 mail-parser = "0.11.9"
 utf7-imap = "0.3.2"
+outlook-pst = "1.2.0"
+tauri-plugin-dialog = "2"
+compressed-rtf = "1.0.1"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

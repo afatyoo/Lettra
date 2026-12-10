@@ -23,8 +23,10 @@ pub mod labels;
 pub mod lang;
 pub mod ops;
 pub mod pop3;
+pub mod pst;
 pub mod quota;
 pub mod recurrence;
+pub mod rtf;
 pub mod reminders;
 pub mod sieve;
 pub mod smtp;
@@ -54,6 +56,7 @@ pub fn run() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -97,6 +100,10 @@ pub fn run() {
             commands::contacts_duplicates,
             commands::contacts_merge,
             commands::import_ics_data,
+            commands::pst_pick,
+            commands::pst_scan,
+            commands::pst_cancel,
+            commands::pst_import,
             commands::vacation_get,
             commands::vacation_set,
             commands::folder_create,

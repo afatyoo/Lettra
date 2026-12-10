@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { IconBell, IconDatabase, IconFilter, IconInfoCircle, IconPencil, IconPlane, IconPlus, IconTrash, IconSend, IconSettings, IconShieldLock, IconUser, IconX } from "@tabler/icons-react";
+import { IconBell, IconDatabase, IconFileImport, IconFilter, IconInfoCircle, IconPencil, IconPlane, IconPlus, IconTrash, IconSend, IconSettings, IconShieldLock, IconUser, IconX } from "@tabler/icons-react";
 import type { AccountInfo, AccountSummary, Backend, Capabilities, Folder, Identity, LabelDef, QuotaInfo, Rule, SieveState, Vacation } from "../data/backend";
+import { PstImport } from "./PstImport";
 import { RuleEditor } from "./RuleEditor";
 import { formatBytes } from "./format";
 import { newSignatureId, parseLibrary, SIGNATURES_KEY, signatureText, type SignatureLibrary, type SignatureUse } from "./signatures";
@@ -8,7 +9,7 @@ import { SignatureEditor } from "./SignatureEditor";
 import { checkForUpdate, inDesktopApp, type AvailableUpdate } from "../updater";
 import { getLang, setLang, t, useLang, type Lang } from "../i18n";
 
-type Section = "aturan" | "penyimpanan" | "umum" | "akun" | "tanda-tangan" | "mengirim" | "libur" | "privasi" | "notifikasi" | "tentang";
+type Section = "aturan" | "impor" | "penyimpanan" | "umum" | "akun" | "tanda-tangan" | "mengirim" | "libur" | "privasi" | "notifikasi" | "tentang";
 
 const SECTIONS: { id: Section; label: string; icon: typeof IconUser }[] = [
   { id: "umum", label: "Umum", icon: IconSettings },
@@ -17,6 +18,7 @@ const SECTIONS: { id: Section; label: string; icon: typeof IconUser }[] = [
   { id: "mengirim", label: "Mengirim", icon: IconSend },
   { id: "aturan", label: "Aturan", icon: IconFilter },
   { id: "penyimpanan", label: "Penyimpanan", icon: IconDatabase },
+  { id: "impor", label: "Impor", icon: IconFileImport },
   { id: "privasi", label: "Privasi", icon: IconShieldLock },
   { id: "libur", label: "Balasan otomatis", icon: IconPlane },
   { id: "notifikasi", label: "Notifikasi", icon: IconBell },
@@ -617,6 +619,13 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                   </div>
                 );
               })}
+            </section>
+          )}
+
+          {section === "impor" && (
+            <section role="tabpanel" aria-label={t("Impor")}>
+              <h3>{t("Impor dari Outlook")}</h3>
+              <PstImport backend={backend} />
             </section>
           )}
 

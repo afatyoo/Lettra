@@ -804,6 +804,27 @@ pub async fn folder_op(s: &mut ImapSession, store: &Db, op: &str, id: &str, name
     Ok(raw)
 }
 
+/// Buat folder di bawah `parent` (atau di akar), tanpa sync ulang. Mengembalikan jalur mentahnya.
+pub async fn create_child(s: &mut ImapSession, parent: Option<&str>, name: &str) -> Result<String, Error> {
+    let raw = utf7_imap::encode_utf7_imap(name.trim().to_string());
+    let path = match parent {
+        Some(p) => {
+            let names: Vec<_> = s.list(Some(""), Some("")).await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+            let d = names.first().and_then(|n| n.delimiter().map(str::to_string)).unwrap_or_else(|| "/".into());
+            format!("{p}{d}{raw}")
+        }
+        None => raw,
+    };
+    s.create(&path).await.map_err(imap_err)?;
+    let _ = s.subscribe(&path).await;
+    Ok(path)
+}
+
+/// Muat ulang daftar folder ke cache.
+pub async fn refresh_folders(s: &mut ImapSession, store: &Db) -> Result<(), Error> {
+    sync(s, store).await.map(|_| ())
+}
+
 // ---------- IDLE ----------
 
 /// Tunggu email baru di Kotak Masuk dengan IDLE, lalu refresh. Server tanpa IDLE (dan POP3)

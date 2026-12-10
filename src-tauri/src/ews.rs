@@ -905,6 +905,35 @@ pub async fn folder_op(ews: &Ews, store: &crate::sync::Db, op: &str, id: &str, n
     Ok(new_id)
 }
 
+/// Buat folder email di bawah `parent` (atau di akar kotak surat), tanpa sync ulang.
+pub async fn create_child(ews: &Ews, parent: Option<&str>, name: &str) -> Result<String, Error> {
+    let parent = match parent {
+        Some(p) => format!(r#"<t:FolderId Id="{}"/>"#, esc(p)),
+        None => r#"<t:DistinguishedFolderId Id="msgfolderroot"/>"#.to_string(),
+    };
+    let body = format!(r#"<m:CreateFolder><m:ParentFolderId>{parent}</m:ParentFolderId><m:Folders><t:Folder><t:FolderClass>IPF.Note</t:FolderClass><t:DisplayName>{}</t:DisplayName></t:Folder></m:Folders></m:CreateFolder>"#, esc(name.trim()));
+    let root = ews.tree(&body).await?;
+    root.find("FolderId").and_then(|n| n.attr("Id")).map(str::to_string).ok_or_else(|| Error::Rejected("Server tidak mengembalikan folder baru".into()))
+}
+
+/// Simpan beberapa email impor sekaligus dalam satu CreateItem. Mengembalikan (berhasil, galat pertama).
+pub async fn import_batch(ews: &Ews, folder: &str, list: &[crate::pst::PstMail]) -> Result<(usize, Option<String>), Error> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut items = String::new();
+    for m in list {
+        items.push_str(&format!(r#"<t:Message><t:MimeContent CharacterSet="UTF-8">{}</t:MimeContent><t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0x0E07" PropertyType="Integer"/><t:Value>{}</t:Value></t:ExtendedProperty>"#, STANDARD.encode(&m.raw), if m.seen { 1 } else { 0 }));
+        if m.flagged {
+            items.push_str(r#"<t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0x1090" PropertyType="Integer"/><t:Value>2</t:Value></t:ExtendedProperty>"#);
+        }
+        items.push_str("</t:Message>");
+    }
+    let body = format!(r#"<m:CreateItem MessageDisposition="SaveOnly"><m:SavedItemFolderId><t:FolderId Id="{}"/></m:SavedItemFolderId><m:Items>{items}</m:Items></m:CreateItem>"#, esc(folder));
+    let xml = ews.call(&body).await?;
+    let ok = xml.matches(r#"ResponseClass="Success""#).count();
+    let first = (ok < list.len()).then(|| first_text(&xml, "MessageText").unwrap_or_else(|| "Exchange menolak sebagian email".into()));
+    Ok((ok, first))
+}
+
 /// Kirim antrean aksi dan email keluar.
 pub async fn flush(ews: &Ews, store: &crate::sync::Db) -> Result<Vec<String>, Error> {
     let mut queued = db(store).ops()?;

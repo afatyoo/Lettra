@@ -43,13 +43,50 @@ pub fn contact_of(n: &Node, book: &str) -> Option<Contact> {
     };
     let mut emails: Vec<(String, String)> = entries("EmailAddresses");
     emails.sort();
-    let emails = emails.into_iter().map(|(_, v)| Labeled { value: v.trim_start_matches("SMTP:").trim_start_matches("smtp:").to_string(), label: None }).collect();
+    let emails: Vec<Labeled> = emails.into_iter().map(|(_, v)| Labeled { value: v.trim_start_matches("SMTP:").trim_start_matches("smtp:").to_string(), label: None }).collect();
+    // Anggota grup Exchange berupa alamat email, jadi uid kontak dibuat dari email pertamanya.
+    let uid = emails.first().map(|e| member_uid(&e.value)).unwrap_or_else(|| id.clone());
     let phones = entries("PhoneNumbers").into_iter().map(|(k, v)| Labeled { value: v, label: phone_label(&k) }).collect();
     let mut name = n.text_of("DisplayName");
     if name.is_empty() {
         name = n.text_of("FileAs");
     }
-    Some(Contact { id, uid: String::new(), name, emails, phones, organization: n.text_of("CompanyName"), address_book_id: book.to_string(), kind: "individual".into(), members: Vec::new() })
+    Some(Contact { id, uid, name, emails, phones, organization: n.text_of("CompanyName"), address_book_id: book.to_string(), kind: "individual".into(), members: Vec::new() })
+}
+
+pub fn member_uid(email: &str) -> String {
+    format!("mail:{}", email.trim().to_lowercase())
+}
+
+/// Grup (DistributionList) dari jawaban GetItem.
+pub fn group_of(n: &Node, book: &str) -> Option<Contact> {
+    let id = n.child("ItemId")?.attr("Id")?.to_string();
+    let mut members: Vec<String> = Vec::new();
+    if let Some(list) = n.child("Members") {
+        for m in list.all("Member") {
+            if let Some(mail) = m.find("EmailAddress").map(|e| e.text.trim().to_string()).filter(|e| e.contains('@')) {
+                let uid = member_uid(&mail);
+                if !members.contains(&uid) {
+                    members.push(uid);
+                }
+            }
+        }
+    }
+    Some(Contact { id: id.clone(), uid: id, name: n.text_of("DisplayName"), emails: Vec::new(), phones: Vec::new(), organization: String::new(), address_book_id: book.to_string(), kind: "group".into(), members })
+}
+
+pub fn group_xml(input: &ContactInput) -> String {
+    let mut x = format!("<t:DistributionList><t:DisplayName>{}</t:DisplayName>", esc(input.name.trim()));
+    let mails: Vec<&str> = input.members.iter().filter_map(|m| m.strip_prefix("mail:")).filter(|m| m.contains('@')).collect();
+    if !mails.is_empty() {
+        x.push_str("<t:Members>");
+        for m in mails {
+            x.push_str(&format!("<t:Member><t:Mailbox><t:EmailAddress>{}</t:EmailAddress><t:RoutingType>SMTP</t:RoutingType></t:Mailbox></t:Member>", esc(m)));
+        }
+        x.push_str("</t:Members>");
+    }
+    x.push_str("</t:DistributionList>");
+    x
 }
 
 pub fn contact_xml(input: &ContactInput) -> String {
@@ -85,6 +122,7 @@ async fn contacts(ews: &Ews) -> Result<(String, Vec<Contact>), Error> {
     let mut out = Vec::new();
     let mut offset = 0;
     let mut book = String::new();
+    let mut group_ids: Vec<String> = Vec::new();
     loop {
         let body = format!(
             r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>AllProperties</t:BaseShape></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="500" Offset="{offset}" BasePoint="Beginning"/><m:ParentFolderIds><t:DistinguishedFolderId Id="contacts"/></m:ParentFolderIds></m:FindItem>"#
@@ -96,13 +134,25 @@ async fn contacts(ews: &Ews) -> Result<(String, Vec<Contact>), Error> {
         }
         let mut nodes = Vec::new();
         root.find_all("Contact", &mut nodes);
-        let n = nodes.len();
+        let mut lists = Vec::new();
+        root.find_all("DistributionList", &mut lists);
+        let n = nodes.len() + lists.len();
         out.extend(nodes.iter().filter_map(|c| contact_of(c, &book)));
+        group_ids.extend(lists.iter().filter_map(|l| l.child("ItemId").and_then(|i| i.attr("Id")).map(str::to_string)));
         let last = root.find("RootFolder").and_then(|r| r.attr("IncludesLastItemInRange")).map(|v| v == "true").unwrap_or(true);
         offset += n;
         if last || n == 0 || offset > 20_000 {
             break;
         }
+    }
+    // Anggota grup hanya ada lewat GetItem.
+    for chunk in group_ids.chunks(50) {
+        let ids: String = chunk.iter().map(|i| format!(r#"<t:ItemId Id="{}"/>"#, esc(i))).collect();
+        let body = format!(r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="contacts:DisplayName"/><t:FieldURI FieldURI="distributionlist:Members"/></t:AdditionalProperties></m:ItemShape><m:ItemIds>{ids}</m:ItemIds></m:GetItem>"#);
+        let root = ews.tree(&body).await?;
+        let mut lists = Vec::new();
+        root.find_all("DistributionList", &mut lists);
+        out.extend(lists.iter().filter_map(|l| group_of(l, &book)));
     }
     Ok((book, out))
 }
@@ -312,10 +362,8 @@ async fn delete(ews: &Ews, id: &str, calendar: bool) -> Result<(), Error> {
 }
 
 async fn save_contact(ews: &Ews, input: &ContactInput) -> Result<(), Error> {
-    if input.kind == "group" {
-        return Err(Error::Rejected("Grup kontak belum tersedia untuk akun Exchange".into()));
-    }
-    let body = format!(r#"<m:CreateItem><m:SavedItemFolderId><t:DistinguishedFolderId Id="contacts"/></m:SavedItemFolderId><m:Items>{}</m:Items></m:CreateItem>"#, contact_xml(input));
+    let item = if input.kind == "group" { group_xml(input) } else { contact_xml(input) };
+    let body = format!(r#"<m:CreateItem><m:SavedItemFolderId><t:DistinguishedFolderId Id="contacts"/></m:SavedItemFolderId><m:Items>{item}</m:Items></m:CreateItem>"#);
     ews.tree(&body).await?;
     // Ubah = buat yang baru dulu, baru hapus yang lama (tidak ada data hilang bila gagal di tengah).
     if let Some(old) = input.id.as_deref().filter(|i| !i.is_empty() && !i.starts_with("local-")) {
@@ -447,5 +495,119 @@ mod tests {
         assert_eq!(v.text_body, "Sedang cuti");
         let x = vacation_xml("a@contoh.test", &crate::vacation::Vacation { enabled: true, text_body: "a<b\nc".into(), ..Default::default() });
         assert!(x.contains("<t:OofState>Enabled</t:OofState>") && x.contains("a&amp;lt;b&lt;br&gt;c") && !x.contains("Duration"));
+    }
+}
+
+// ---------- Undangan rapat ----------
+
+/// Awalan blob_id kartu undangan yang berasal dari item MeetingRequest Exchange.
+pub const MEETING_PREFIX: &str = "ews-meeting:";
+
+fn response_status(t: &str) -> Option<String> {
+    match t {
+        "Accept" | "Organizer" => Some("accepted".into()),
+        "Tentative" => Some("tentative".into()),
+        "Decline" => Some("declined".into()),
+        _ => None,
+    }
+}
+
+/// Kartu undangan dari item rapat (permintaan atau pembatalan). None kalau item ini email biasa.
+pub fn meeting_of(n: &Node, item_id: &str) -> Option<crate::invitation::InvitationInfo> {
+    let class = n.text_of("ItemClass");
+    let method = if class.starts_with("IPM.Schedule.Meeting.Request") {
+        "request"
+    } else if class.starts_with("IPM.Schedule.Meeting.Canceled") {
+        "cancel"
+    } else {
+        return None;
+    };
+    let start = to_local(&n.text_of("Start"))?;
+    let end = to_local(&n.text_of("End")).unwrap_or(start + Duration::hours(1));
+    let all_day = n.text_of("IsAllDayEvent") == "true";
+    let organizer = n.child("Organizer").map(|o| {
+        let name = o.find("Name").map(|e| e.text.trim().to_string()).unwrap_or_default();
+        let mail = o.find("EmailAddress").map(|e| e.text.trim().to_string()).unwrap_or_default();
+        if name.is_empty() || name == mail { mail } else { format!("{name} <{mail}>") }
+    });
+    Some(crate::invitation::InvitationInfo {
+        blob_id: format!("{MEETING_PREFIX}{item_id}"),
+        uid: n.text_of("UID"),
+        title: n.text_of("Subject"),
+        start_local: crate::recurrence::format_local(start),
+        time_zone: None,
+        duration: duration_text((end - start).num_minutes(), all_day),
+        all_day,
+        location: n.text_of("Location"),
+        organizer: organizer.unwrap_or_default(),
+        method: method.into(),
+        my_status: response_status(&n.text_of("MyResponseType")),
+        ..Default::default()
+    })
+}
+
+/// Baca item rapat untuk email ini, kalau memang undangan.
+pub async fn meeting(ews: &Ews, item_id: &str) -> Result<Option<crate::invitation::InvitationInfo>, Error> {
+    let body = format!(
+        r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="item:ItemClass"/><t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="calendar:Start"/><t:FieldURI FieldURI="calendar:End"/><t:FieldURI FieldURI="calendar:IsAllDayEvent"/><t:FieldURI FieldURI="calendar:Location"/><t:FieldURI FieldURI="calendar:Organizer"/><t:FieldURI FieldURI="calendar:UID"/><t:FieldURI FieldURI="calendar:MyResponseType"/></t:AdditionalProperties></m:ItemShape><m:ItemIds><t:ItemId Id="{}"/></m:ItemIds></m:GetItem>"#,
+        esc(item_id)
+    );
+    let root = ews.tree(&body).await?;
+    let Some(items) = root.find("Items") else { return Ok(None) };
+    Ok(items.children.first().and_then(|n| meeting_of(n, item_id)))
+}
+
+/// Jawab undangan: Exchange mengirim balasan ke penyelenggara dan menaruh acara di kalender.
+pub async fn meeting_respond(ews: &Ews, item_id: &str, status: &str) -> Result<(), Error> {
+    let tag = match status {
+        "accepted" => "AcceptItem",
+        "tentative" => "TentativelyAcceptItem",
+        "declined" => "DeclineItem",
+        _ => return Err(Error::Rejected("Jawaban tidak dikenal".into())),
+    };
+    let body = format!(
+        r#"<m:CreateItem MessageDisposition="SendAndSaveCopy"><m:Items><t:{tag}><t:ReferenceItemId Id="{}"/></t:{tag}></m:Items></m:CreateItem>"#,
+        esc(item_id)
+    );
+    ews.tree(&body).await.map(|_| ())
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+
+    #[test]
+    fn distribution_list_roundtrip() {
+        let xml = r#"<t:DistributionList xmlns:t="t"><t:ItemId Id="G1"/><t:DisplayName>Tim</t:DisplayName><t:Members><t:Member><t:Mailbox><t:Name>Ani</t:Name><t:EmailAddress>Ani@X.com</t:EmailAddress></t:Mailbox></t:Member><t:Member><t:Mailbox><t:EmailAddress>ani@x.com</t:EmailAddress></t:Mailbox></t:Member></t:Members></t:DistributionList>"#;
+        let root = crate::ews::parse_tree(xml);
+        let n = if root.name == "DistributionList" { &root } else { root.children.first().unwrap() };
+        let g = group_of(n, "book").unwrap();
+        assert_eq!((g.kind.as_str(), g.name.as_str()), ("group", "Tim"));
+        assert_eq!(g.members, ["mail:ani@x.com"]);
+        let input = ContactInput { name: "Tim & Co".into(), kind: "group".into(), members: vec!["mail:ani@x.com".into(), "other".into()], ..Default::default() };
+        let x = group_xml(&input);
+        assert!(x.contains("<t:DisplayName>Tim &amp; Co</t:DisplayName>"));
+        assert_eq!(x.matches("<t:Member>").count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod meeting_tests {
+    use super::*;
+
+    #[test]
+    fn reads_meeting_request() {
+        let xml = r#"<m:Items xmlns:m="m" xmlns:t="t"><t:MeetingRequest><t:ItemId Id="A1"/><t:ItemClass>IPM.Schedule.Meeting.Request</t:ItemClass><t:Subject>Rapat Q1</t:Subject><t:Start>2026-12-11T03:00:00Z</t:Start><t:End>2026-12-11T04:30:00Z</t:End><t:IsAllDayEvent>false</t:IsAllDayEvent><t:Location>Ruang 2</t:Location><t:Organizer><t:Mailbox><t:Name>Budi</t:Name><t:EmailAddress>budi@x.com</t:EmailAddress></t:Mailbox></t:Organizer><t:UID>uid-1</t:UID><t:MyResponseType>NoResponseReceived</t:MyResponseType></t:MeetingRequest></m:Items>"#;
+        let root = crate::ews::parse_tree(xml);
+        let items = root.find("Items").unwrap_or(&root);
+        let n = items.children.first().unwrap();
+        let info = meeting_of(n, "A1").unwrap();
+        assert_eq!(info.blob_id, "ews-meeting:A1");
+        assert_eq!((info.title.as_str(), info.location.as_str(), info.method.as_str()), ("Rapat Q1", "Ruang 2", "request"));
+        assert_eq!(info.duration, "PT1H30M");
+        assert_eq!(info.organizer, "Budi <budi@x.com>");
+        assert_eq!(info.my_status, None);
+        let plain = crate::ews::parse_tree(r#"<t:Message xmlns:t="t"><t:ItemClass>IPM.Note</t:ItemClass></t:Message>"#);
+        assert!(meeting_of(plain.children.first().unwrap_or(&plain), "B").is_none());
     }
 }

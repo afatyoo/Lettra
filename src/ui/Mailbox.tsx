@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   IconAddressBook, IconAlertOctagon, IconCalendar, IconArchive, IconBookmark, IconFileText, IconInbox, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
   IconAdjustmentsHorizontal, IconCheck, IconPaperclip, IconPencil, IconPlus, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
@@ -179,6 +179,18 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
 
   const folders = useMemo(() => [...data.folders].sort((a, b) => (ROLES[a.role ?? ""]?.order ?? 9) - (ROLES[b.role ?? ""]?.order ?? 9)), [data.folders]);
   const roleId = (role: string) => folders.find((f) => f.role === role)?.id;
+  /** Subfolder dari folder sistem (mis. Inbox/Billing) tampil di bawah folder sistemnya, bukan di daftar Folder. */
+  const sysPrefixes = useMemo(() => folders.filter((f) => f.role && ROLES[f.role]).map((f) => ({ id: f.id, prefix: `${(f.path || f.name).toLowerCase()}/` })), [folders]);
+  const parentSys = (f: { path?: string; role: string | null }) => (!f.role || !ROLES[f.role]) && f.path ? sysPrefixes.find((p) => f.path!.toLowerCase().startsWith(p.prefix))?.id : undefined;
+  const folderRow = (f: (typeof folders)[number]) => (
+    <FolderRow key={f.id} folder={f} active={activeId === f.id && !query}
+      onOpen={() => go({ mailbox: f.id })}
+      onRename={(name) => backend.renameFolder(f.id, name)}
+      onDelete={async () => {
+        await backend.deleteFolder(f.id);
+        if (activeId === f.id) go({ mailbox: null });
+      }} />
+  );
   const folderName = (f: { name: string; role: string | null }) => (ROLES[f.role ?? ""] ? t(ROLES[f.role ?? ""].name) : f.name);
   const activeId = view.starred || view.label ? null : view.mailbox ?? roleId("inbox") ?? null;
   const current = folders.find((f) => f.id === activeId);
@@ -470,7 +482,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
           const Icon = ROLES[f.role!].icon;
           const n = f.role === "drafts" ? f.total : f.role === "inbox" || f.role === "junk" ? f.unread : 0;
           return (
-            <button key={f.id} draggable={false}
+            <Fragment key={f.id}>
+            <button draggable={false}
               className={`nav-item ${section === "mail" && activeId === f.id && !query ? "active" : ""} ${dropTarget === f.id ? "drop" : ""}`}
               title={folderName(f)} onClick={() => go({ mailbox: f.id })}
               onContextMenu={(e) => {
@@ -490,6 +503,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
               }}>
               <Icon size={17} /> <span>{folderName(f)}</span> {n > 0 && <span className="count">{n}</span>}
             </button>
+            {folders.filter((c) => parentSys(c) === f.id).map(folderRow)}
+            </Fragment>
           );
         })}
         <button className={`nav-item ${section === "mail" && view.starred && !query ? "active" : ""}`} title={t("Berbintang")} onClick={() => go({ mailbox: null, starred: true })}><IconStar size={17} /> <span>{t("Berbintang")}</span></button>
@@ -516,15 +531,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
             {folderError && <p className="error" role="alert">{folderError}</p>}
           </div>
         )}
-        {folders.filter((f) => !f.role || !ROLES[f.role]).map((f) => (
-          <FolderRow key={f.id} folder={f} active={activeId === f.id && !query}
-            onOpen={() => go({ mailbox: f.id })}
-            onRename={(name) => backend.renameFolder(f.id, name)}
-            onDelete={async () => {
-              await backend.deleteFolder(f.id);
-              if (activeId === f.id) go({ mailbox: null });
-            }} />
-        ))}
+        {folders.filter((f) => (!f.role || !ROLES[f.role]) && !parentSys(f)).map(folderRow)}
 
         <div className="section section-row">
           <span>{t("Label")}</span>

@@ -640,7 +640,21 @@ pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bo
     let has_remote = sanitize::clean(&body.html, true) != sanitize::clean(&body.html, false);
     let links = sanitize::links(&html);
     let link_pairs = sanitize::link_pairs(&html);
-    let invitations = read_invitations(&a, &body.attachments).await;
+    let invitations = if a.is_ews() {
+        // Exchange: undangan dibaca dari item rapatnya sendiri, bukan dari lampiran .ics.
+        match crate::ews_pim::meeting(&a.ews()?, &id).await {
+            Ok(Some(mut info)) => {
+                if let Some(e) = invitation::cached_by_uid(&a.db, &info.uid) {
+                    info.already_in_calendar = true;
+                    info.event_id = Some(e.id);
+                }
+                vec![info]
+            }
+            _ => Vec::new(),
+        }
+    } else {
+        read_invitations(&a, &body.attachments).await
+    };
     Ok(Opened {
         invitations,
         links,
@@ -1797,6 +1811,18 @@ pub fn event_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> R
 #[tauri::command]
 pub async fn invitation_respond(app: AppHandle, state: State<'_, AppState>, blob_id: String, status: String) -> Result<Event, String> {
     let a = active(&state)?;
+    if let Some(item) = blob_id.strip_prefix(crate::ews_pim::MEETING_PREFIX) {
+        let ews = a.ews()?;
+        let info = crate::ews_pim::meeting(&ews, item).await?.ok_or("Undangan tidak ditemukan")?;
+        if info.method == "cancel" {
+            return Err("Acara ini sudah dibatalkan".into());
+        }
+        crate::ews_pim::meeting_respond(&ews, item, &status).await?;
+        crate::ews_pim::sync(&ews, &a.db).await?;
+        let _ = app.emit("changed", ());
+        let found = invitation::cached_by_uid(&a.db, &info.uid);
+        return Ok(found.unwrap_or(Event { uid: info.uid, title: info.title, start: info.start_local, duration: info.duration, all_day: info.all_day, location: info.location, ..Default::default() }));
+    }
     let s = a.session().await?;
     if !s.supports(jmap::CALENDARS) {
         return Err("Server tidak mendukung kalender".into());
@@ -2096,6 +2122,580 @@ pub fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Re
         db.set_meta(&key, &value)?;
     }
     Ok(())
+}
+
+// ---------- Impor PST ----------
+
+static PST_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PstProgress {
+    pub done: usize,
+    pub failed: usize,
+    pub total: usize,
+    pub folder: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PstResult {
+    pub imported: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub cancelled: bool,
+    /// Pesan galat pertama, kalau ada yang gagal.
+    pub error: Option<String>,
+    /// Nama folder induk tempat email diimpor.
+    pub folder: Option<String>,
+    /// Email, kontak, atau acara yang dilewati karena sudah ada.
+    pub duplicates: usize,
+    pub contacts: usize,
+    pub events: usize,
+}
+
+/// Pilih berkas .pst lewat dialog sistem. Jalurnya tidak pernah lewat base64.
+#[tauri::command]
+pub async fn pst_pick(app: AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog().file().add_filter("Outlook PST", &["pst"]).pick_file(move |f| {
+        let _ = tx.send(f.and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().to_string()));
+    });
+    rx.await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn pst_scan(path: String) -> Result<Vec<crate::pst::PstFolder>, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::pst::scan(std::path::Path::new(&path))).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn pst_cancel() {
+    PST_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Buat satu folder di bawah `parent` (atau di akar) untuk impor PST.
+async fn pst_create(a: &Active, parent: Option<&str>, name: &str) -> Result<String, Error> {
+    let name = if parent.is_some() { folders::validate_subfolder_name(name) } else { folders::validate_folder_name(name) }.map_err(Error::Rejected)?;
+    if a.is_ews() {
+        return crate::ews::create_child(&a.ews()?, parent, &name).await;
+    }
+    if a.mail().is_some() {
+        let mut s = a.imap().await?;
+        return crate::imap::create_child(&mut s, parent, &name).await;
+    }
+    let s = a.session().await?;
+    let mut create = json!({ "name": name });
+    if let Some(p) = parent {
+        create["parentId"] = json!(p);
+    }
+    let r = s.call("Mailbox/set", json!({ "create": { "f": create } })).await?;
+    if let Some(e) = r["notCreated"].get("f") {
+        return Err(Error::Rejected(e["description"].as_str().filter(|d| !d.is_empty()).unwrap_or("Server menolak membuat folder").to_string()));
+    }
+    jmap::created_id(&r, "f").ok_or_else(|| Error::Rejected("Server tidak mengembalikan folder baru".into()))
+}
+
+/// Hapus folder kosong hasil impor yang gagal.
+async fn pst_remove(a: &Active, id: &str) -> Result<(), Error> {
+    if a.is_ews() {
+        return crate::ews::folder_op(&a.ews()?, &a.db, "delete", id, "").await.map(|_| ());
+    }
+    if a.mail().is_some() {
+        let mut s = a.imap().await?;
+        return s.delete(id).await.map_err(|e| Error::Rejected(e.to_string()));
+    }
+    let s = a.session().await?;
+    s.call("Mailbox/set", json!({ "destroy": [id], "onDestroyRemoveEmails": false })).await.map(|_| ())
+}
+
+/// Folder tujuan untuk jalur PST, berjenjang di bawah folder impor. Subfolder yang sudah ada
+/// (nama sama di induk yang sama) dipakai ulang. `made` mencatat (id, baru dibuat) per jalur.
+/// Mengembalikan (id, baru dibuat).
+async fn pst_destination(a: &Active, root: &str, id: &str, made: &mut HashMap<String, (String, bool)>) -> Result<(String, bool), Error> {
+    let cached = a.db.lock().unwrap_or_else(|p| p.into_inner()).mailboxes()?;
+    let path_of = |mid: &str| cached.iter().find(|m| m.id == mid).map(|m| if m.path.is_empty() { m.name.clone() } else { m.path.clone() });
+    let parts: Vec<&str> = id.split('/').collect();
+    let mut parent = (root.to_string(), false);
+    let mut parent_path = path_of(root);
+    for i in 0..parts.len() {
+        let key = parts[..=i].join("/");
+        if let Some(found) = made.get(&key) {
+            parent = found.clone();
+            parent_path = if parent.1 { None } else { path_of(&parent.0) };
+            continue;
+        }
+        let name = parts[i].replace('∕', "/").replace('/', "-");
+        let existing = parent_path.as_ref().and_then(|pp| {
+            let want = format!("{pp}/{}", name.trim()).to_lowercase();
+            cached.iter().find(|m| m.path.to_lowercase() == want).map(|m| m.id.clone())
+        });
+        let next = match existing {
+            Some(e) => (e, false),
+            None => (pst_create(a, Some(&parent.0), &name).await?, true),
+        };
+        parent_path = if next.1 { None } else { path_of(&next.0) };
+        made.insert(key, next.clone());
+        parent = next;
+    }
+    Ok(parent)
+}
+
+/// Message-ID yang sudah ada di folder tujuan, dari daftar `mids` (tanpa kurung sudut).
+async fn pst_existing(a: &Active, folder: &str, mids: &[String]) -> Result<std::collections::HashSet<String>, Error> {
+    let mut found = std::collections::HashSet::new();
+    if mids.is_empty() {
+        return Ok(found);
+    }
+    if a.is_ews() {
+        let ors: String = mids.iter().map(|m| format!(r#"<t:IsEqualTo><t:ExtendedFieldURI PropertyTag="0x1035" PropertyType="String"/><t:FieldURIOrConstant><t:Constant Value="&lt;{}&gt;"/></t:FieldURIOrConstant></t:IsEqualTo>"#, crate::ews::esc(m))).collect();
+        let body = format!(r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:ExtendedFieldURI PropertyTag="0x1035" PropertyType="String"/></t:AdditionalProperties></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="200" Offset="0" BasePoint="Beginning"/><m:Restriction><t:Or>{ors}</t:Or></m:Restriction><m:ParentFolderIds><t:FolderId Id="{}"/></m:ParentFolderIds></m:FindItem>"#, crate::ews::esc(folder));
+        let xml = a.ews()?.call(&body).await?;
+        for v in crate::ews::all_text(&xml, "Value") {
+            found.insert(v.trim().trim_matches(['<', '>']).to_string());
+        }
+        return Ok(found);
+    }
+    if a.mail().is_some() {
+        let mut s = a.imap().await?;
+        s.select(folder).await.map_err(|e| Error::Rejected(e.to_string()))?;
+        for m in mids {
+            let hits = s.uid_search(format!("HEADER Message-ID {}", crate::imap::quote(m))).await.map_err(|e| Error::Rejected(e.to_string()))?;
+            if !hits.is_empty() {
+                found.insert(m.clone());
+            }
+        }
+        return Ok(found);
+    }
+    let s = a.session().await?;
+    let ors: Vec<Value> = mids.iter().map(|m| json!({ "header": ["Message-ID", m] })).collect();
+    let calls = json!([
+        ["Email/query", { "accountId": s.account_id, "filter": { "operator": "AND", "conditions": [{ "inMailbox": folder }, { "operator": "OR", "conditions": ors }] }, "limit": 200 }, "q"],
+        ["Email/get", { "accountId": s.account_id, "#ids": { "resultOf": "q", "name": "Email/query", "path": "/ids" }, "properties": ["messageId"] }, "g"]
+    ]);
+    for (name, r) in s.request(calls).await? {
+        if name == "Email/get" {
+            for e in r["list"].as_array().into_iter().flatten() {
+                for id in e["messageId"].as_array().into_iter().flatten() {
+                    if let Some(id) = id.as_str() {
+                        found.insert(id.to_string());
+                    }
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Kontak PST ke bentuk form kontak.
+pub fn pst_contact_input(c: &crate::pst::PstContact) -> ContactInput {
+    serde_json::from_value(json!({
+        "name": if c.name.trim().is_empty() { c.emails.first().cloned().unwrap_or_default() } else { c.name.trim().to_string() },
+        "emails": c.emails.iter().map(|e| json!({ "value": e })).collect::<Vec<_>>(),
+        "phones": c.phones.iter().map(|(n, l)| json!({ "value": n, "label": l })).collect::<Vec<_>>(),
+        "organization": c.organization,
+    }))
+    .unwrap_or_else(|_| serde_json::from_value(json!({ "name": c.name })).expect("kontak minimal"))
+}
+
+/// Acara PST ke bentuk form acara. None kalau waktunya tidak terbaca.
+pub fn pst_event_input(e: &crate::pst::PstEvent, calendar_id: &str, organizer: &str) -> Option<EventInput> {
+    let start = e.start?;
+    let end = e.end.filter(|end| *end > start).unwrap_or(start + chrono::Duration::minutes(30));
+    let (start_s, tz, duration) = if e.all_day {
+        let d0 = start.with_timezone(&chrono::Local).date_naive();
+        let d1 = end.with_timezone(&chrono::Local).date_naive();
+        let days = (d1 - d0).num_days().max(1);
+        (format!("{}T00:00:00", d0.format("%Y-%m-%d")), None, format!("P{days}D"))
+    } else {
+        let mins = (end - start).num_minutes().max(1);
+        (crate::recurrence::format_local(start.naive_utc()), Some("UTC".to_string()), format!("PT{mins}M"))
+    };
+    let title: String = if e.title.trim().is_empty() { "(tanpa judul)".into() } else { e.title.trim().chars().take(200).collect() };
+    let input: EventInput = serde_json::from_value(json!({
+        "calendarId": calendar_id,
+        "title": title,
+        "description": e.description.chars().take(10_000).collect::<String>(),
+        "location": e.location.chars().take(200).collect::<String>(),
+        "start": start_s,
+        "timeZone": tz,
+        "duration": duration,
+        "allDay": e.all_day,
+        "repeat": "none",
+        "organizerEmail": organizer,
+    }))
+    .ok()?;
+    calendar::validate(&input).ok()?;
+    Some(input)
+}
+
+/// Impor kontak atau acara dari satu folder PST lewat antrean biasa (JMAP dan Exchange).
+/// Mengembalikan (masuk, dilewati karena sudah ada, gagal, galat pertama).
+async fn pst_import_pim(a: &Arc<Active>, path: &str, f: &crate::pst::PstFolder) -> (usize, usize, usize, Option<String>) {
+    let contacts = f.kind == "contacts";
+    let supported = if a.is_ews() {
+        true
+    } else if a.mail().is_some() {
+        false
+    } else {
+        match a.session().await {
+            Ok(s) => s.supports(if contacts { jmap::CONTACTS } else { jmap::CALENDARS }),
+            Err(_) => false,
+        }
+    };
+    if !supported {
+        let what = if contacts { "Server tidak mendukung buku alamat" } else { "Server tidak mendukung kalender" };
+        return (0, 0, f.count as usize, Some(what.to_string()));
+    }
+    let (p, id) = (path.to_string(), f.id.clone());
+    let (mut ok, mut dup, mut failed, mut first) = (0, 0, 0, None);
+    if contacts {
+        let list = match tauri::async_runtime::spawn_blocking(move || crate::pst::read_contacts(std::path::Path::new(&p), &id)).await {
+            Ok(Ok(l)) => l,
+            Ok(Err(e)) => return (0, 0, f.count as usize, Some(e)),
+            Err(e) => return (0, 0, f.count as usize, Some(e.to_string())),
+        };
+        let existing = a.db.lock().unwrap_or_else(|p| p.into_inner()).contacts(None).unwrap_or_default();
+        let mut emails: std::collections::HashSet<String> = existing.iter().flat_map(|c| c.emails.iter().map(|e| e.value.to_lowercase())).collect();
+        let mut names: std::collections::HashSet<String> = existing.iter().map(|c| c.name.trim().to_lowercase()).collect();
+        for c in &list {
+            let input = pst_contact_input(c);
+            let known = if c.emails.is_empty() { names.contains(&input.name.trim().to_lowercase()) } else { c.emails.iter().any(|e| emails.contains(&e.to_lowercase())) };
+            if known {
+                dup += 1;
+                continue;
+            }
+            let saved = contacts::validate(&input).and_then(|_| queue_save(a, "contact_save", serde_json::to_value(&input).map_err(|e| e.to_string())?));
+            match saved {
+                Ok(_) => {
+                    ok += 1;
+                    names.insert(input.name.trim().to_lowercase());
+                    emails.extend(c.emails.iter().map(|e| e.to_lowercase()));
+                }
+                Err(e) => {
+                    failed += 1;
+                    first.get_or_insert(e);
+                }
+            }
+        }
+    } else {
+        let list = match tauri::async_runtime::spawn_blocking(move || crate::pst::read_events(std::path::Path::new(&p), &id)).await {
+            Ok(Ok(l)) => l,
+            Ok(Err(e)) => return (0, 0, f.count as usize, Some(e)),
+            Err(e) => return (0, 0, f.count as usize, Some(e.to_string())),
+        };
+        let (calendar, mut seen) = {
+            let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+            let cals = db.calendars().unwrap_or_default();
+            let cal = cals.iter().find(|c| c.is_default && c.can_write).or_else(|| cals.iter().find(|c| c.can_write)).map(|c| c.id.clone());
+            let seen: std::collections::HashSet<(String, String)> = db.events().unwrap_or_default().into_iter().map(|e| (e.title.trim().to_lowercase(), e.start.clone())).collect();
+            (cal, seen)
+        };
+        let Some(calendar) = calendar else {
+            return (0, 0, list.len(), Some("Tidak ada kalender yang bisa ditulisi".into()));
+        };
+        for e in &list {
+            let Some(input) = pst_event_input(e, &calendar, &a.account.email) else {
+                failed += 1;
+                first.get_or_insert("Waktu acara tidak terbaca".into());
+                continue;
+            };
+            let key = (input.title.trim().to_lowercase(), input.start.clone());
+            if seen.contains(&key) {
+                dup += 1;
+                continue;
+            }
+            match queue_save(a, "event_save", serde_json::to_value(&input).unwrap_or_default()) {
+                Ok(_) => {
+                    ok += 1;
+                    seen.insert(key);
+                }
+                Err(e) => {
+                    failed += 1;
+                    first.get_or_insert(e);
+                }
+            }
+        }
+    }
+    (ok, dup, failed, first)
+}
+
+/// Nama folder induk impor: nama berkas plus waktu, supaya impor ulang tidak tercampur.
+pub fn pst_root_name(path: &str, now: chrono::DateTime<chrono::Local>) -> String {
+    let stem = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "PST".into());
+    format!("Impor {} {}", stem.replace('/', "-"), now.format("%Y-%m-%d %H.%M"))
+}
+
+const PST_BATCH: usize = 10;
+const PST_BATCH_BYTES: usize = 8 * 1024 * 1024;
+const PST_PARALLEL: usize = 4;
+
+/// Unggah sekumpulan email ke satu folder. Mengembalikan (berhasil, galat pertama).
+async fn pst_upload(a: &Active, folder: &str, list: &[crate::pst::PstMail]) -> (usize, Option<String>) {
+    if a.is_ews() {
+        return match a.ews() {
+            Ok(e) => crate::ews::import_batch(&e, folder, list).await.unwrap_or_else(|e| (0, Some(e.to_string()))),
+            Err(e) => (0, Some(e.to_string())),
+        };
+    }
+    if a.mail().is_some() {
+        let mut s = match a.imap().await {
+            Ok(s) => s,
+            Err(e) => return (0, Some(e.to_string())),
+        };
+        let (mut ok, mut first) = (0, None);
+        for m in list {
+            let mut flags = Vec::new();
+            if m.seen { flags.push("\\Seen") }
+            if m.flagged { flags.push("\\Flagged") }
+            if m.draft { flags.push("\\Draft") }
+            let flags = format!("({})", flags.join(" "));
+            let date = m.received.map(|d| format!("\"{}\"", d.format("%d-%b-%Y %H:%M:%S +0000")));
+            match s.append(folder, Some(&flags), date.as_deref(), &m.raw).await {
+                Ok(()) => ok += 1,
+                Err(e) => { first.get_or_insert(e.to_string()); }
+            }
+        }
+        return (ok, first);
+    }
+    let s = match a.session().await {
+        Ok(s) => s,
+        Err(e) => return (0, Some(e.to_string())),
+    };
+    // Unggah blob bersamaan, lalu satu Email/import untuk semuanya.
+    let blobs = futures_util::future::join_all(list.iter().map(|m| s.upload(m.raw.clone(), "message/rfc822"))).await;
+    let mut first = None;
+    let mut emails = serde_json::Map::new();
+    for (i, (m, b)) in list.iter().zip(blobs).enumerate() {
+        let blob = match b {
+            Ok(b) => b,
+            Err(e) => { first.get_or_insert(e.to_string()); continue }
+        };
+        let mut keywords = serde_json::Map::new();
+        if m.seen { keywords.insert("$seen".into(), json!(true)); }
+        if m.flagged { keywords.insert("$flagged".into(), json!(true)); }
+        if m.draft { keywords.insert("$draft".into(), json!(true)); }
+        let mut email = json!({ "blobId": blob, "mailboxIds": { folder: true }, "keywords": keywords });
+        if let Some(d) = m.received {
+            email["receivedAt"] = json!(d.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        }
+        emails.insert(format!("e{i}"), email);
+    }
+    if emails.is_empty() {
+        return (0, first);
+    }
+    match s.call("Email/import", json!({ "emails": emails })).await {
+        Ok(r) => {
+            let ok = r["created"].as_object().map(|c| c.len()).unwrap_or(0);
+            if let Some((_, e)) = r["notCreated"].as_object().and_then(|n| n.iter().next()) {
+                first.get_or_insert(format!("{} {}", e["type"].as_str().unwrap_or("error"), e["description"].as_str().unwrap_or("")));
+            }
+            (ok, first)
+        }
+        Err(e) => (0, Some(e.to_string())),
+    }
+}
+
+/// Impor folder terpilih dari berkas PST ke folder baru "Impor <berkas> <waktu>" di akun aktif,
+/// dengan susunan subfolder seperti di PST. Kemajuan dikirim lewat event "pst-progress".
+#[tauri::command]
+pub async fn pst_import(app: AppHandle, state: State<'_, AppState>, path: String, folders: Vec<String>, target: Option<String>, new_name: Option<String>) -> Result<PstResult, String> {
+    let a = active(&state)?;
+    if a.is_pop3() {
+        return Err("Impor PST tidak tersedia untuk akun POP3".into());
+    }
+    PST_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+    let p = path.clone();
+    let all = tauri::async_runtime::spawn_blocking(move || crate::pst::scan(std::path::Path::new(&p))).await.map_err(|e| e.to_string())??;
+    let (pim, chosen): (Vec<_>, Vec<_>) = all.into_iter().filter(|f| folders.contains(&f.id) && (f.mail || f.kind == "contacts" || f.kind == "calendar")).partition(|f| !f.mail);
+    let total: usize = chosen.iter().chain(pim.iter()).map(|f| f.count as usize).sum();
+    let mut out = PstResult { imported: 0, failed: 0, skipped: 0, cancelled: false, error: None, folder: None, duplicates: 0, contacts: 0, events: 0 };
+    // Kontak dan acara masuk ke buku alamat dan kalender utama, bukan ke folder email.
+    for f in &pim {
+        let (ok, dup, failed, err) = pst_import_pim(&a, &path, f).await;
+        if f.kind == "contacts" { out.contacts += ok } else { out.events += ok }
+        out.duplicates += dup;
+        out.failed += failed;
+        if let Some(e) = err {
+            out.error.get_or_insert(format!("{}: {e}", f.name));
+        }
+        let _ = app.emit("pst-progress", PstProgress { done: out.contacts + out.events + out.duplicates + out.failed, failed: out.failed, total, folder: f.name.clone() });
+    }
+    if !pim.is_empty() {
+        kick(&app, a.clone());
+    }
+    if chosen.is_empty() {
+        let _ = app.emit("changed", ());
+        return Ok(out);
+    }
+    // Tujuan: folder yang sudah ada, folder baru dengan nama pilihan, atau nama otomatis.
+    let mut created_root = false;
+    let root = match target.filter(|t| !t.is_empty()) {
+        Some(id) => {
+            let name = a.db.lock().unwrap_or_else(|p| p.into_inner()).mailboxes()?.into_iter().find(|m| m.id == id).map(|m| m.name);
+            out.folder = Some(name.ok_or("Folder tujuan tidak ada")?);
+            id
+        }
+        None => {
+            let name = new_name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| pst_root_name(&path, chrono::Local::now()));
+            let id = pst_create(&a, None, &name).await?;
+            out.folder = Some(name);
+            created_root = true;
+            id
+        }
+    };
+    let mut made = HashMap::new();
+    for f in chosen {
+        if PST_CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
+            out.cancelled = true;
+            break;
+        }
+        let (dest, fresh) = match pst_destination(&a, &root, &f.id, &mut made).await {
+            Ok(d) => d,
+            Err(e) => {
+                out.failed += f.count as usize;
+                out.error.get_or_insert(format!("{}: {e}", f.name));
+                continue;
+            }
+        };
+        // Pembaca PST (Rc, tidak Send) jalan di thread sendiri; email dikirim lewat kanal.
+        let (tx, rx) = tokio::sync::mpsc::channel::<crate::pst::PstMail>(PST_BATCH * 2);
+        let (p, id) = (path.clone(), f.id.clone());
+        let reader = tauri::async_runtime::spawn_blocking(move || {
+            crate::pst::read_folder(std::path::Path::new(&p), &id, |m| !PST_CANCEL.load(std::sync::atomic::Ordering::SeqCst) && tx.blocking_send(m).is_ok())
+        });
+        use futures_util::StreamExt;
+        // Email dikumpulkan per kelompok; beberapa kelompok diunggah bersamaan (IMAP satu-satu).
+        let in_flight = if a.is_ews() || a.mail().is_none() { PST_PARALLEL } else { 1 };
+        let batches = futures_util::stream::unfold((rx, false), |(mut rx, ended)| async move {
+            if ended || PST_CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
+                return None;
+            }
+            let mut batch = Vec::new();
+            let mut size = 0;
+            let mut ended = false;
+            while batch.len() < PST_BATCH && size < PST_BATCH_BYTES {
+                match rx.recv().await {
+                    Some(m) => {
+                        size += m.raw.len();
+                        batch.push(m);
+                    }
+                    None => {
+                        ended = true;
+                        break;
+                    }
+                }
+            }
+            if batch.is_empty() { None } else { Some((batch, (rx, ended))) }
+        });
+        let (a2, dest2) = (a.clone(), dest.clone());
+        let mut uploads = std::pin::pin!(batches
+            .map(move |batch: Vec<crate::pst::PstMail>| {
+                let (a, dest) = (a2.clone(), dest2.clone());
+                async move {
+                    // Folder yang sudah ada sebelumnya: lewati email yang Message-ID-nya sudah ada.
+                    let mut batch = batch;
+                    let mut dup = 0;
+                    if !fresh {
+                        let mids: Vec<String> = batch.iter().filter_map(|m| m.message_id.clone()).collect();
+                        if let Ok(have) = pst_existing(&a, &dest, &mids).await {
+                            let before = batch.len();
+                            batch.retain(|m| m.message_id.as_ref().is_none_or(|id| !have.contains(id)));
+                            dup = before - batch.len();
+                        }
+                    }
+                    let (ok, err) = if batch.is_empty() { (0, None) } else { pst_upload(&a, &dest, &batch).await };
+                    (batch.len(), ok, err, dup)
+                }
+            })
+            .buffer_unordered(in_flight));
+        while let Some((n, ok, err, dup)) = uploads.next().await {
+            out.imported += ok;
+            out.failed += n - ok;
+            out.duplicates += dup;
+            if let Some(e) = err {
+                out.error.get_or_insert(e);
+            }
+            let _ = app.emit("pst-progress", PstProgress { done: out.imported + out.failed + out.duplicates + out.contacts + out.events, failed: out.failed, total, folder: f.name.clone() });
+        }
+        if PST_CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
+            out.cancelled = true;
+        }
+        match reader.await.map_err(|e| e.to_string())? {
+            Ok((skipped, failed)) => {
+                out.skipped += skipped;
+                out.failed += failed;
+            }
+            Err(e) => {
+                out.error.get_or_insert(e);
+            }
+        }
+        if out.cancelled {
+            break;
+        }
+    }
+    // Tidak ada yang masuk: hapus lagi folder yang tadi dibuat, anak dulu baru induk.
+    if out.imported == 0 && out.duplicates == 0 {
+        let mut pairs: Vec<(String, String)> = made.into_iter().filter(|(_, (_, fresh))| *fresh).map(|(k, (id, _))| (k, id)).collect();
+        pairs.sort_by_key(|(k, _)| std::cmp::Reverse(k.matches('/').count()));
+        let mut ids: Vec<String> = pairs.into_iter().map(|(_, id)| id).collect();
+        if created_root {
+            ids.push(root.clone());
+            out.folder = None;
+        }
+        for id in ids {
+            let _ = pst_remove(&a, &id).await;
+        }
+    }
+    // Daftar folder dimuat ulang sekali di akhir, bukan tiap folder dibuat.
+    let reload: Result<(), Error> = async {
+        if a.is_ews() {
+            crate::ews::sync(&a.ews()?, &a.db).await.map(|_| ())
+        } else if a.mail().is_some() {
+            let mut s = a.imap().await?;
+            crate::imap::refresh_folders(&mut s, &a.db).await
+        } else {
+            sync::mailboxes(&a.session().await?, &a.db).await.map(|_| ())
+        }
+    }
+    .await;
+    if let Err(e) = reload {
+        out.error.get_or_insert(e.to_string());
+    }
+    let _ = app.emit("changed", ());
+    Ok(out)
+}
+
+#[cfg(test)]
+mod pst_tests {
+    use chrono::TimeZone;
+
+    #[test]
+    fn contact_and_event_conversion() {
+        let c = crate::pst::PstContact { name: "".into(), emails: vec!["ani@x.com".into()], phones: vec![("0812".into(), "mobile".into())], organization: "PT X".into() };
+        let i = super::pst_contact_input(&c);
+        assert_eq!(i.name, "ani@x.com");
+        assert_eq!(i.phones[0].label.as_deref(), Some("mobile"));
+        assert!(crate::contacts::validate(&i).is_ok());
+
+        let start = chrono::Utc.with_ymd_and_hms(2026, 12, 1, 3, 0, 0).unwrap();
+        let e = crate::pst::PstEvent { title: "Rapat".into(), start: Some(start), end: Some(start + chrono::Duration::minutes(90)), ..Default::default() };
+        let ev = super::pst_event_input(&e, "cal1", "me@x.com").unwrap();
+        assert_eq!((ev.start.as_str(), ev.duration.as_str(), ev.time_zone.as_deref()), ("2026-12-01T03:00:00", "PT90M", Some("UTC")));
+
+        let day = crate::pst::PstEvent { title: "".into(), start: Some(start), end: Some(start + chrono::Duration::days(2)), all_day: true, ..Default::default() };
+        let ev = super::pst_event_input(&day, "cal1", "me@x.com").unwrap();
+        assert_eq!((ev.duration.as_str(), ev.all_day, ev.title.as_str()), ("P2D", true, "(tanpa judul)"));
+        assert!(super::pst_event_input(&crate::pst::PstEvent::default(), "cal1", "me@x.com").is_none());
+    }
+
+    #[test]
+    fn root_name_uses_file_stem_and_time() {
+        let now = chrono::Local.with_ymd_and_hms(2026, 12, 10, 14, 5, 0).unwrap();
+        assert_eq!(super::pst_root_name("/Users/a/Downloads/backup.pst", now), "Impor backup 2026-12-10 14.05");
+        assert_eq!(super::pst_root_name("C:\\x\\arsip kantor.pst", now).ends_with("2026-12-10 14.05"), true);
+    }
 }
 
 #[cfg(test)]

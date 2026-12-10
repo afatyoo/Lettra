@@ -39,11 +39,12 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 * Email HTML is sanitized in Rust and rendered in a script-free iframe, remote images are blocked by default
 * Light and dark mode
 * IMAP and POP3 accounts with SMTP, including self signed server certificates you choose to trust
-* Exchange accounts over EWS (Exchange 2010 SP2 and later, Stalwart): Autodiscover, mail, contacts, calendar and vacation reply
+* Exchange accounts over EWS (Exchange 2010 SP2 and later, Stalwart): Autodiscover, mail, contacts and contact groups, calendar, meeting invitation replies and vacation reply
+* Import from Outlook data files (.pst, Unicode format): mail with the original folder layout into a folder you choose, skipping messages already there; contacts and calendar events for JMAP and Exchange accounts
 
 ## Not done yet
 
-Signed installers and auto update: update by downloading each new beta from Releases. JMAP servers get the full feature set. IMAP and POP3 accounts (with SMTP on port 465 or 587) cover mail only: no contacts, calendar, rules or vacation reply. Exchange accounts have no filter rules, contact groups or answering invitations from an email yet, and Lettra labels stay on the device. Microsoft 365 needs modern sign-in and is not supported. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
+Signed installers and auto update: update by downloading each new beta from Releases. JMAP servers get the full feature set. IMAP and POP3 accounts (with SMTP on port 465 or 587) cover mail only: no contacts, calendar, rules or vacation reply. Exchange accounts have no filter rules yet, and Lettra labels stay on the device. PST import does not read old ANSI files (Outlook 97-2002), tasks or notes, and recurring events come in as a single occurrence. Microsoft 365 needs modern sign-in and is not supported. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
 
 ## Running
 

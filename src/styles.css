@@ -377,6 +377,8 @@ input, textarea { font: inherit; color: inherit; }
   background: var(--surface); border: 1px solid var(--border); box-shadow: 0 14px 40px rgba(0, 0, 0, 0.24);
   font-size: 13px;
 }
+.toast .link { margin: 0; font-size: 13px; font-weight: 600; }
+.toast .icon-btn { margin-left: -4px; }
 .context-menu {
   position: fixed; z-index: 50; min-width: 190px; padding: 6px; border-radius: 12px;
   background: var(--surface); border: 1px solid var(--border); box-shadow: 0 18px 50px rgba(0, 0, 0, 0.24);
@@ -788,3 +790,35 @@ body.resizing iframe { pointer-events: none; }
 .mail-cert p { margin: 0 !important; }
 .mail-cert code { font-size: 11px; word-break: break-all; color: var(--text); }
 .mail-cert .btn-line { justify-self: start; padding: 4px 10px; }
+
+/* Impor PST */
+.pst-import { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+.pst-path { margin: 0; font-size: 13px; color: var(--text-2); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pst-folders { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin: 0; width: 100%; max-height: 260px; overflow: auto; }
+.pst-folders legend { font-size: 13px; color: var(--text-2); padding: 0 4px; }
+.pst-folders label { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 14px; }
+.pst-count { margin-left: auto; color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.pst-import .quota { width: 100%; }
+.pst-dest { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin: 0; width: 100%; display: flex; flex-direction: column; gap: 6px; }
+.pst-dest legend { font-size: 13px; color: var(--text-2); padding: 0 4px; }
+.pst-dest label { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.pst-input { margin-left: 26px; max-width: 320px; }
+.nav-item > svg { flex-shrink: 0; }
+.pst-kind { color: var(--text-2); font-size: 12px; }
+
+/* Layar pembuka */
+.splash { position: fixed; inset: 0; display: grid; place-items: center; background: var(--bg); color: var(--text); z-index: 100; }
+/* Garis dasar tulisan sejajar dengan garis bawah logo, tinggi huruf kapital setara tinggi logo. */
+.splash-brand { display: flex; align-items: flex-end; gap: 16px; }
+.splash-mark { display: block; overflow: visible; }
+.splash-l { stroke: currentColor; stroke-dasharray: 1; stroke-dashoffset: 1; animation: splash-draw 0.45s cubic-bezier(0.6, 0, 0.2, 1) both; }
+.splash-l2 { animation-delay: 0.15s; }
+.splash-l3 { transform-box: fill-box; transform-origin: 0% 100%; animation: splash-draw 0.45s cubic-bezier(0.6, 0, 0.2, 1) 0.3s both, splash-accent 0.5s cubic-bezier(0.3, 1.5, 0.4, 1) 0.8s forwards; }
+.splash-word { font-size: 92px; line-height: 0.74; font-weight: 700; letter-spacing: -0.035em; margin-bottom: 2px; opacity: 0; animation: splash-word 0.5s ease-out 0.95s forwards; }
+@keyframes splash-draw { 0% { stroke-dashoffset: 1; opacity: 0; } 1% { opacity: 1; } 100% { stroke-dashoffset: 0; opacity: 1; } }
+@keyframes splash-accent { 0% { stroke: currentColor; transform: none; } 50% { transform: translate(2px, -2px) scale(1.06); } 100% { stroke: var(--accent); transform: none; } }
+@keyframes splash-word { from { opacity: 0; transform: translateX(-10px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .splash-l, .splash-l3, .splash-word { animation: none; stroke-dashoffset: 0; opacity: 1; }
+  .splash-l3 { stroke: var(--accent); }
+}
