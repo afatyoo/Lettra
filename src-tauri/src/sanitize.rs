@@ -127,17 +127,6 @@ pub fn link_pairs(clean_html: &str) -> Vec<LinkPair> {
     out
 }
 
-/// Alamat tautan di HTML yang sudah disanitasi, supaya bisa ditampilkan apa adanya.
-pub fn links(clean_html: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for pair in link_pairs(clean_html) {
-        if !out.contains(&pair.href) {
-            out.push(pair.href);
-        }
-    }
-    out
-}
-
 /// Jenis gambar yang boleh dipratinjau langsung (daftar tertutup, tanpa SVG).
 pub fn previewable_image_mime(mime: &str) -> bool {
     matches!(mime.to_ascii_lowercase().as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp")
@@ -145,12 +134,12 @@ pub fn previewable_image_mime(mime: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{cid_key, clean, image_mime_ok, links, resolve_cid, safe_image_data_url};
+    use super::{cid_key, clean, image_mime_ok, link_pairs, resolve_cid, safe_image_data_url};
 
     #[test]
     fn mengambil_alamat_tautan_unik() {
-        let out = clean(r#"<a href="https://a.test/?x=1&y=2">satu</a><a href="https://a.test/?x=1&y=2">dua</a><a>kosong</a>"#, false);
-        assert_eq!(links(&out), ["https://a.test/?x=1&y=2"]);
+        let out = clean(r#"<a href="https://a.test/?x=1&y=2">satu</a><a href="https://a.test/?x=1&y=2">satu</a><a>kosong</a>"#, false);
+        assert_eq!(link_pairs(&out).iter().map(|p| p.href.as_str()).collect::<Vec<_>>(), ["https://a.test/?x=1&y=2"]);
     }
 
     #[test]

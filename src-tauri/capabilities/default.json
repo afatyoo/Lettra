@@ -8,9 +8,6 @@
   "permissions": [
     "core:default",
     "opener:default",
-    "autostart:default",
-    "window-state:default",
-    "deep-link:default",
     "updater:default",
     "process:allow-restart"
   ]

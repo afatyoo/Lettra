@@ -74,24 +74,6 @@ pub struct TestResult {
     pub smtp: Option<String>,
 }
 
-pub fn default_port(protocol: Protocol, security: Security) -> u16 {
-    match (protocol, security) {
-        (Protocol::Imap, Security::Tls) => 993,
-        (Protocol::Imap, _) => 143,
-        (Protocol::Pop3, Security::Tls) => 995,
-        (Protocol::Pop3, _) => 110,
-        (Protocol::Ews, _) => 443,
-    }
-}
-
-pub fn default_smtp_port(security: Security) -> u16 {
-    match security {
-        Security::Tls => 465,
-        Security::Starttls => 587,
-        Security::None => 25,
-    }
-}
-
 fn valid_host(host: &str) -> bool {
     !host.is_empty() && host.len() <= 253 && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'))
 }
@@ -914,13 +896,7 @@ mod tests {
     }
 
     #[test]
-    fn port_bawaan_dan_validasi() {
-        assert_eq!(default_port(Protocol::Imap, Security::Tls), 993);
-        assert_eq!(default_port(Protocol::Imap, Security::Starttls), 143);
-        assert_eq!(default_port(Protocol::Pop3, Security::Tls), 995);
-        assert_eq!(default_port(Protocol::Pop3, Security::None), 110);
-        assert_eq!(default_smtp_port(Security::Tls), 465);
-        assert_eq!(default_smtp_port(Security::Starttls), 587);
+    fn validasi_server() {
         let mut c = guess("a@b.test", "b.test");
         assert!(validate(&c).is_ok());
         c.smtp.host = "bad host".into();

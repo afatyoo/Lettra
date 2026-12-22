@@ -291,7 +291,6 @@ impl Store {
         )
     }
 
-    /// Semua email dalam satu percakapan, lintas folder, urut lama ke baru.
     pub fn emails_with_keyword(&self, slug: &str, limit: usize) -> Result<Vec<Email>> {
         let key = format!("$label-{slug}");
         self.rows(
@@ -347,14 +346,6 @@ impl Store {
             .map_err(e)
     }
 
-    pub fn count_in(&self, mailbox_id: &str) -> Result<usize> {
-        self.db
-            .query_row("SELECT COUNT(*) FROM email_mailbox WHERE mailbox_id=?1", [mailbox_id], |r| r.get::<_, i64>(0))
-            .map(|n| n as usize)
-            .map_err(e)
-    }
-
-    /// Alamat yang pernah muncul di cache, untuk saran penerima.
     pub fn replace_calendars(&mut self, list: &[crate::calendar::Calendar]) -> Result<()> {
         let tx = self.db.transaction().map_err(e)?;
         tx.execute("DELETE FROM calendars", []).map_err(e)?;
@@ -666,9 +657,9 @@ mod tests {
         assert_eq!(ids, ["b", "a"]);
         s.upsert_emails(&[email("b", "2026-02-01T00:00:00Z", "trash")]).unwrap();
         assert_eq!(s.emails_in("in", 10).unwrap().len(), 1);
-        assert_eq!(s.count_in("trash").unwrap(), 1);
+        assert_eq!(s.emails_in("trash", 10).unwrap().len(), 1);
         s.delete_emails(&["a".into(), "b".into()]).unwrap();
-        assert_eq!(s.count_in("trash").unwrap(), 0);
+        assert_eq!(s.emails_in("trash", 10).unwrap().len(), 0);
     }
 
     #[test]

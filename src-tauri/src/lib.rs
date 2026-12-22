@@ -176,7 +176,6 @@ pub fn run() {
             commands::quota,
             commands::save_draft,
             commands::discard_draft,
-            commands::search,
             commands::save_attachment,
             commands::open_link,
             commands::app_version,

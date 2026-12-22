@@ -49,7 +49,11 @@ async fn main() -> Result<(), String> {
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     let fresh = sync::run(&s, &db).await?;
     println!("sync perubahan: {} email baru", fresh.len());
-    let found = sync::search(&s, &db, "Tes kirim").await?;
+    let found = {
+        let q = s.call("Email/query", json!({ "filter": { "text": "Tes kirim" }, "limit": 100 })).await?;
+        let ids: Vec<String> = q["ids"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
+        sync::fetch_ids(&s, &db, &ids).await?
+    };
     let same = found.iter().filter(|m| m.subject == subject).count();
     println!("cari: {same} salinan dengan subjek tes (harap 2: terkirim dan masuk)");
     let m = db.lock().unwrap().email(&first.id)?.unwrap();

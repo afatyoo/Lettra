@@ -35,6 +35,17 @@ describe("SettingsDialog", () => {
     expect(await screen.findByRole("dialog", { name: "Pengaturan" })).toBeTruthy();
   });
 
+  it("mulai saat login menampilkan status sistem dan kembali bila gagal diubah", async () => {
+    const autostartSet = vi.fn(async () => { throw new Error("ditolak sistem"); });
+    setup({ autostartGet: vi.fn(async () => true), autostartSet });
+    const kotak = screen.getByLabelText("Mulai saat login") as HTMLInputElement;
+    await waitFor(() => expect(kotak.checked).toBe(true));
+    fireEvent.click(kotak);
+    await screen.findByRole("alert");
+    expect(autostartSet).toHaveBeenCalledWith(false);
+    expect(kotak.checked).toBe(true);
+  });
+
   it("berupa dialog di tengah dengan daftar bagian standar", () => {
     setup();
     const dialog = screen.getByRole("dialog", { name: "Pengaturan" });

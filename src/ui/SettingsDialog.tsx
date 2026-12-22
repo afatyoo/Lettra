@@ -65,7 +65,8 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   const [hold, setHold] = useState(0);
   const [trusted, setTrusted] = useState<string[]>([]);
   const [umum, setUmum] = useState<Record<string, string>>({});
-  const [autostart, setAutostart] = useState(false);
+  /** null: status di sistem belum terbaca. */
+  const [autostart, setAutostart] = useState<boolean | null>(null);
   const [sieve, setSieve] = useState<SieveState | null>(null);
   const [sieveRules, setSieveRules] = useState<Rule[]>([]);
   const [sieveFolders, setSieveFolders] = useState<Folder[]>([]);
@@ -102,6 +103,11 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  useEffect(() => {
+    // Pilihan yang sudah diklik pengguna tidak ditimpa jawaban yang datang belakangan.
+    backend.autostartGet?.().then((on) => setAutostart((old) => old ?? on)).catch(() => {});
+  }, [backend]);
 
   useEffect(() => {
     if (section === "tentang" && !version) backend.version().then(setVersion).catch(() => setVersion("tidak diketahui"));
@@ -342,10 +348,11 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                 </label>
               ))}
               <label className="cal-check">
-                <input type="checkbox" checked={autostart} aria-label={t("Mulai saat login")}
+                <input type="checkbox" checked={autostart ?? false} aria-label={t("Mulai saat login")}
                   onChange={async (e) => {
-                    setAutostart(e.target.checked);
-                    try { await backend.autostartSet(e.target.checked); setSaved(true); } catch (err) { setError(String(err)); }
+                    const on = e.target.checked;
+                    setAutostart(on);
+                    try { await backend.autostartSet(on); setSaved(true); } catch (err) { setAutostart(!on); setError(String(err)); }
                   }} />
                 
                 {t("Mulai saat login")}
