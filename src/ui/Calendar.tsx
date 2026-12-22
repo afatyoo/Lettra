@@ -425,11 +425,11 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
     }
   }
 
-  async function hapus(occurrence: Occurrence) {
+  async function hapus(occurrence: Occurrence, notify: boolean) {
     setBusy(true);
     setError("");
     try {
-      await backend.deleteEvent(occurrence.eventId, batal);
+      await backend.deleteEvent(occurrence.eventId, notify);
       setDetail(null);
       setConfirm(false);
       load();
@@ -579,8 +579,9 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
               <button className="btn-line" disabled={busy} onClick={() => void ubah(detail)}>{t("Ubah")}</button>
               {confirm ? (
                 <>
-                  <span className="note">{batal ? t("Hapus dan kirim pembatalan ke peserta?") : t("Yakin hapus?")}</span>
-                  <button className="btn-line danger" disabled={busy} onClick={() => void hapus(detail)}>{t("Ya, hapus")}</button>
+                  <span className="note">{batal ? t("Kabari peserta bahwa rapat ini batal?") : t("Yakin hapus?")}</span>
+                  <button className="btn-line danger" disabled={busy} onClick={() => void hapus(detail, batal)}>{batal ? t("Hapus dan kabari") : t("Ya, hapus")}</button>
+                  {batal && <button className="btn-line" disabled={busy} onClick={() => void hapus(detail, false)}>{t("Hapus tanpa mengabari")}</button>}
                   <button className="btn-line" onClick={() => setConfirm(false)}>{t("Batal")}</button>
                 </>
               ) : (

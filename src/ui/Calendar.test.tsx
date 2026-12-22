@@ -235,10 +235,11 @@ describe("Calendar", () => {
     });
 
     it.each([
-      ["rapat sendiri yang akan datang", 1, "ACCOUNT", true],
-      ["rapat sendiri yang sudah lewat", -1, "ACCOUNT", false],
-      ["rapat milik orang lain", 1, "lain@contoh.test", false],
-    ])("hapus %s: pembatalan sesuai", async (_nama, hari, organizer, kirim) => {
+      ["rapat sendiri yang akan datang", 1, "ACCOUNT", true, false],
+      ["rapat sendiri tanpa mengabari", 1, "ACCOUNT", true, true],
+      ["rapat sendiri yang sudah lewat", -1, "ACCOUNT", false, false],
+      ["rapat milik orang lain", 1, "lain@contoh.test", false, false],
+    ])("hapus %s: pembatalan sesuai", async (_nama, hari, organizer, kirim, diam) => {
       const now = new Date();
       vi.useFakeTimers({ now: new Date(now.getFullYear(), now.getMonth(), 15, 12), toFake: ["Date"] });
       try {
@@ -247,9 +248,10 @@ describe("Calendar", () => {
         fireEvent.click((await screen.findAllByText("Rapat satu"))[0]);
         await screen.findByText("sari@contoh.test");
         fireEvent.click(screen.getByRole("button", { name: /Hapus$/ }));
-        expect(!!screen.queryByText("Hapus dan kirim pembatalan ke peserta?")).toBe(kirim);
-        fireEvent.click(screen.getByRole("button", { name: "Ya, hapus" }));
-        await waitFor(() => expect(b.deleteEvent).toHaveBeenCalledWith("ev-Rapat satu", kirim));
+        expect(!!screen.queryByText("Kabari peserta bahwa rapat ini batal?")).toBe(kirim);
+        expect(!!screen.queryByRole("button", { name: "Hapus tanpa mengabari" })).toBe(kirim);
+        fireEvent.click(screen.getByRole("button", { name: diam ? "Hapus tanpa mengabari" : kirim ? "Hapus dan kabari" : "Ya, hapus" }));
+        await waitFor(() => expect(b.deleteEvent).toHaveBeenCalledWith("ev-Rapat satu", kirim && !diam));
       } finally {
         vi.useRealTimers();
       }
