@@ -44,14 +44,6 @@ pub fn remove_account(mut f: AccountsFile, email: &str) -> AccountsFile {
     f
 }
 
-pub fn validate_email_unique(f: &AccountsFile, email: &str) -> Result<(), String> {
-    if f.find(email).is_some() {
-        Err("Akun ini sudah masuk.".into())
-    } else {
-        Ok(())
-    }
-}
-
 /// Tulis lewat berkas sementara lalu ganti nama, supaya daftar tidak pernah setengah tertulis.
 pub fn write_atomic(path: &Path, body: &[u8]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
@@ -128,13 +120,6 @@ mod tests {
         assert_eq!(f.current, None);
         let kosong = remove_account(AccountsFile::default(), "tidak@ada.test");
         assert_eq!(kosong.current, None);
-    }
-
-    #[test]
-    fn email_ganda_ditolak() {
-        let f = add_account(AccountsFile::default(), akun("a@x.test"));
-        assert_eq!(validate_email_unique(&f, "a@x.test").unwrap_err(), "Akun ini sudah masuk.");
-        assert!(validate_email_unique(&f, "b@x.test").is_ok());
     }
 
     #[test]

@@ -36,5 +36,4 @@ fn main() {
     time("emails_with_keyword", &mut || st.emails_with_keyword("proyek", 500).unwrap().len());
     time("emails_in_thread", &mut || st.emails_in_thread("t4000").unwrap().len());
     time("addresses", &mut || st.addresses().unwrap().len());
-    time("count_in", &mut || st.count_in("inbox").unwrap());
 }

@@ -32,7 +32,6 @@ function invoke<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
 export const discoverMail = (email: string) => invoke<Discovered>("mail_discover", { email });
 export type EwsFound = { conf: MailConf; source: "autodiscover" | "guess" | "none" };
 export const discoverEws = (email: string, password: string) => invoke<EwsFound>("mail_ews_discover", { email, password });
-/** Alamat EWS jadi ServerConf penerimaan: host dari URL, port 443. */
 /** "mail.contoh.test" menjadi "https://mail.contoh.test/EWS/Exchange.asmx" (sama dengan Rust). */
 export function normalizeEwsUrl(input: string): string {
   const t = input.trim().replace(/\/+$/, "");
@@ -45,6 +44,7 @@ export function normalizeEwsUrl(input: string): string {
     return full;
   }
 }
+/** Alamat EWS jadi ServerConf penerimaan: host dari URL, port 443. */
 export function withEwsUrl(conf: MailConf, url: string): MailConf {
   let host = conf.incoming.host;
   try { host = new URL(normalizeEwsUrl(url)).hostname; } catch { /* biarkan, validasi di Rust */ }

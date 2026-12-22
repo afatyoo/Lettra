@@ -157,7 +157,6 @@ pub struct Snapshot {
 pub struct Opened {
     html: String,
     text: String,
-    links: Vec<String>,
     has_remote: bool,
     attachments: Vec<Attachment>,
     message_id: String,
@@ -353,7 +352,7 @@ const PUSH_SILENCE: Duration = Duration::from_secs(100);
 /// Ditambah tunggu jawaban push 45 detik, jadi sekitar semenit sekali.
 const PUSH_RETRY_MAX: u64 = 15;
 
-/// Push dari server, dan cek berkala 5 menit sebagai cadangan.
+/// Push dari server. Cek berkala ada di `timer_loop`.
 async fn push_loop(app: AppHandle, a: Arc<Active>) {
     if a.is_ews() {
         // Exchange: tarik tiap menit; folder yang jumlahnya tidak berubah dilewati.
@@ -670,7 +669,6 @@ pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bo
     let html = sanitize::clean(&body.html, allow_remote);
     let html = sanitize::resolve_cid(&html, &body.inline);
     let has_remote = sanitize::clean(&body.html, true) != sanitize::clean(&body.html, false);
-    let links = sanitize::links(&html);
     let link_pairs = sanitize::link_pairs(&html);
     let invitations = if a.is_ews() {
         // Exchange: undangan dibaca dari item rapatnya sendiri, bukan dari lampiran .ics.
@@ -689,7 +687,6 @@ pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bo
     };
     Ok(Opened {
         invitations,
-        links,
         has_remote,
         html,
         text: body.text,
@@ -948,24 +945,6 @@ pub async fn load_older(app: AppHandle, state: State<'_, AppState>, mailbox: Str
     let n = sync::older(&s, &a.db, &mailbox).await?;
     let _ = app.emit("changed", ());
     Ok(n)
-}
-
-#[tauri::command]
-pub async fn search(state: State<'_, AppState>, query: String) -> Result<Vec<Email>, String> {
-    let a = active(&state)?;
-    if a.is_pop3() || a.is_ews() {
-        let f = crate::search::SearchFilter { text: query, ..Default::default() };
-        let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
-        let boxes = db.mailboxes()?;
-        return Ok(db.recent(5000)?.into_iter().filter(|m| crate::search::matches_local(&f, m, &boxes)).take(100).collect());
-    }
-    if a.mail().is_some() {
-        let mut s = a.imap().await?;
-        let found = crate::imap::search(&mut s, &a.db, &query).await?;
-        return Ok(found);
-    }
-    let s = a.session().await?;
-    Ok(sync::search(&s, &a.db, &query).await?)
 }
 
 fn safe_name(name: &str) -> String {

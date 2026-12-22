@@ -614,6 +614,7 @@ async fn attachment_section(s: &mut ImapSession, id: &str, section: &str) -> Res
 }
 
 /// Cari di server: TEXT di setiap folder yang bisa dipilih, hasil terbaru dulu.
+/// Belum dipakai: `search_advanced` untuk IMAP baru mencari di cache.
 pub async fn search(s: &mut ImapSession, store: &Db, query: &str) -> Result<Vec<Email>, Error> {
     let q = query.replace(['"', '\\', '\r', '\n'], " ");
     let q = q.trim();
@@ -654,7 +655,7 @@ pub fn due(op: &Op) -> bool {
 
 /// Kirim antrean aksi ke server IMAP, dengan aturan yang sama dengan `ops::flush`:
 /// aksi yang tertimpa dibuang, aksi yang ditolak dibatalkan dan dilaporkan.
-/// Email keluar (`send`) dikirim lewat SMTP oleh `send_one`.
+/// Email keluar (`send`) dikirim lewat SMTP oleh `smtp::send_queued`.
 pub async fn flush(s: &mut ImapSession, store: &Db, conf: &MailConf, password: &str) -> Result<Vec<String>, Error> {
     let mut queued = db(store).ops()?;
     if queued.is_empty() {

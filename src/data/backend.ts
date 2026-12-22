@@ -21,7 +21,7 @@ export type Email = {
 };
 
 export type Attachment = { blobId: string; name: string; mime: string; size: number; cid?: string };
-export type Opened = { html: string; text: string; links: string[]; hasRemote: boolean; attachments: Attachment[]; messageId: string; receiptRequested?: boolean; unsubscribe?: { url: string; oneClick: boolean } | null; linkPairs?: { text: string; href: string }[]; invitations?: InvitationInfo[] };
+export type Opened = { html: string; text: string; hasRemote: boolean; attachments: Attachment[]; messageId: string; receiptRequested?: boolean; unsubscribe?: { url: string; oneClick: boolean } | null; linkPairs?: { text: string; href: string }[]; invitations?: InvitationInfo[] };
 export type InvitationInfo = { blobId: string; uid: string; title: string; startLocal: string; timeZone: string | null; duration: string; allDay: boolean; location: string; organizer: string; method: string; myStatus: string | null; myParticipantId: string | null; alreadyInCalendar: boolean; eventId: string | null; error: string | null };
 export type Participant = { id: string; name: string; email: string; role: "owner" | "attendee" | string; status: string };
 export type EventAlert = { id: string; offsetSeconds: number; absolute: string | null };
@@ -64,7 +64,6 @@ export type PstResult = { imported: number; failed: number; skipped: number; can
 export type QuotaInfo = { used: number; limit: number | null; name: string };
 export type DraftPayload = { id: string | null; to: string; cc: string; bcc: string; subject: string; html: string; text: string; attachments: Upload[] };
 export type MailtoDraft = { to: string; cc: string; bcc: string; subject: string; body: string };
-export type LinkPair = { text: string; href: string };
 export type HeaderLine = { name: string; value: string };
 export type EmailSource = { headers: HeaderLine[]; text: string; truncated: boolean };
 export type SaveAll = { folder: string; count: number };
@@ -161,7 +160,6 @@ export interface Backend extends TasksApi, NotesApi {
   subscribeDesktop(handlers: { onMailto: (d: MailtoDraft) => void; onNew: () => void; onOpenEmail: (target: { id: string; mailboxId: string }) => void; onOpenTask?: (target: { account: string; uid: string }) => void }): () => void;
   /** Email asal tugas menurut Message-ID: cache dulu, lalu server. */
   openByMessageId(messageId: string): Promise<Email>;
-  search(query: string): Promise<Email[]>;
   saveAttachment(emailId: string, blobId: string): Promise<string>;
   openLink(url: string): Promise<void>;
   settings(): Promise<Record<string, string>>;
@@ -292,7 +290,6 @@ export function liveBackend(account: string, server?: string): Backend {
       ambil();
       return () => offs.forEach((p) => p.then((off) => off()));
     },
-    search: (query) => invoke("search", { query }),
     saveAttachment: (emailId, blobId) => invoke("save_attachment", { emailId, blobId }),
     openLink: (url) => invoke("open_link", { url }),
     settings: () => invoke("settings"),
@@ -462,7 +459,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     async open(id) {
       const m = find(id)!;
       return {
-        html: m.html, text: m.html.replace(/<\/p>|<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").trim() || m.preview, links: [], hasRemote: false, messageId: demoMessageId(id),
+        html: m.html, text: m.html.replace(/<\/p>|<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").trim() || m.preview, hasRemote: false, messageId: demoMessageId(id),
         attachments: m.attachments.map((a) => ({ blobId: a.name, name: a.name, mime: "", size: parseInt(a.size, 10) * 1024 })),
         invitations: m.attachments.filter((a) => a.name.toLowerCase().endsWith(".ics")).map((a) => demoInvitation(a.name)),
       };
@@ -708,10 +705,6 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
       emails = emails.filter((m) => !m.mailboxIds.includes(mailbox));
       changed();
       return n;
-    },
-    async search(q) {
-      const s = q.toLowerCase();
-      return emails.filter((m) => `${m.fromName} ${m.subject} ${m.preview}`.toLowerCase().includes(s));
     },
     async saveAttachment() { throw t("Mode contoh: tidak ada berkas."); },
     async openLink() {},
