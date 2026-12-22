@@ -472,13 +472,13 @@ mod tests {
     fn acara_sepanjang_hari_dan_tanpa_zona() {
         let mut allday = event("2026-12-03T00:00:00", "P1D", Some("Asia/Jakarta"), vec![]);
         allday.all_day = true;
-        let out = expand(&allday, at("2026-12-02T00:00:00Z"), at("2026-12-05T00:00:00Z"));
+        let out = expand_in(&allday, at("2026-12-02T00:00:00Z"), at("2026-12-05T00:00:00Z"), Some(chrono_tz::Asia::Jakarta));
         assert!(out[0].all_day);
         assert_eq!(out[0].start_utc, "2026-12-02T17:00:00Z");
         assert_eq!(out[0].end_utc, "2026-12-03T17:00:00Z");
 
         let floating = event("2026-12-03T00:00:00", "P2D", None, vec![]);
-        let out = expand(&floating, at("2026-12-01T00:00:00Z"), at("2026-12-10T00:00:00Z"));
+        let out = expand_in(&floating, at("2026-12-01T00:00:00Z"), at("2026-12-10T00:00:00Z"), Some(chrono_tz::Asia::Jakarta));
         assert_eq!(out[0].start_utc, "2026-12-03T00:00:00Z");
         assert_eq!(out[0].end_utc, "2026-12-05T00:00:00Z");
     }
