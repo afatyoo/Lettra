@@ -223,6 +223,36 @@ fn collect_rule(rule: &Rule, start: NaiveDateTime, out: &mut Vec<NaiveDateTime>)
     }
 }
 
+/// Satu kejadian setelah perubahan khususnya diterapkan.
+struct One {
+    title: String,
+    start: NaiveDateTime,
+    duration: String,
+    zone: Option<String>,
+    all_day: bool,
+    location: Option<String>,
+}
+
+/// Terapkan `recurrenceOverrides` (RFC 8984 4.3.5) pada satu kejadian. Bagian yang tidak disebut mengikuti seri,
+/// nilai yang tidak terbaca diabaikan.
+fn changed(event: &Event, patch: &serde_json::Value, original: NaiveDateTime) -> One {
+    let text = |k: &str| patch[k].as_str().map(str::to_string);
+    let location = patch.as_object().into_iter().flatten().find_map(|(k, v)| match k.as_str() {
+        "locations" => Some(v.as_object().and_then(|m| m.values().next()).and_then(|l| l["name"].as_str()).unwrap_or_default()),
+        k if k.starts_with("locations/") && k.ends_with("/name") => v.as_str(),
+        k if k.starts_with("locations/") && k.matches('/').count() == 1 => v["name"].as_str(),
+        _ => None,
+    });
+    One {
+        title: text("title").unwrap_or_else(|| event.title.clone()),
+        start: patch["start"].as_str().and_then(parse_local).unwrap_or(original),
+        duration: text("duration").filter(|d| parse_duration(d).is_some()).unwrap_or_else(|| event.duration.clone()),
+        zone: if patch["timeZone"].is_null() { event.time_zone.clone() } else { text("timeZone") },
+        all_day: patch["showWithoutTime"].as_bool().unwrap_or(event.all_day),
+        location: location.map(str::to_string),
+    }
+}
+
 /// Semua kemunculan sebuah acara yang beririsan dengan jendela `[from, to)`.
 pub fn expand(event: &Event, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Occurrence> {
     let machine = if event.all_day { iana_time_zone::get_timezone().ok().and_then(|z| z.parse().ok()) } else { None };
@@ -232,15 +262,12 @@ pub fn expand(event: &Event, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Occu
 /// `machine`: zona komputer. Acara seharian adalah tanggal, bukan saat: 24 Desember tetap 24 Desember di
 /// mana pun dilihat, jadi dihitung dari tengah malam setempat.
 pub(crate) fn expand_in(event: &Event, from: DateTime<Utc>, to: DateTime<Utc>, machine: Option<Tz>) -> Vec<Occurrence> {
-    let own = event.time_zone.as_deref().and_then(|name| name.parse::<Tz>().ok());
-    let midnight = parse_local(&event.start).is_some_and(|s| s.time() == chrono::NaiveTime::MIN);
-    let tz = if event.all_day && midnight { machine.or(own) } else { own };
     let Some(start_local) = parse_local(&event.start) else {
         return Vec::new();
     };
-    let Some(length) = parse_duration(&event.duration) else {
+    if parse_duration(&event.duration).is_none() {
         return Vec::new();
-    };
+    }
 
     let mut locals: Vec<NaiveDateTime> = Vec::new();
     if event.rules.is_empty() {
@@ -250,17 +277,26 @@ pub(crate) fn expand_in(event: &Event, from: DateTime<Utc>, to: DateTime<Utc>, m
             collect_rule(rule, start_local, &mut locals);
         }
     }
+    // Kunci di luar aturan adalah kejadian tambahan (RDATE).
+    let known: HashSet<NaiveDateTime> = locals.iter().copied().collect();
+    let extra = event.overrides.as_object().into_iter().flatten().filter_map(|(k, _)| parse_local(k));
+    locals.extend(extra.filter(|k| !known.contains(k)).collect::<HashSet<_>>());
 
     let excluded: HashSet<&str> = event.excluded.iter().map(String::as_str).collect();
-    let recurring = !event.rules.is_empty();
+    let recurring = !event.rules.is_empty() || locals.len() > 1;
     let mut out = Vec::new();
-    for local in locals {
-        if excluded.contains(format_local(local).as_str()) {
+    for original in locals {
+        let key = format_local(original);
+        if excluded.contains(key.as_str()) || event.overrides[&key]["excluded"].as_bool() == Some(true) {
             continue;
         }
-        let begin = local_to_utc(tz, local);
+        let one = changed(event, &event.overrides[&key], original);
+        let own = one.zone.as_deref().and_then(|name| name.parse::<Tz>().ok());
+        let tz = if one.all_day && one.start.time() == chrono::NaiveTime::MIN { machine.or(own) } else { own };
+        let Some(length) = parse_duration(&one.duration) else { continue };
+        let begin = local_to_utc(tz, one.start);
         // Hari pergantian DST tidak tepat 24 jam.
-        let end = if event.all_day { local_to_utc(tz, local + length) } else { begin + length };
+        let end = if one.all_day { local_to_utc(tz, one.start + length) } else { begin + length };
         let overlaps = begin < to && end > from;
         let point_inside = begin == end && begin >= from && begin < to;
         if !overlaps && !point_inside {
@@ -269,13 +305,14 @@ pub(crate) fn expand_in(event: &Event, from: DateTime<Utc>, to: DateTime<Utc>, m
         out.push(Occurrence {
             event_id: event.id.clone(),
             calendar_id: event.calendar_id.clone(),
-            title: event.title.clone(),
+            title: one.title,
             start_utc: begin.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             end_utc: end.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-            all_day: event.all_day,
+            all_day: one.all_day,
             color: None,
             recurring,
-            local_start: format_local(local),
+            local_start: key,
+            location: one.location,
         });
     }
     out.sort_by(|a, b| a.start_utc.cmp(&b.start_utc));
@@ -428,6 +465,36 @@ mod tests {
         let out = expand(&e, at("2026-12-01T00:00:00Z"), at("2027-01-31T00:00:00Z"));
         let days: Vec<String> = out.iter().map(|o| o.local_start[..10].to_string()).collect();
         assert_eq!(days, ["2026-12-01", "2026-12-08", "2026-12-15"]);
+    }
+
+    #[test]
+    fn satu_kejadian_dipindah_diganti_dan_ditambah() {
+        let mut e = event("2026-12-01T09:00:00", "PT1H", Some("Asia/Jakarta"), vec![weekly(&[], Some(4))]);
+        e.overrides = serde_json::json!({
+            "2026-12-08T09:00:00": { "start": "2026-12-09T13:00:00", "duration": "PT30M", "title": "Pindah", "locations/1/name": "Ruang 9" },
+            "2026-12-15T09:00:00": { "title": "Judul saja", "start": "rusak" },
+            "2026-12-22T09:00:00": { "excluded": true },
+            "2026-12-30T10:00:00": {},
+        });
+        let run = |e: &Event, from: &str, to: &str| {
+            expand(e, at(from), at(to)).into_iter().map(|o| (o.title, o.start_utc, o.end_utc, o.local_start, o.location)).collect::<Vec<_>>()
+        };
+        let row = |t: &str, s: &str, f: &str, k: &str, l: Option<&str>| (t.to_string(), s.to_string(), f.to_string(), k.to_string(), l.map(str::to_string));
+        assert_eq!(
+            run(&e, "2026-12-01T00:00:00Z", "2027-01-31T00:00:00Z"),
+            [
+                row("Rapat", "2026-12-01T02:00:00Z", "2026-12-01T03:00:00Z", "2026-12-01T09:00:00", None),
+                row("Pindah", "2026-12-09T06:00:00Z", "2026-12-09T06:30:00Z", "2026-12-08T09:00:00", Some("Ruang 9")),
+                row("Judul saja", "2026-12-15T02:00:00Z", "2026-12-15T03:00:00Z", "2026-12-15T09:00:00", None),
+                row("Rapat", "2026-12-30T03:00:00Z", "2026-12-30T04:00:00Z", "2026-12-30T10:00:00", None),
+            ]
+        );
+        // Dipindah ke luar atau ke dalam rentang yang sedang dilihat.
+        assert!(run(&e, "2026-12-08T00:00:00Z", "2026-12-09T00:00:00Z").is_empty());
+        assert_eq!(run(&e, "2026-12-09T00:00:00Z", "2026-12-10T00:00:00Z").len(), 1);
+        // Zona sendiri untuk satu kejadian.
+        e.overrides = serde_json::json!({ "2026-12-08T09:00:00": { "timeZone": "Asia/Tokyo" } });
+        assert_eq!(run(&e, "2026-12-08T00:00:00Z", "2026-12-09T00:00:00Z")[0].1, "2026-12-08T00:00:00Z");
     }
 
     #[test]

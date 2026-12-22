@@ -366,6 +366,12 @@ pub fn parse_tree(xml: &str) -> Node {
                     top.text.push_str(&t.xml_content(quick_xml::XmlVersion::Implicit1_0));
                 }
             }
+            // Server CalDAV biasa membungkus isi kalender dengan CDATA.
+            Ok(Event::CData(t)) => {
+                if let Some(top) = stack.last_mut() {
+                    top.text.push_str(&t.xml_content(quick_xml::XmlVersion::Implicit1_0));
+                }
+            }
             Ok(Event::GeneralRef(g)) => {
                 if let Some(top) = stack.last_mut() {
                     if let Ok(Some(c)) = g.resolve_char_ref() {

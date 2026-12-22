@@ -43,6 +43,9 @@ pub struct Contact {
     /// Uid anggota, hanya untuk grup.
     #[serde(default)]
     pub members: Vec<String>,
+    /// Dari buku alamat yang tidak boleh diubah (CardDAV).
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 fn individual() -> String {
@@ -109,6 +112,7 @@ pub fn parse_contact(v: &Value) -> Contact {
             m.sort();
             m
         },
+        read_only: false,
     }
 }
 

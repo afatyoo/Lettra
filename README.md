@@ -48,7 +48,7 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 
 ## Not done yet
 
-The installers are not signed or notarized yet, so the system warns on first launch. JMAP servers get the full feature set. IMAP and POP3 accounts (with SMTP on port 465 or 587) cover mail, tasks and notes: no contacts, calendar, rules or vacation reply (POP3 keeps tasks and notes on this computer only). Exchange accounts have no filter rules yet, and Lettra labels stay on the device. Microsoft 365 needs modern sign-in and is not supported. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
+The installers are not signed or notarized yet, so the system warns on first launch. JMAP servers get the full feature set. IMAP and POP3 accounts (with SMTP on port 465 or 587) cover mail, tasks and notes, but no rules or vacation reply (POP3 keeps tasks and notes on this computer only). IMAP accounts get contacts and calendars over CardDAV and CalDAV; a repeating event is edited as a whole series. Exchange accounts have no filter rules yet, and Lettra labels stay on the device. Microsoft 365 needs modern sign-in and is not supported. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
 
 ## Running
 

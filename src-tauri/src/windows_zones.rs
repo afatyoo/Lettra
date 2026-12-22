@@ -463,6 +463,11 @@ pub fn windows_zone(iana: &str) -> Option<&'static str> {
     ZONES.binary_search_by(|(k, _)| (*k).cmp(iana)).ok().map(|i| ZONES[i].1)
 }
 
+/// Kebalikannya: satu zona IANA dengan jam yang sama untuk nama zona Windows (dipakai Outlook di .ics).
+pub fn iana_zone(windows: &str) -> Option<&'static str> {
+    ZONES.iter().find(|(_, w)| w.eq_ignore_ascii_case(windows.trim())).map(|(k, _)| *k)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

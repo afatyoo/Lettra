@@ -294,7 +294,12 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: b
         st.upsert_emails(&fresh)?;
     }
     let total = on_server.len() as u64;
-    let unread = s.uid_search("UNSEEN").await.map(|u| u.len() as u64).unwrap_or(0);
+    let unread = match s.uid_search("UNSEEN").await.map_err(imap_err) {
+        Ok(u) => u.len() as u64,
+        Err(Error::Rejected(_)) => 0,
+        // Koneksi putus: jangan catat folder ini sebagai selesai dengan jumlah yang salah.
+        Err(e) => return Err(e),
+    };
     if let Some(m) = mbox.highest_modseq.filter(|_| condstore) {
         db(store).set_meta(&modseq_key, &m.to_string())?;
     }
@@ -669,13 +674,16 @@ pub async fn flush(s: &mut ImapSession, store: &Db, conf: &MailConf, password: &
         if op.kind == "send" && (op.error.is_some() || !due(&op)) {
             continue;
         }
+        if crate::ops::PIM_KINDS.contains(&op.kind.as_str()) {
+            // Dikirim lewat CardDAV dan CalDAV setelah email.
+            continue;
+        }
         let id = op.payload["id"].as_str().unwrap_or_default().to_string();
         let result = if op.kind == "send" {
             crate::smtp::send_queued(s, store, conf, password, &op).await
         } else if crate::ops::EMAIL_KINDS.contains(&op.kind.as_str()) {
             execute(s, &caps, &op).await
         } else {
-            // Kontak dan acara tidak ada di akun IMAP.
             Err(Error::Rejected("Tidak tersedia untuk akun IMAP".into()))
         };
         match result {
@@ -832,13 +840,23 @@ pub async fn refresh_folders(s: &mut ImapSession, store: &Db) -> Result<(), Erro
 /// Tunggu email baru di Kotak Masuk dengan IDLE, lalu refresh. Server tanpa IDLE (dan POP3)
 /// cukup mengandalkan sync berkala.
 pub async fn idle_loop(app: tauri::AppHandle, a: std::sync::Arc<crate::account::Active>) {
+    watch(&a, || crate::commands::refresh(&app, &a)).await
+}
+
+/// Isi `idle_loop`; `changed` dipanggil saat mungkin ada email baru.
+pub(crate) async fn watch<F: std::future::Future<Output = ()>>(a: &crate::account::Active, changed: impl Fn() -> F) {
     use async_imap::extensions::idle::IdleResponse;
     use std::time::Duration;
     if a.is_pop3() || a.is_ews() {
         return;
     }
-    let mut wait = 30;
+    // Router sering membuang koneksi yang diam lebih lama dari ini tanpa memberi tahu.
+    const WAIT: Duration = Duration::from_secs(10 * 60);
+    const RETRY: u64 = 5;
+    let mut wait = RETRY;
+    let mut again = false;
     loop {
+        let start = std::time::Instant::now();
         let round = async {
             let mut s = a.imap_fresh().await?;
             let caps = s.capabilities().await.map_err(imap_err)?;
@@ -846,14 +864,22 @@ pub async fn idle_loop(app: tauri::AppHandle, a: std::sync::Arc<crate::account::
                 return Ok::<bool, Error>(false);
             }
             s.select("INBOX").await.map_err(imap_err)?;
+            // Email bisa masuk selama koneksi putus.
+            if std::mem::replace(&mut again, true) {
+                changed().await;
+            }
             loop {
                 let mut idle = s.idle();
                 idle.init().await.map_err(imap_err)?;
-                let (wait_fut, _stop) = idle.wait_with_timeout(Duration::from_secs(25 * 60));
-                let got = wait_fut.await.map_err(imap_err)?;
+                idle.as_mut().wait_up_to(Some(WAIT * 2));
+                let got = {
+                    let (wait_fut, _stop) = idle.wait_with_timeout(WAIT);
+                    wait_fut.await.map_err(imap_err)?
+                };
+                idle.as_mut().wait_up_to(None);
                 s = idle.done().await.map_err(imap_err)?;
                 if let IdleResponse::NewData(_) = got {
-                    crate::commands::refresh(&app, &a).await;
+                    changed().await;
                 }
             }
         }
@@ -863,6 +889,10 @@ pub async fn idle_loop(app: tauri::AppHandle, a: std::sync::Arc<crate::account::
             Ok(false) => return,
             Ok(true) => {}
             Err(_) => {
+                // Koneksi yang sempat bertahan lama: mulai lagi dari jeda pendek.
+                if start.elapsed() > Duration::from_secs(60) {
+                    wait = RETRY;
+                }
                 tokio::time::sleep(Duration::from_secs(wait)).await;
                 wait = (wait * 2).min(600);
             }

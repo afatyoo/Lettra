@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   IconArrowLeft, IconBold, IconDots, IconDownload, IconExternalLink, IconHeading, IconItalic, IconLink, IconList, IconListCheck, IconListNumbers,
@@ -439,6 +439,8 @@ export function Notes({ backend, accountNote, refresh, initialUid }: { backend: 
   const [view, setView] = useState<View>({ kind: "all" });
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState(false);
+  /** Naik hanya saat kelompok dipilih: daftar masuk dengan gerak, bukan tiap ketikan atau simpanan. */
+  const [turn, setTurn] = useState(0);
   const shown = useRef(store);
 
   useLayoutEffect(() => store.subscribe(redraw), [store]);
@@ -493,6 +495,7 @@ export function Notes({ backend, accountNote, refresh, initialUid }: { backend: 
   }
 
   function nav(next: View) {
+    if (JSON.stringify(next) !== JSON.stringify(view)) setTurn((n) => n + 1);
     setView(next);
     setAdding(false);
   }
@@ -539,7 +542,7 @@ export function Notes({ backend, accountNote, refresh, initialUid }: { backend: 
         {store.listError && (
           <div className="notes-alert" role="alert"><span className="error">{store.listError}</span><button className="link" onClick={() => void store.reload()}>{t("Coba lagi")}</button></div>
         )}
-        <div className="notes-scroll" role="group" aria-label={t("Daftar catatan")}>
+        <div key={turn} className={`notes-scroll ${turn ? "enter" : ""}`} role="group" aria-label={t("Daftar catatan")}>
           {unsaved.map((s) => {
             const text = htmlToText(s.html);
             const title = text.split("\n")[0];
@@ -551,8 +554,10 @@ export function Notes({ backend, accountNote, refresh, initialUid }: { backend: 
               </button>
             );
           })}
-          {!list && !store.listError && <p className="note notes-empty">{t("Memuat…")}</p>}
-          {list && rows.length === 0 && unsaved.length === 0 && <p className="note notes-empty">{query ? t("Tidak ada yang cocok.") : t("Belum ada catatan.")}</p>}
+          {!list && !store.listError && <p className="note notes-empty notes-wait">{t("Memuat…")}</p>}
+          {list && rows.length === 0 && unsaved.length === 0 && (
+            <div className="note notes-empty">{query ? <IconSearch size={30} stroke={1.3} aria-hidden /> : <IconNotes size={30} stroke={1.3} aria-hidden />}<p>{query ? t("Tidak ada yang cocok.") : t("Belum ada catatan.")}</p></div>
+          )}
           {rows.map((n) => {
             const on = current?.uid === n.uid;
             const files = n.files.some((f) => !f.cid);
@@ -567,7 +572,7 @@ export function Notes({ backend, accountNote, refresh, initialUid }: { backend: 
                 <span className="note-card-preview">{previewLine(n.text, n.title)}</span>
                 <span className="note-card-foot">
                   <time dateTime={n.updated}>{shortTime(n.updated)}</time>
-                  {failed.has(n.uid) ? <span className="note-card-failed">{t("Belum tersimpan")}</span> : n.labels.length > 0 && <span className="note-card-labels">{n.labels.join(", ")}</span>}
+                  {failed.has(n.uid) ? <span className="note-card-failed">{t("Belum tersimpan")}</span> : n.labels.length > 0 && <span className="note-card-labels">{n.labels.map((l) => <Fragment key={l}><span className="note-chip">{l}</span>{" "}</Fragment>)}</span>}
                 </span>
               </button>
             );
@@ -692,6 +697,8 @@ function NotePane({ store, session: s, labels, onClose }: { store: NoteStore; se
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  /** Ikon sematan memantul hanya setelah ditekan, tidak saat catatan dibuka. */
+  const [pinTapped, setPinTapped] = useState(false);
   const pane = useRef<HTMLDivElement>(null);
   const closeLabels = useMemo(() => () => setLabelsOpen(false), []);
 
@@ -719,7 +726,7 @@ function NotePane({ store, session: s, labels, onClose }: { store: NoteStore; se
       <div className="notes-pane" ref={pane}>
         <div className="bar">{back}</div>
         {s.loadError ? <div className="notes-alert" role="alert"><span className="error">{s.loadError}</span><button className="link" onClick={() => store.retryLoad(s)}>{t("Coba lagi")}</button></div>
-          : <p className="note notes-empty" role="status">{t("Memuat…")}</p>}
+          : <p className="note notes-empty notes-wait" role="status">{t("Memuat…")}</p>}
       </div>
     );
   }
@@ -735,11 +742,11 @@ function NotePane({ store, session: s, labels, onClose }: { store: NoteStore; se
         {back}
         <span className="notes-status">
           {s.server && <time dateTime={s.server.updated}>{t("Diubah {waktu}", { waktu: shortTime(s.server.updated) })}</time>}
-          {!s.readOnly && <span role="status">{status}</span>}
+          {!s.readOnly && <span role="status">{status && <span key={status} className={`notes-state ${s.error ? "failed" : s.running || dirty(s) ? "busy" : ""}`}>{status}</span>}</span>}
         </span>
         {!s.readOnly && <>
-          <button className={`icon-btn ${s.pinned ? "on" : ""}`} aria-pressed={s.pinned} aria-label={s.pinned ? t("Lepas sematan") : t("Sematkan")} title={s.pinned ? t("Lepas sematan") : t("Sematkan")}
-            onClick={() => { s.pinned = !s.pinned; store.change(s, true); }}>{s.pinned ? <IconPinFilled size={16} /> : <IconPin size={16} />}</button>
+          <button className={`icon-btn ${s.pinned ? "on" : ""} ${pinTapped ? "pop" : ""}`} aria-pressed={s.pinned} aria-label={s.pinned ? t("Lepas sematan") : t("Sematkan")} title={s.pinned ? t("Lepas sematan") : t("Sematkan")}
+            onClick={() => { setPinTapped(true); s.pinned = !s.pinned; store.change(s, true); }}>{s.pinned ? <IconPinFilled size={16} /> : <IconPin size={16} />}</button>
           <button className={`icon-btn ${labelsOpen ? "on" : ""}`} data-label-button aria-expanded={labelsOpen} aria-label={t("Label catatan")} title={t("Label catatan")} onClick={() => setLabelsOpen(!labelsOpen)}><IconTag size={16} /></button>
           <button className="icon-btn" aria-label={t("Hapus catatan")} title={t("Hapus catatan")} onClick={() => setConfirm(true)}><IconTrash size={16} /></button>
         </>}

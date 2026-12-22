@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { IconChevronLeft, IconChevronRight, IconClock, IconFileImport, IconMapPin, IconPlus, IconTrash, IconUsers } from "@tabler/icons-react";
+import { IconCalendar, IconChevronLeft, IconChevronRight, IconClock, IconFileImport, IconMapPin, IconPlus, IconTrash, IconUsers } from "@tabler/icons-react";
 import type { Backend, Calendar as Kalender, CalendarEvent, EventInput, Occurrence } from "../data/backend";
 import {
   dayRangeUtc, formatMonthTitle, isSameDay, minutesToDuration, monthGrid, monthRangeUtc, toDateInput, toTimeInput, weekDays, weekRangeUtc, WEEKDAYS,
@@ -10,6 +10,8 @@ import { STATUS_TEXT } from "./Invitation";
 import { locale, t } from "../i18n";
 import type { Task } from "../data/pim";
 import { tasksByDay } from "./calendarTasks";
+import { EventNotes } from "./EventNotes";
+import "./calendar.css";
 
 const TASKS_KEY = "lettra.calendarTasks";
 
@@ -33,6 +35,8 @@ function TaskChip({ task, onToggle, onOpen }: { task: Task; onToggle: (done: boo
 export type CalendarRequest = { seq: number; date?: string; draft?: { title: string; description: string } };
 
 type View = "month" | "week" | "day";
+/** Arah pindah periode, untuk animasi. Kosong saat pertama dibuka. */
+type Slide = "" | "next" | "prev" | "fade";
 const VIEW_KEY = "lettra.calendarView";
 const VIEWS: { value: View; text: string }[] = [
   { value: "month", text: "Bulan" },
@@ -87,6 +91,11 @@ export const ALERT_OPTIONS: { value: string; text: string }[] = [
 
 function hhmm(d: Date): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/** Warna kalender acara untuk calendar.css. */
+function warna(occurrence: Occurrence): React.CSSProperties {
+  return { "--ev": occurrence.color ?? "var(--accent)" } as React.CSSProperties;
 }
 
 function jam(occurrence: Occurrence): string {
@@ -146,7 +155,13 @@ function dariTeksLokal(local: string): Date {
   return Number.isNaN(d.getTime()) ? new Date() : d;
 }
 
-export function Calendar({ backend, request = null, onOpenTask }: { backend: Backend; request?: CalendarRequest | null; onOpenTask?: (uid: string) => void }) {
+/** Satu kejadian dalam seri bisa punya isi sendiri. */
+function isiKejadian(ev: CalendarEvent, o: Occurrence): string {
+  const own = (ev.overrides as Record<string, { description?: unknown }> | null | undefined)?.[o.localStart]?.description;
+  return typeof own === "string" ? own : ev.description ?? "";
+}
+
+export function Calendar({ backend, readOnly = false, invites = null, request = null, onOpenTask }: { backend: Backend; /** Tidak ada kalender yang boleh ditulis (akun IMAP). */ readOnly?: boolean; /** Lihat `calendarInvites`. */ invites?: boolean | null; request?: CalendarRequest | null; onOpenTask?: (uid: string) => void }) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [showTasks, setShowTasksState] = useState(bacaTampilTugas);
   function setShowTasks(v: boolean) {
@@ -166,6 +181,10 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
     <TaskChip key={x.uid} task={x} onToggle={(d) => centang(x.uid, d)} onOpen={() => onOpenTask?.(x.uid)} />
   ));
   const [view, setViewState] = useState<View>(bacaView);
+  const [slide, setSlide] = useState<Slide>("");
+  // Agenda baru bergerak setelah hari lain dipilih, bukan saat menu dibuka.
+  const [hariAwal] = useState(() => toDateInput(new Date()));
+  const [hariGanti, setHariGanti] = useState(false);
   const [cursor, setCursor] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [events, setEvents] = useState<Occurrence[]>([]);
   const [calendars, setCalendars] = useState<Kalender[]>([]);
@@ -182,10 +201,14 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
   const handled = useRef<number | null>(null);
 
   function setView(v: View) {
+    if (v !== view) setSlide("fade");
     setViewState(v);
     try { localStorage.setItem(VIEW_KEY, v); } catch { /* penyimpanan tidak tersedia */ }
   }
 
+  const muatan = useRef(0);
+  // Rentang yang acaranya sudah datang; sebelum itu agenda belum boleh bilang "tidak ada acara".
+  const [dimuat, setDimuat] = useState<string | null>(null);
   const range = useMemo(() => {
     if (view === "week") return weekRangeUtc(selected);
     if (view === "day") return dayRangeUtc(selected);
@@ -193,7 +216,11 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
   }, [view, selected, cursor]);
 
   const load = useCallback(() => {
-    backend.calendarRange(range.from, range.to).then(setEvents).catch((e) => setError(String(e)));
+    // Jawaban rentang lama yang datang terlambat tidak boleh menimpa rentang yang sedang dibuka.
+    const seq = ++muatan.current;
+    backend.calendarRange(range.from, range.to)
+      .then((found) => { if (seq === muatan.current) { setEvents(found); setDimuat(range.from + range.to); } })
+      .catch((e) => { if (seq === muatan.current) { setError(String(e)); setDimuat(range.from + range.to); } });
     backend.calendars().then(setCalendars).catch(() => {});
   }, [backend, range.from, range.to]);
 
@@ -245,16 +272,30 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
     return map;
   }, [events]);
 
-  const hariIni = perHari.get(toDateInput(selected)) ?? [];
+  const hariKey = toDateInput(selected);
+  const hariIni = perHari.get(hariKey) ?? [];
+  useEffect(() => { if (hariKey !== hariAwal) setHariGanti(true); }, [hariKey, hariAwal]);
 
   function pilihTanggal(d: Date) {
     setSelected(d);
     setCursor(new Date(d.getFullYear(), d.getMonth(), 1));
   }
 
+  function keHariIni() {
+    const n = new Date();
+    // Bergerak hanya bila periodenya memang berganti.
+    const asal = view === "month" ? cursor : days[0];
+    const tujuan = view === "month" ? new Date(n.getFullYear(), n.getMonth(), 1) : view === "week" ? weekDays(n)[0] : new Date(n.getFullYear(), n.getMonth(), n.getDate());
+    if (!isSameDay(asal, tujuan)) setSlide(tujuan > asal ? "next" : "prev");
+    pilihTanggal(n);
+  }
+
   function geser(langkah: number) {
+    setSlide(langkah > 0 ? "next" : "prev");
     if (view === "month") {
-      setCursor(new Date(cursor.getFullYear(), cursor.getMonth() + langkah, 1));
+      // Hari yang dipilih ikut pindah, supaya agenda di kanan selalu dari bulan yang sedang dimuat.
+      const akhir = new Date(cursor.getFullYear(), cursor.getMonth() + langkah + 1, 0).getDate();
+      pilihTanggal(new Date(cursor.getFullYear(), cursor.getMonth() + langkah, Math.min(selected.getDate(), akhir)));
       return;
     }
     const hari = view === "week" ? 7 : 1;
@@ -302,7 +343,7 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
       pilihTanggal(dariTeksLokal(request.date));
       if (view === "month") setView("day");
     }
-    if (request.draft) {
+    if (request.draft && !readOnly) {
       const now = new Date();
       const jamBerikut = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours() + 1, 0);
       setForm({ ...formBaru(jamBerikut), title: request.draft.title, description: request.draft.description.slice(0, 2000) });
@@ -341,7 +382,7 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
     // Exchange: peserta yang belum dimuat tidak boleh diubah, supaya yang ada tidak tertimpa.
     const own = ev.attendeesLoaded !== false && (!ev.organizerEmail || ev.organizerEmail.toLowerCase() === backend.account.toLowerCase());
     const when = {
-      allDay: occurrence.allDay,
+      allDay: ev.allDay ?? occurrence.allDay,
       startDate: start.slice(0, 10),
       startTime: start.slice(11, 16),
       endDate: end.slice(0, 10),
@@ -353,7 +394,8 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
     setForm({
       ...when,
       id: occurrence.eventId,
-      title: occurrence.title,
+      // Kejadian yang diklik bisa punya judul sendiri; form mengubah serinya.
+      title: ev.title ?? occurrence.title,
       location: ev.location ?? "",
       description: ev.description ?? "",
       calendarId: occurrence.calendarId,
@@ -471,36 +513,41 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
 
   const peserta = (detailEvent?.participants ?? []).filter((p) => p.email);
   // Menghapus rapat buatan sendiri membatalkannya untuk peserta. Rapat yang sudah lewat tidak perlu dibatalkan.
-  const batal = !!detail && peserta.some((p) => p.role !== "owner")
+  const batal = !!detail && invites !== false && peserta.some((p) => p.role !== "owner")
     && (detailEvent?.organizerEmail ?? "").toLowerCase() === backend.account.toLowerCase()
     && (detail.recurring || new Date(detail.endUtc).getTime() > Date.now());
+
+  // Kalender orang lain yang dibagikan bisa hanya untuk dibaca.
+  const tetap = readOnly || calendars.find((c) => c.id === detail?.calendarId)?.canWrite === false;
+  const undang = !!form && form.canEditAttendees && invites !== false;
 
   return (
     <section className="calendar" aria-label={t("Kalender")}>
       <div className="cal-main">
         <div className="bar">
-          <button className="btn-line" onClick={() => { const n = new Date(); setCursor(new Date(n.getFullYear(), n.getMonth(), 1)); setSelected(n); }}>{t("Hari ini")}</button>
+          <button className="btn-line" onClick={keHariIni}>{t("Hari ini")}</button>
           <button className="icon-btn" aria-label={t("{unit} sebelumnya", { unit })} onClick={() => geser(-1)}><IconChevronLeft size={17} /></button>
           <button className="icon-btn" aria-label={t("{unit} berikutnya", { unit })} onClick={() => geser(1)}><IconChevronRight size={17} /></button>
-          <h2 className="cal-title">{judul}</h2>
+          <h2 key={judul} className={`cal-title ${slide && "cal-slide fade"}`} title={judul}>{judul}</h2>
           <span className="grow" />
-          <div className="cal-views" role="group" aria-label={t("Tampilan")}>
+          <div className="cal-views cal-seg" role="group" aria-label={t("Tampilan")} style={{ "--seg": VIEWS.findIndex((v) => v.value === view) } as React.CSSProperties}>
             {VIEWS.map((v) => (
               <button key={v.value} className={view === v.value ? "on" : ""} aria-pressed={view === v.value} onClick={() => setView(v.value)}>{t(v.text)}</button>
             ))}
           </div>
           <button className={`btn-line cal-task-filter ${showTasks ? "on" : ""}`} aria-pressed={showTasks} title={t("Tampilkan tugas")} onClick={() => setShowTasks(!showTasks)}>{t("Tugas")}</button>
-          <button className="icon-btn" aria-label={t("Impor .ics")} title={t("Impor .ics")} disabled={busy} onClick={() => fileRef.current?.click()}><IconFileImport size={17} /></button>
+          {!readOnly && <><button className="icon-btn" aria-label={t("Impor .ics")} title={t("Impor .ics")} disabled={busy} onClick={() => fileRef.current?.click()}><IconFileImport size={17} /></button>
           <input ref={fileRef} type="file" accept=".ics,text/calendar" hidden data-testid="ics-input"
             onChange={(e) => { const f = e.target.files?.[0]; if (f) void impor(f); }} />
-          <button className="btn-dark" onClick={() => { setForm(formBaru()); setError(""); }}><IconPlus size={15} /> {" "}{t("Acara baru")}</button>
+          <button className="btn-dark" onClick={() => { setForm(formBaru()); setError(""); }}><IconPlus size={15} /> {" "}{t("Acara baru")}</button></>}
         </div>
         {error && !form && !detail && <p className="error" role="alert">{error}</p>}
         {notice && <p className="note" role="status">{notice}</p>}
         {view === "month" ? (
           <>
             <div className="cal-weekdays">{WEEKDAYS.map((d) => <span key={d}>{t(d)}</span>)}</div>
-            <div className="cal-grid">
+            <div className="cal-frame">
+            <div key={toDateInput(cursor)} className={`cal-grid cal-slide ${slide}`}>
               {grid.map((day) => {
                 const list = perHari.get(toDateInput(day)) ?? [];
                 const luar = day.getMonth() !== cursor.getMonth();
@@ -518,7 +565,7 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
                     {chips(day).slice(0, 3)}
                     {chips(day).length > 3 && <span className="cal-more">+{chips(day).length - 3} {" "}{t("tugas")}</span>}
                     {list.slice(0, 3).map((occurrence) => (
-                      <span key={`${occurrence.eventId}-${occurrence.localStart}`} className="cal-chip"
+                      <span key={`${occurrence.eventId}-${occurrence.localStart}`} className="cal-chip" style={warna(occurrence)}
                         role="button" tabIndex={0}
                         onClick={(e) => { e.stopPropagation(); bukaDetail(occurrence); }}
                         onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); bukaDetail(occurrence); } }}>
@@ -532,19 +579,23 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
                 );
               })}
             </div>
+            </div>
           </>
         ) : (
-          <WeekView days={days} events={events} onOpen={bukaDetail} taskCells={days.map((d) => { const c = chips(d); return c.length ? c : null; })}
-            onSlot={(start) => { setForm(formBaru(start)); setError(""); }} />
+          <WeekView slide={slide} days={days} events={events} onOpen={bukaDetail} taskCells={days.map((d) => { const c = chips(d); return c.length ? c : null; })}
+            onSlot={(start) => { if (readOnly) return; setForm(formBaru(start)); setError(""); }} />
         )}
       </div>
 
       <aside className="cal-agenda" aria-label={t("Agenda hari terpilih")}>
         <h3>{selected.toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</h3>
+        <div key={hariKey} className={`cal-agenda-day ${hariGanti || hariAwal !== hariKey ? "ganti" : ""}`}>
         {chips(selected).length > 0 && <div className="cal-agenda-tasks" aria-label={t("Tugas")}>{chips(selected)}</div>}
-        {hariIni.length === 0 && <p className="note">{t("Tidak ada acara.")}</p>}
+        {hariIni.length === 0 && dimuat === range.from + range.to && (chips(selected).length > 0
+          ? <p className="note">{t("Tidak ada acara.")}</p>
+          : <div className="cal-empty"><IconCalendar size={30} stroke={1.4} aria-hidden="true" /><p className="note">{t("Tidak ada acara.")}</p></div>)}
         {hariIni.map((occurrence) => (
-          <button key={`${occurrence.eventId}-${occurrence.localStart}`} className="cal-agenda-item" onClick={() => bukaDetail(occurrence)}>
+          <button key={`${occurrence.eventId}-${occurrence.localStart}`} className="cal-agenda-item" style={warna(occurrence)} onClick={() => bukaDetail(occurrence)}>
             <span className="cal-dot" style={{ background: occurrence.color ?? "var(--accent)" }} />
             <span>
               <b>{occurrence.title}</b>
@@ -552,14 +603,15 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
             </span>
           </button>
         ))}
+        </div>
       </aside>
 
       {detail && (
         <div className="overlay" onClick={() => setDetail(null)}>
           <div className="cal-dialog" role="dialog" aria-modal="true" aria-label={t("Rincian acara")} onClick={(e) => e.stopPropagation()}>
-            <h3>{detail.title}</h3>
+            <h3><span className="cal-dot" style={{ background: detail.color ?? "var(--accent)" }} />{detail.title}</h3>
             <p className="cal-line"><IconClock size={14} /> {rentangTeks(detail)}</p>
-            {detailEvent?.location && <p className="cal-line"><IconMapPin size={14} /> {detailEvent.location}</p>}
+            {(detail.location ?? detailEvent?.location) && <p className="cal-line"><IconMapPin size={14} /> {detail.location ?? detailEvent?.location}</p>}
             {peserta.length > 0 && (
               <div className="cal-people" aria-label={t("Peserta")}>
                 <p className="cal-line"><IconUsers size={14} /> {" "}{t("Peserta")}</p>
@@ -573,15 +625,19 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
                 </ul>
               </div>
             )}
-            {detail.recurring && <p className="note">{t("Perubahan berlaku untuk seluruh seri.")}</p>}
+            {detailEvent && <EventNotes key={detail.eventId + detail.localStart} backend={backend} description={isiKejadian(detailEvent, detail)} />}
+            {detailEvent?.descriptionLoaded === false && <p className="note">{t("Isi acara belum termuat dari server. Coba sinkronkan lagi.")}</p>}
+            {tetap && detailEvent?.rulesPartial && <p className="note">{t("Pengulangan acara ini belum sepenuhnya didukung, jadi sebagian jadwalnya mungkin tidak tampil.")}</p>}
+            {!tetap && detail.recurring && <p className="note">{t("Perubahan berlaku untuk seluruh seri.")}</p>}
             {error && <p className="error" role="alert">{error}</p>}
             <div className="cal-dialog-foot">
-              <button className="btn-line" disabled={busy} onClick={() => void ubah(detail)}>{t("Ubah")}</button>
-              {confirm ? (
+              {!tetap && <button className="btn-line" disabled={busy} onClick={() => void ubah(detail)}>{t("Ubah")}</button>}
+              {tetap ? <span className="note">{t("Hanya bisa dibaca")}</span> : confirm ? (
                 <>
                   <span className="note">{batal ? t("Kabari peserta bahwa rapat ini batal?") : t("Yakin hapus?")}</span>
                   <button className="btn-line danger" disabled={busy} onClick={() => void hapus(detail, batal)}>{batal ? t("Hapus dan kabari") : t("Ya, hapus")}</button>
-                  {batal && <button className="btn-line" disabled={busy} onClick={() => void hapus(detail, false)}>{t("Hapus tanpa mengabari")}</button>}
+                  {/* Server CalDAV selalu mengabari bila satu kejadian dari seri dihapus. */}
+                  {batal && !(invites && detailEvent?.seriesPart) && <button className="btn-line" disabled={busy} onClick={() => void hapus(detail, false)}>{t("Hapus tanpa mengabari")}</button>}
                   <button className="btn-line" onClick={() => setConfirm(false)}>{t("Batal")}</button>
                 </>
               ) : (
@@ -647,7 +703,7 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
             </div>
             <div className="field">
               <label htmlFor="ev-people">{t("Peserta")}</label>
-              <input id="ev-people" list="ev-people-list" value={form.attendees} disabled={!form.canEditAttendees}
+              <input id="ev-people" list="ev-people-list" value={form.attendees} disabled={!undang}
                 placeholder={t("alamat@contoh.co.id, dipisah koma")}
                 onChange={(e) => setForm({ ...form, attendees: e.target.value })} />
               <datalist id="ev-people-list">
@@ -657,7 +713,7 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
                 })}
               </datalist>
             </div>
-            <p className="note cal-hint">{tellsPeople(form) ? t("Semua peserta akan dikirimi perubahan jam atau tempat ini.") : form.canEditAttendees ? t("Server yang akan mengirim undangan.") : form.original?.attendeesMissing ? t("Peserta belum berhasil dimuat, jadi belum bisa diubah.") : t("Peserta diatur oleh penyelenggara.")}</p>
+            <p className="note cal-hint">{invites === false ? t("Server ini tidak mengirim undangan, jadi peserta tidak bisa diatur dari sini.") : invites && form.original && form.canEditAttendees && form.attendees.trim() ? t("Server mengabari semua peserta setiap kali acara ini diubah, termasuk judulnya.") : tellsPeople(form) ? t("Semua peserta akan dikirimi perubahan jam atau tempat ini.") : form.canEditAttendees ? t("Server yang akan mengirim undangan.") : form.original?.attendeesMissing ? t("Peserta belum berhasil dimuat, jadi belum bisa diubah.") : t("Peserta diatur oleh penyelenggara.")}</p>
             <div className="field">
               <label htmlFor="ev-desc">{t("Deskripsi")}</label>
               <textarea id="ev-desc" rows={3} value={form.description} disabled={form.original?.loaded === false}

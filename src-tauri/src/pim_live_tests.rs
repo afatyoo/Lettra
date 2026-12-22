@@ -26,11 +26,15 @@ fn jmap(dir: &std::path::Path) -> Arc<Active> {
     for_test(dir, account, &var("LETTRA_LIVE_PASS"))
 }
 
-fn imap(dir: &std::path::Path) -> Arc<Active> {
+pub fn imap(dir: &std::path::Path) -> Arc<Active> {
+    imap_on(dir, port("LETTRA_LIVE_IMAPS_PORT", 1993))
+}
+
+pub fn imap_on(dir: &std::path::Path, incoming: u16) -> Arc<Active> {
     // Server uji memakai sertifikat buatan sendiri: dipercaya lewat pin, seperti pilihan pengguna di aplikasi.
     let pin = std::env::var("LETTRA_LIVE_CERT").ok();
     let server = |port| ServerConf { host: "127.0.0.1".into(), port, security: Security::Tls, username: var("LETTRA_LIVE_USER"), pinned_cert: pin.clone() };
-    let mail = MailConf { protocol: Protocol::Imap, incoming: server(port("LETTRA_LIVE_IMAPS_PORT", 1993)), smtp: server(1465), pop_delete: false, ews_url: None };
+    let mail = MailConf { protocol: Protocol::Imap, incoming: server(incoming), smtp: server(1465), pop_delete: false, ews_url: None };
     let account = Account { email: var("LETTRA_LIVE_USER"), server: http().parse().unwrap(), mail: Some(mail) };
     for_test(dir, account, &var("LETTRA_LIVE_PASS"))
 }
@@ -309,6 +313,53 @@ async fn pim_live_kalender() {
     flush().await;
 }
 
+/// Satu kejadian dari seri yang dipindah, diganti judulnya, dan ditambah dari aplikasi lain, tampil apa adanya.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_kejadian_khusus() {
+    use crate::calendar::{self, EventInput};
+    let dir = tempfile::tempdir().unwrap();
+    let a = jmap(dir.path());
+    let s = a.session().await.unwrap();
+    calendar::sync(&s, &a.db).await.unwrap();
+    let cal = a.db.lock().unwrap().calendars().unwrap()[0].id.clone();
+    let title = format!("Uji seri {}", chrono::Utc::now().timestamp_millis());
+    let base = serde_json::json!({ "calendarId": cal, "title": title, "start": "2027-01-04T09:00:00", "timeZone": "Asia/Jakarta", "duration": "PT1H", "allDay": false, "repeat": "daily", "repeatCount": 4 });
+    let account = s.account_for("urn:ietf:params:jmap:calendars").unwrap().to_string();
+    let input: EventInput = serde_json::from_value(base.clone()).unwrap();
+    let id = calendar::save(&s, &a.db, &account, &input).await.unwrap().id;
+    let over = serde_json::json!({
+        "2027-01-05T09:00:00": { "start": "2027-01-05T15:00:00", "duration": "PT30M", "title": "Pindah" },
+        "2027-01-06T09:00:00": { "excluded": true },
+        "2027-01-10T10:00:00": { "title": "Tambahan" },
+    });
+    let r = s.call("CalendarEvent/set", serde_json::json!({ "accountId": account, "update": { &id: { "recurrenceOverrides": over } } })).await.unwrap();
+    assert!(r["notUpdated"].as_object().is_none_or(|m| m.is_empty()), "{r}");
+    let seen = || {
+        let e = a.db.lock().unwrap().event(&id).unwrap().unwrap();
+        crate::recurrence::expand(&e, "2027-01-01T00:00:00Z".parse().unwrap(), "2027-02-01T00:00:00Z".parse().unwrap())
+            .into_iter()
+            .map(|o| (o.title.replace(&title, "Seri"), o.start_utc, o.end_utc))
+            .collect::<Vec<_>>()
+    };
+    let row = |t: &str, s: &str, e: &str| (t.to_string(), format!("2027-01-{s}:00Z"), format!("2027-01-{e}:00Z"));
+    let want = [
+        row("Seri", "04T02:00", "04T03:00"),
+        row("Pindah", "05T08:00", "05T08:30"),
+        row("Seri", "07T02:00", "07T03:00"),
+        row("Tambahan", "10T03:00", "10T04:00"),
+    ];
+    calendar::sync(&s, &a.db).await.unwrap();
+    assert_eq!(seen(), want);
+    // Mengganti judul seri dari Lettra tidak menghapus perubahan per kejadian.
+    let mut again = base;
+    again.as_object_mut().unwrap().extend(serde_json::json!({ "id": id, "title": format!("{title} ubah"), "recurrence": "keep" }).as_object().unwrap().clone());
+    calendar::save(&s, &a.db, &account, &serde_json::from_value(again).unwrap()).await.unwrap();
+    let got = seen();
+    assert_eq!(got.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["Seri ubah", "Pindah", "Seri ubah", "Tambahan"]);
+    s.call("CalendarEvent/set", serde_json::json!({ "accountId": account, "destroy": [id] })).await.unwrap();
+}
+
 /// Sinkron email IMAP berulang saat isi folder berubah. Di beta.6 sampai beta.10 sinkron kedua macet
 /// selamanya, jadi jalannya di thread sendiri: kunci yang macet menahan thread dan batas waktu tokio tidak pernah tiba.
 #[test]
@@ -507,4 +558,387 @@ async fn pim_live_undangan_jmap() {
     input.calendar_id = calendar.as_str().unwrap().into();
     crate::calendar::save(&s, &a.db, &account, &input).await.unwrap();
     old.expect(1, "", "acara lama").await;
+}
+
+/// Kalender dan kontak akun IMAP lewat CalDAV dan CardDAV.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_dav() {
+    let d = tempfile::tempdir().unwrap();
+    let a = imap(d.path());
+    let (user, pass) = (var("LETTRA_LIVE_USER"), var("LETTRA_LIVE_PASS"));
+    let web = reqwest::Client::new();
+    let send = async |method: &str, path: &str, body: String, kind: &str| {
+        let r = web.request(method.parse().unwrap(), format!("{}{path}", http())).basic_auth(&user, Some(&pass)).header("Content-Type", kind).body(body).send().await.unwrap();
+        // Kalender di Nextcloud boleh menolak tugas (VTODO).
+        assert!(r.status().is_success() || path.contains("/tugas-"), "{method} {path}: {}", r.status());
+    };
+    // Alamat http ke loopback harus diisi sendiri; pencarian otomatis hanya memakai https.
+    crate::dav::configure(&a, &http(), "", None).unwrap();
+    let st = crate::dav::restart(&a).await.unwrap();
+    assert!(st.calendar.is_some() && st.contacts.is_some() && st.ask.is_none() && !st.refused, "{st:?}");
+    let cals = a.db.lock().unwrap().calendars().unwrap();
+    assert!(cals.iter().any(|c| c.is_default && c.can_write));
+
+    let stamp = chrono::Utc::now().timestamp_millis();
+    let (cal, card) = (cals.iter().find(|c| c.is_default).unwrap().id.clone(), a.db.lock().unwrap().meta("defaultAddressBook").unwrap().unwrap());
+    let ics = |uid: &str, body: &str| format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//uji//ID\r\n{}END:VCALENDAR\r\n", body.replace("UID", &format!("UID:{uid}-{stamp}")).replace('\n', "\r\n"));
+    let seri = |title: &str| ics("seri", &format!("BEGIN:VEVENT\nUID\nDTSTAMP:20261222T000000Z\nDTSTART;TZID=Asia/Jakarta:20270104T090000\nDURATION:PT1H\nSUMMARY:{title}\nRRULE:FREQ=DAILY;COUNT=3\nEND:VEVENT\nBEGIN:VEVENT\nUID\nDTSTAMP:20261222T000000Z\nRECURRENCE-ID;TZID=Asia/Jakarta:20270105T090000\nDTSTART;TZID=Asia/Jakarta:20270105T150000\nDURATION:PT1H\nSUMMARY:{title} pindah\nEND:VEVENT\n"));
+    let path = |n: &str| format!("{cal}{n}-{stamp}.ics");
+    send("PUT", &path("seri"), seri("Seri & <uji>"), "text/calendar").await;
+    send("PUT", &path("tugas"), ics("tugas", "BEGIN:VTODO\nUID\nDTSTAMP:20261222T000000Z\nSUMMARY:Bukan acara\nEND:VTODO\n"), "text/calendar").await;
+    // Lebih dari satu bagian permintaan.
+    for n in 0..60 {
+        send("PUT", &path(&format!("b{n}")), ics(&format!("b{n}"), &format!("BEGIN:VEVENT\nUID\nDTSTAMP:20261222T000000Z\nDTSTART:20270201T020000Z\nDURATION:PT30M\nSUMMARY:Banyak {n}\nEND:VEVENT\n")), "text/calendar").await;
+    }
+    let vcf = format!("{card}k-{stamp}.vcf");
+    send("PUT", &vcf, format!("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:k-{stamp}\r\nFN:Budi Uji\r\nN:Uji;Budi;;;\r\nEMAIL;TYPE=WORK:budi{stamp}@contoh.test\r\nEND:VCARD\r\n"), "text/vcard").await;
+
+    let titles = || {
+        let mut v: Vec<String> = a.db.lock().unwrap().events().unwrap().into_iter().filter(|e| e.uid.ends_with(&stamp.to_string())).map(|e| e.title).collect();
+        v.sort();
+        v
+    };
+    crate::dav::sync(&a, &st).await.unwrap();
+    let got = titles();
+    assert_eq!(got.len(), 62, "{got:?}");
+    assert_eq!(got[60..], ["Seri & <uji>", "Seri & <uji> pindah"]);
+    let contact = || a.db.lock().unwrap().contacts(None).unwrap().into_iter().find(|c| c.uid == format!("k-{stamp}"));
+    let c = contact().expect("kontak masuk");
+    assert_eq!((c.name.as_str(), c.emails[0].value.clone(), c.emails[0].label.as_deref()), ("Budi Uji", format!("budi{stamp}@contoh.test"), Some("work")));
+
+    // Diubah dan dihapus dari aplikasi lain; kejadian yang dipindah tidak lagi ada di versi baru.
+    let single = ics("seri", "BEGIN:VEVENT\nUID\nDTSTAMP:20261222T000000Z\nDTSTART;TZID=Asia/Jakarta:20270104T090000\nDURATION:PT1H\nSUMMARY:Seri baru\nEND:VEVENT\n");
+    send("PUT", &path("seri"), single, "text/calendar").await;
+    for n in 0..60 {
+        send("DELETE", &path(&format!("b{n}")), String::new(), "text/calendar").await;
+    }
+    send("DELETE", &vcf, String::new(), "text/vcard").await;
+    crate::dav::sync(&a, &st).await.unwrap();
+    assert_eq!(titles(), ["Seri baru"]);
+    assert!(contact().is_none());
+    send("DELETE", &path("seri"), String::new(), "text/calendar").await;
+    send("DELETE", &path("tugas"), String::new(), "text/calendar").await;
+    crate::dav::sync(&a, &st).await.unwrap();
+    assert!(titles().is_empty());
+}
+
+/// Kontak akun IMAP lewat antrean: buat, ubah dari dua tempat, gabung, impor, grup, dan hapus.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_dav_kontak() {
+    use crate::commands::{import_vcards, merge_queued, queue_delete, queue_save};
+    use crate::contacts::Contact;
+    let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, other) = (imap(d1.path()), imap(d2.path()));
+    for x in [&a, &other] {
+        crate::dav::configure(x, &http(), "", None).unwrap();
+        crate::dav::restart(x).await.unwrap();
+        assert!(crate::dav::contacts_writable(x));
+    }
+    let stamp = chrono::Utc::now().timestamp_millis();
+    let mail = |n: &str| format!("{n}.{stamp}@contoh.test");
+    let list = |x: &Active| -> Vec<Contact> {
+        let mut v: Vec<Contact> = x.db.lock().unwrap().contacts(None).unwrap().into_iter().filter(|c| c.name.ends_with(&stamp.to_string())).collect();
+        v.sort_by(|a, b| a.name.cmp(&b.name));
+        v
+    };
+    let get = |x: &Active, n: &str| list(x).into_iter().find(|c| c.name.starts_with(n)).unwrap_or_else(|| panic!("{n} tidak ada: {:?}", list(x)));
+    let round = async |x: &Active| {
+        x.db.lock().unwrap().set_meta("dav.round", "0").unwrap();
+        crate::dav::refresh(x).await
+    };
+    let ok = async |x: &Active| assert_eq!(round(x).await, Vec::<String>::new());
+    let save = |x: &Active, v: serde_json::Value| queue_save(x, "contact_save", v).unwrap();
+    let edited = |c: &Contact, extra: serde_json::Value| {
+        let mut v = serde_json::json!({ "id": c.id, "name": c.name, "emails": c.emails, "phones": c.phones, "organization": c.organization, "kind": c.kind, "members": c.members });
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        v
+    };
+    let values = |c: &Contact| c.emails.iter().map(|e| e.value.split('.').next().unwrap().to_string()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(" ");
+
+    // Baru, lalu disunting lagi sebelum sempat terkirim.
+    let temp = save(&a, serde_json::json!({ "name": format!("Budi {stamp}"), "emails": [{ "value": mail("b1"), "label": "work" }] }));
+    save(&a, serde_json::json!({ "id": temp, "name": format!("Budi {stamp}"), "emails": [{ "value": mail("b1"), "label": "work" }], "phones": [{ "value": "+62 811", "label": "private" }], "organization": "PT Contoh; Jaya" }));
+    ok(&a).await;
+    ok(&other).await;
+    let c = get(&other, "Budi");
+    assert_eq!((c.organization.as_str(), c.phones[0].value.as_str(), c.emails[0].label.as_deref(), c.read_only), ("PT Contoh; Jaya", "+62 811", Some("work"), false));
+    assert_eq!((list(&a).len(), get(&a, "Budi").id), (1, c.id.clone()));
+
+    // Dua perangkat mengubah bagian berbeda dari kontak yang sama.
+    save(&other, edited(&c, serde_json::json!({ "emails": [{ "value": mail("b1"), "label": "work" }, { "value": mail("b2"), "label": "private" }] })));
+    ok(&other).await;
+    save(&a, edited(&get(&a, "Budi"), serde_json::json!({ "organization": "PT Baru", "emails": [{ "value": mail("b1"), "label": "work" }, { "value": mail("b3"), "label": null }] })));
+    ok(&a).await;
+    let c = get(&a, "Budi");
+    assert_eq!((c.organization.as_str(), values(&c).as_str()), ("PT Baru", "b1 b2 b3"));
+
+    // Bagian yang sama diubah berbeda: isi server menang dan pengguna diberi tahu.
+    ok(&other).await;
+    save(&other, edited(&get(&other, "Budi"), serde_json::json!({ "organization": "PT Dari Sana" })));
+    ok(&other).await;
+    save(&a, edited(&c, serde_json::json!({ "organization": "PT Dari Sini" })));
+    let told = round(&a).await;
+    assert!(told.len() == 1 && told[0].contains("tempat lain"), "{told:?}");
+    assert_eq!(get(&a, "Budi").organization, "PT Dari Sana");
+
+    // Impor membawa bagian yang tidak ditampilkan, dan menyunting tidak menghilangkannya.
+    let vcf = format!("BEGIN:VCARD\r\nVERSION:3.0\r\nN:{stamp};Sari;;;\r\nFN:Sari {stamp}\r\nEMAIL;TYPE=WORK:{}\r\nNOTE:Catatan rahasia\r\nX-UJI-LAIN:tetap\r\nEND:VCARD\r\n", mail("s1"));
+    let r = import_vcards(&a, vcf.as_bytes()).unwrap();
+    assert_eq!((r.created, r.skipped), (1, 0));
+    ok(&a).await;
+    assert_eq!(import_vcards(&a, vcf.as_bytes()).unwrap().skipped, 1);
+    save(&a, edited(&get(&a, "Sari"), serde_json::json!({ "organization": "PT Sari" })));
+    ok(&a).await;
+    let sari = get(&a, "Sari");
+    let raw = reqwest::Client::new().get(format!("{}{}", http(), sari.id)).basic_auth(var("LETTRA_LIVE_USER"), Some(var("LETTRA_LIVE_PASS"))).send().await.unwrap().text().await.unwrap();
+    assert!(raw.contains("Catatan rahasia") && raw.to_uppercase().contains("X-UJI-LAIN") && raw.contains("PT Sari"), "{raw}");
+
+    // Berkas versi 2.1 diterima server setelah ditulis ulang.
+    let old = format!("BEGIN:VCARD\r\nVERSION:2.1\r\nN;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:{stamp};Jos=C3=A9;;;\r\nTEL;CELL:0811\r\nEMAIL;INTERNET;WORK:{}\r\nEND:VCARD\r\n", mail("j1"));
+    assert_eq!(import_vcards(&a, old.as_bytes()).unwrap().created, 1);
+    ok(&a).await;
+    ok(&other).await;
+    let jose = get(&other, "José");
+    assert_eq!((jose.phones[0].value.as_str(), jose.emails[0].label.as_deref()), ("0811", Some("work")));
+    queue_delete(&a, "contact_save", "contact_delete", serde_json::json!({ "id": jose.id })).unwrap();
+    ok(&a).await;
+
+    // Grup.
+    save(&a, serde_json::json!({ "name": format!("Tim {stamp}"), "kind": "group", "members": [get(&a, "Budi").uid] }));
+    ok(&a).await;
+    save(&a, edited(&get(&a, "Tim"), serde_json::json!({ "members": [sari.uid] })));
+    ok(&a).await;
+    ok(&other).await;
+    let g = get(&other, "Tim");
+    assert_eq!((g.kind.as_str(), g.members), ("group", vec![sari.uid.clone()]));
+
+    // Gabung, lalu hapus. Yang sudah dihapus di tempat lain tidak menjadi masalah.
+    merge_queued(&a, &sari.id, &[get(&a, "Budi").id]).unwrap();
+    assert_eq!(list(&a).len(), 2);
+    ok(&a).await;
+    ok(&other).await;
+    assert_eq!((list(&other).len(), values(&get(&other, "Sari")).as_str()), (2, "b1 b2 b3 s1"));
+    let gone = get(&other, "Sari");
+    for x in [&a, &other] {
+        for c in list(x) {
+            queue_delete(x, "contact_save", "contact_delete", serde_json::json!({ "id": c.id })).unwrap();
+        }
+    }
+    ok(&a).await;
+    ok(&other).await;
+    assert!(list(&a).is_empty() && list(&other).is_empty());
+    // Menyunting kontak yang sudah tidak ada: ditolak dengan jelas dan tidak muncul lagi.
+    other.db.lock().unwrap().upsert_contacts(std::slice::from_ref(&gone)).unwrap();
+    save(&other, edited(&gone, serde_json::json!({ "organization": "x" })));
+    let told = round(&other).await;
+    assert!(told.len() == 1 && told[0].contains("sudah dihapus"), "{told:?}");
+    assert!(list(&other).is_empty() && other.db.lock().unwrap().ops().unwrap().is_empty());
+}
+
+/// Acara akun IMAP lewat antrean: buat, ubah dari dua tempat, seri, satu kejadian, pindah kalender, impor, hapus.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_dav_acara() {
+    use crate::calendar::Event;
+    use crate::commands::{queue_delete, queue_save};
+    use serde_json::{json, Value};
+    let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, other) = (imap(d1.path()), imap(d2.path()));
+    let stamp = chrono::Utc::now().timestamp_millis();
+    let web = reqwest::Client::new();
+    let call = async |method: &str, path: &str, body: &str| {
+        let r = web.request(method.parse().unwrap(), format!("{}{path}", http())).basic_auth(var("LETTRA_LIVE_USER"), Some(var("LETTRA_LIVE_PASS"))).body(body.to_string()).send().await.unwrap();
+        (r.status(), r.text().await.unwrap())
+    };
+    for x in [&a, &other] {
+        crate::dav::configure(x, &http(), "", None).unwrap();
+        crate::dav::restart(x).await.unwrap();
+        assert!(crate::dav_events::writable(x));
+    }
+    let cal = a.db.lock().unwrap().calendars().unwrap().into_iter().find(|c| c.is_default).unwrap().id;
+    // Kalender kedua, untuk pindah.
+    let second = format!("{}/uji-{stamp}/", cal.trim_end_matches('/').rsplit_once('/').unwrap().0);
+    let (made, text) = call("MKCALENDAR", &second, "").await;
+    assert!(made.is_success(), "{made} {text}");
+
+    let list = |x: &Active| -> Vec<Event> {
+        let mut v: Vec<Event> = x.db.lock().unwrap().events().unwrap().into_iter().filter(|e| e.title.ends_with(&stamp.to_string())).collect();
+        v.sort_by(|a, b| (&a.title, &a.id).cmp(&(&b.title, &b.id)));
+        v
+    };
+    let get = |x: &Active, n: &str| list(x).into_iter().find(|e| e.title.starts_with(n)).unwrap_or_else(|| panic!("{n} tidak ada: {:?}", list(x)));
+    let round = async |x: &Active| {
+        x.db.lock().unwrap().set_meta("dav.round", "0").unwrap();
+        crate::dav::refresh(x).await
+    };
+    let ok = async |x: &Active| assert_eq!(round(x).await, Vec::<String>::new());
+    let base = |title: &str| json!({ "calendarId": cal, "title": format!("{title} {stamp}"), "description": "Isi, satu\ndua", "location": "Ruang 1", "start": "2027-01-05T09:00:00", "timeZone": "Asia/Jakarta", "duration": "PT1H", "allDay": false, "repeat": "none", "alertMinutes": 15 });
+    let edited = |e: &Event, extra: Value| {
+        let mut v = json!({ "id": e.id, "calendarId": e.calendar_id, "title": e.title, "description": e.description, "location": e.location, "start": e.start, "timeZone": e.time_zone, "duration": e.duration, "allDay": e.all_day, "repeat": "none", "recurrence": "keep", "rules": e.rules, "excluded": e.excluded, "alertChanged": false });
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        v
+    };
+    let save = |x: &Active, v: Value| queue_save(x, "event_save", v).unwrap();
+    let delete = |x: &Active, id: &str| queue_delete(x, "event_save", "event_delete", json!({ "id": id, "notify": false })).unwrap();
+    let starts = |x: &Active| {
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+        let mut v: Vec<String> = list(x).iter().flat_map(|e| crate::recurrence::expand(e, at("2027-01-01T00:00:00Z"), at("2027-03-01T00:00:00Z"))).map(|o| format!("{} {}", o.start_utc, o.title.split(' ').next().unwrap())).collect();
+        v.sort();
+        v
+    };
+
+    // Baru, disunting sebelum terkirim.
+    let temp = save(&a, base("Rapat"));
+    let mut again = base("Rapat");
+    (again["id"], again["duration"]) = (json!(temp), json!("PT90M"));
+    save(&a, again);
+    ok(&a).await;
+    ok(&other).await;
+    let e = get(&other, "Rapat");
+    assert_eq!((e.start.as_str(), e.duration.as_str(), e.time_zone.as_deref(), e.description.as_str(), e.location.as_str(), e.alerts.len()), ("2027-01-05T09:00:00", "PT90M", Some("Asia/Jakarta"), "Isi, satu\ndua", "Ruang 1", 1));
+    assert_eq!((list(&a).len(), get(&a, "Rapat").id), (1, e.id.clone()));
+
+    // Aplikasi lain menambah data yang tidak dikenal; dua perangkat mengubah bagian berbeda.
+    let raw = call("GET", &e.id, "").await.1;
+    let (st, _) = call("PUT", &e.id, &raw.replacen("END:VEVENT", "X-UJI-LAIN:tetap\r\nCATEGORIES:KERJA\r\nEND:VEVENT", 1)).await;
+    assert!(st.is_success());
+    save(&other, edited(&e, json!({ "location": "Ruang 2" })));
+    ok(&other).await;
+    save(&a, edited(&get(&a, "Rapat"), json!({ "start": "2027-01-06T10:00:00", "alertChanged": true, "alertMinutes": 60 })));
+    ok(&a).await;
+    let e = get(&a, "Rapat");
+    assert_eq!((e.location.as_str(), e.start.as_str(), e.alerts[0].offset_seconds), ("Ruang 2", "2027-01-06T10:00:00", -3600));
+    let raw = call("GET", &e.id, "").await.1;
+    assert!(raw.contains("X-UJI-LAIN:tetap") && raw.contains("KERJA"), "{raw}");
+
+    // Bagian yang sama: isi server menang dan pengguna diberi tahu.
+    save(&other, edited(&get(&other, "Rapat"), json!({ "location": "Sana" })));
+    ok(&other).await;
+    save(&a, edited(&e, json!({ "location": "Sini" })));
+    let told = round(&a).await;
+    assert!(told.len() == 1 && told[0].contains("tempat lain"), "{told:?}");
+    assert_eq!(get(&a, "Rapat").location, "Sana");
+
+    // Pindah kalender, lalu disunting lagi sebelum pindahnya terkirim.
+    save(&a, edited(&get(&a, "Rapat"), json!({ "calendarId": second })));
+    save(&a, edited(&get(&a, "Rapat"), json!({ "title": format!("Pindahan {stamp}") })));
+    ok(&a).await;
+    ok(&other).await;
+    for x in [&a, &other] {
+        let e = get(x, "Pindahan");
+        assert!(e.calendar_id == second && e.id.starts_with(&second) && list(x).len() == 1, "{e:?}");
+    }
+    delete(&a, &get(&a, "Pindahan").id);
+    assert!(list(&a).is_empty());
+    ok(&a).await;
+    ok(&other).await;
+    assert!(list(&other).is_empty());
+
+    // Seri dengan satu kejadian yang dipindah aplikasi lain.
+    let mut v = base("Seri");
+    (v["repeat"], v["repeatCount"]) = (json!("daily"), json!(4));
+    save(&a, v);
+    ok(&a).await;
+    let e = get(&a, "Seri");
+    let raw = call("GET", &e.id, "").await.1;
+    let part = format!("BEGIN:VEVENT\r\nUID:{}\r\nDTSTAMP:20261222T000000Z\r\nRECURRENCE-ID;TZID=Asia/Jakarta:20270106T090000\r\nDTSTART;TZID=Asia/Jakarta:20270106T150000\r\nDURATION:PT1H\r\nSUMMARY:Geser {stamp}\r\nEND:VEVENT\r\nEND:VCALENDAR", e.uid);
+    assert!(call("PUT", &e.id, &raw.replacen("END:VCALENDAR", &part, 1)).await.0.is_success());
+    ok(&a).await;
+    assert_eq!(starts(&a), ["2027-01-05T02:00:00Z Seri", "2027-01-06T08:00:00Z Geser", "2027-01-07T02:00:00Z Seri", "2027-01-08T02:00:00Z Seri"]);
+    save(&a, edited(&get(&a, "Seri"), json!({ "start": "2027-01-05T11:00:00", "recurrence": "adjust" })));
+    ok(&a).await;
+    ok(&other).await;
+    let want = ["2027-01-05T04:00:00Z Seri", "2027-01-06T08:00:00Z Geser", "2027-01-07T04:00:00Z Seri", "2027-01-08T04:00:00Z Seri"];
+    assert_eq!((starts(&a), starts(&other)), (want.map(String::from).to_vec(), want.map(String::from).to_vec()));
+    save(&a, edited(&get(&a, "Geser"), json!({ "start": "2027-01-06T16:00:00" })));
+    ok(&a).await;
+    ok(&other).await;
+    assert_eq!(starts(&other)[1], "2027-01-06T09:00:00Z Geser");
+    delete(&a, &get(&a, "Geser").id);
+    ok(&a).await;
+    ok(&other).await;
+    let want = ["2027-01-05T04:00:00Z Seri", "2027-01-07T04:00:00Z Seri", "2027-01-08T04:00:00Z Seri"];
+    assert_eq!((starts(&a), starts(&other)), (want.map(String::from).to_vec(), want.map(String::from).to_vec()));
+
+    // Seharian dan zona dengan jam musim panas.
+    let mut v = base("Libur");
+    (v["allDay"], v["start"], v["duration"]) = (json!(true), json!("2027-02-10T00:00:00"), json!("P2D"));
+    save(&a, v);
+    let mut v = base("Paris");
+    (v["timeZone"], v["start"]) = (json!("Europe/Paris"), json!("2027-07-05T09:00:00"));
+    save(&a, v);
+    ok(&a).await;
+    ok(&other).await;
+    let (day, paris) = (get(&other, "Libur"), get(&other, "Paris"));
+    assert_eq!((day.all_day, day.start.as_str(), day.duration.as_str()), (true, "2027-02-10T00:00:00", "P2D"));
+    assert_eq!((paris.time_zone.as_deref(), paris.start.as_str()), (Some("Europe/Paris"), "2027-07-05T09:00:00"));
+
+    // Impor, dan impor ulang yang dikenali.
+    let ics = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//x//y\r\nMETHOD:PUBLISH\r\nBEGIN:VEVENT\r\nUID:i1-{stamp}\r\nDTSTAMP:20261222T000000Z\r\nDTSTART:20270201T020000Z\r\nSUMMARY:Impor {stamp}\r\nX-UJI-LAIN:tetap\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:i2-{stamp}\r\nDTSTAMP:20261222T000000Z\r\nDTSTART:20270202T020000Z\r\nSUMMARY:Kedua {stamp}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+    assert_eq!(crate::dav_events::import(&a, ics.as_bytes()).unwrap(), 2);
+    let e = get(&a, "Impor");
+    save(&a, edited(&e, json!({ "location": "Aula" })));
+    ok(&a).await;
+    assert_eq!(crate::dav_events::import(&a, ics.as_bytes()).unwrap(), 0);
+    ok(&other).await;
+    let e = get(&other, "Impor");
+    assert_eq!(e.location, "Aula");
+    assert!(call("GET", &e.id, "").await.1.contains("X-UJI-LAIN:tetap"));
+
+    // Sudah dihapus di tempat lain: suntingan ditolak dengan jelas, hapus tidak menjadi masalah.
+    delete(&other, &e.id);
+    ok(&other).await;
+    save(&a, edited(&get(&a, "Impor"), json!({ "location": "x" })));
+    let told = round(&a).await;
+    assert!(told.len() == 1 && told[0].contains("sudah dihapus"), "{told:?}");
+    let twice = get(&other, "Kedua").id;
+    delete(&a, &twice);
+    delete(&other, &twice);
+    ok(&a).await;
+    ok(&other).await;
+    for e in list(&a) {
+        delete(&a, &e.id);
+    }
+    ok(&a).await;
+    ok(&other).await;
+    assert!(list(&a).is_empty() && list(&other).is_empty());
+    assert!(a.db.lock().unwrap().ops().unwrap().is_empty());
+    call("DELETE", &second, "").await;
+}
+
+/// Undangan yang dikirim server CalDAV, dan hapus tanpa mengabari.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_undangan_dav() {
+    use crate::commands::{queue_delete, queue_save};
+    let dir = tempfile::tempdir().unwrap();
+    let a = imap(dir.path());
+    crate::dav::configure(&a, &http(), "", None).unwrap();
+    crate::dav::restart(&a).await.unwrap();
+    assert!(crate::dav_events::invites(&a));
+    let cal = a.db.lock().unwrap().calendars().unwrap().into_iter().find(|c| c.is_default).unwrap().id;
+    let round = async || {
+        a.db.lock().unwrap().set_meta("dav.round", "0").unwrap();
+        assert_eq!(crate::dav::refresh(&a).await, Vec::<String>::new());
+    };
+    for (kind, tell) in [("DAVHAPUS", true), ("DAVDIAM", false)] {
+        let g = Guest::new(kind);
+        let save = async |extra: serde_json::Value| {
+            let mut v = serde_json::to_value(g.input(extra)).unwrap();
+            v["calendarId"] = cal.clone().into();
+            queue_save(&a, "event_save", v).unwrap();
+            round().await;
+            a.db.lock().unwrap().events().unwrap().into_iter().find(|e| e.title.starts_with(&g.tag)).unwrap()
+        };
+        let e = save(serde_json::json!({})).await;
+        assert_eq!(e.participants.len(), 2);
+        g.expect(1, "Invitation", "acara baru").await;
+        save(serde_json::json!({ "id": e.id, "timeChanged": true })).await;
+        g.expect(2, "Updated", "jam").await;
+        queue_delete(&a, "event_save", "event_delete", serde_json::json!({ "id": e.id, "notify": tell })).unwrap();
+        round().await;
+        g.expect(if tell { 3 } else { 2 }, if tell { "Cancelled" } else { "Updated" }, kind).await;
+    }
 }

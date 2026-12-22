@@ -207,7 +207,19 @@ input, textarea { font: inherit; color: inherit; }
 .app.collapsed { grid-template-columns: 60px 62px var(--list-w, 340px) 1fr; }
 .app.app-wide, .app.app-wide.collapsed { grid-template-columns: 60px 1fr; }
 .app-wide .side { display: none; }
-.collapsed .nav-item span, .collapsed .brand-mark, .collapsed .brand-name, .collapsed .section, .collapsed .outbox, .collapsed .status { display: none; }
+.collapsed .side .nav-item span, .collapsed .brand-mark, .collapsed .brand-name, .collapsed .outbox, .collapsed .status { display: none; }
+/* Sidebar ciut: semua ikon satu garis tengah, folder memakai dua huruf namanya, email belum dibaca jadi titik. */
+.collapsed .side { overflow-x: hidden; scrollbar-width: none; }
+.collapsed .side::-webkit-scrollbar { display: none; }
+.collapsed .side .nav-item { position: relative; flex: none; justify-content: center; padding: 0; gap: 0; }
+.collapsed .side .nav-item .count.unread { display: block; position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; margin: 0; border-radius: 50%; background: var(--accent); font-size: 0; }
+.collapsed .side .section { display: block; flex: none; height: 1px; margin: 10px 6px; background: var(--border); }
+.collapsed .side .section > *, .collapsed .side .folder-more, .collapsed .side .folder-menu, .collapsed .side .folder-edit, .collapsed .side .saved-search > .icon-btn, .collapsed .side .password-fix { display: none; }
+.folder-letter { display: none; }
+.collapsed .side .folder-row .nav-item > svg { display: none; }
+.collapsed .side .folder-letter { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: var(--hover); color: var(--text-2); font-size: 11px; font-weight: 600; }
+.collapsed .side .folder-letter::first-letter { text-transform: uppercase; }
+.collapsed .side .nav-item:is(:hover, .active) .folder-letter { background: var(--surface); color: var(--text); }
 .collapsed .brand { justify-content: center; padding: 0; }
 .nav-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav-item .count { overflow: visible; }
@@ -351,7 +363,7 @@ input, textarea { font: inherit; color: inherit; }
 .section-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .section-row .icon-btn { padding: 2px; }
 .folder-row { position: relative; }
-.folder-row .nav-item { padding-right: 26px; }
+.folder-row .nav-item { padding-left: calc(10px + var(--depth, 0) * 14px); padding-right: 26px; }
 .folder-more { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); opacity: 0; }
 .folder-row:hover .folder-more, .folder-more:focus { opacity: 1; }
 .folder-menu { position: absolute; right: 4px; top: calc(100% - 2px); z-index: 12; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18); padding: 6px 10px; display: flex; flex-direction: column; gap: 4px; min-width: 120px; }
@@ -497,6 +509,8 @@ input, textarea { font: inherit; color: inherit; }
 .account-sep { height: 1px; background: var(--border); margin: 4px 2px; }
 .collapsed .account-switcher { margin: 0 0 12px; }
 .collapsed .account-current { justify-content: center; padding: 0; }
+/* Lebih lebar dari sidebar ciut, jadi harus lepas dari area gulirnya. */
+.collapsed .account-menu { position: fixed; top: auto; left: 72px; width: 260px; }
 .account-form { width: min(440px, 100%); background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 24px 70px rgba(0, 0, 0, 0.28); padding: 22px 24px; display: flex; flex-direction: column; gap: 12px; }
 .account-form h3 { margin: 0 0 4px; font-size: 17px; }
 .account-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
@@ -505,6 +519,9 @@ input, textarea { font: inherit; color: inherit; }
 .account-row > input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .account-form .btn-line, .account-form .btn-dark { width: auto; padding: 0 16px; }
+.dav-settings { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.dav-settings h4, .dav-settings .note { margin: 0; }
+.dav-settings form { align-self: stretch; }
 .account-list { display: flex; flex-direction: column; }
 .account-list-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border); min-width: 0; }
 .account-list-row .account-meta { flex: 1; min-width: 0; }

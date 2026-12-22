@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   IconAddressBook, IconAlertOctagon, IconCalendar, IconArchive, IconBookmark, IconFileText, IconInbox, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
   IconAdjustmentsHorizontal, IconCheck, IconPaperclip, IconPencil, IconPlus, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
@@ -70,6 +70,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const [limit, setLimit] = useState(500);
   const [section, setSection] = useState<"mail" | "contacts" | "calendar" | "tasks" | "notes">("mail");
   // Permintaan dari email ke kalender: lompat ke tanggal, atau buka form acara terisi.
+  const rail = useRef<HTMLElement>(null);
+  const [railY, setRailY] = useState(0);
   const [calendarRequest, setCalendarRequest] = useState<CalendarRequest | null>(null);
   // Tugas atau catatan yang dibuka saat pindah layar; dibuang begitu layarnya ditinggal.
   const [taskUid, setTaskUid] = useState<string | null>(null);
@@ -158,6 +160,11 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   useEffect(() => {
     backend.capabilities().then(setCaps).catch(() => {});
   }, [backend]);
+  // Server kalender dan kontak akun IMAP ditemukan di latar, jadi menunya bisa baru muncul setelah sinkron.
+  const readOnly = !!caps?.calendarReadOnly;
+  useEffect(() => {
+    if ((readOnly || caps?.calendarInvites === false) && pimTick) backend.capabilities().then(setCaps).catch(() => {});
+  }, [backend, readOnly, caps?.calendarInvites, pimTick]);
   useEffect(() => {
     const bawa = backend.subscribeDesktop;
     if (!bawa) return;
@@ -515,10 +522,17 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const title = query ? t("Hasil pencarian") : view.starred ? t("Berbintang") : view.label ? backend.labels.find((l) => l.id === view.label)?.name : current ? folderName(current) : t("Kotak Masuk");
   const outboxCount = data.outbox.length;
 
+  // Penanda rel mengikuti tombol yang aktif. Kalender dan Kontak bisa muncul belakangan dan menggeser yang di bawahnya.
+  useLayoutEffect(() => {
+    const on = rail.current?.querySelector<HTMLElement>(".rail-btn.on");
+    if (on) setRailY(on.offsetTop + (on.offsetHeight - 20) / 2);
+  }, [section, caps?.calendars, caps?.contacts]);
+
   return (
     <div className={`app ${collapsed ? "collapsed" : ""} ${section !== "mail" ? "app-wide" : ""} ${section === "mail" && prefs.pane === "bottom" ? "pane-bottom" : ""} ${section === "mail" && prefs.pane === "off" ? `pane-off ${selectedId && selection.ids.size === 0 ? "reading" : ""}` : ""}`}
       style={{ "--list-w": `${prefs.listW}px`, "--list-h": `${prefs.listH}px` } as React.CSSProperties}>
-      <nav className="rail" aria-label={t("Aplikasi")}>
+      <nav className="rail" ref={rail} aria-label={t("Aplikasi")}>
+        <span className="rail-ind" aria-hidden="true" style={{ transform: `translateY(${railY}px)` }} />
         <span className="rail-mark" aria-hidden="true"><LettraMark size={16} /></span>
         <button className={`rail-btn ${section === "mail" ? "on" : ""}`} aria-current={section === "mail" ? "page" : undefined} title={t("Email")} aria-label={t("Email")}
           onClick={() => { setSection("mail"); setNotice(""); }}><IconMail size={20} /></button>
@@ -572,7 +586,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
                   if (Array.isArray(ids) && ids.length) moveIds(ids, f.id, folderName(f));
                 } catch { /* data bukan dari aplikasi ini */ }
               }}>
-              <Icon size={17} /> <span>{folderName(f)}</span> {n > 0 && <span className="count">{n}</span>}
+              <Icon size={17} /> <span>{folderName(f)}</span> {n > 0 && <span className={`count ${f.role === "drafts" ? "" : "unread"}`}>{n}</span>}
             </button>
             {folders.filter((c) => parentSys(c) === f.id).map(folderRow)}
             </Fragment>
@@ -663,13 +677,13 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
       </aside>
 
       {section === "contacts" ? (
-        <Contacts backend={backend} onCompose={(email) => { setSection("mail"); setDraft({ ...emptyDraft, to: email, html: signatureHtml() }); }} />
+        <Contacts backend={backend} readOnly={!!caps?.contactsReadOnly} onCompose={(email) => { setSection("mail"); setDraft({ ...emptyDraft, to: email, html: signatureHtml() }); }} />
       ) : section === "tasks" ? (
         <Tasks backend={backend} refresh={pimTick} initialUid={taskUid} onOpenEmail={(id) => void openLinked(id)} accountNote={caps?.pimLocal ? t("Hanya disimpan di komputer ini") : undefined} />
       ) : section === "notes" ? (
         <Notes backend={backend} refresh={pimTick} initialUid={noteUid} accountNote={caps?.pimLocal ? t("Hanya disimpan di komputer ini") : undefined} />
       ) : section === "calendar" ? (
-        <Calendar backend={backend} request={calendarRequest} onOpenTask={(uid) => { setTaskUid(uid); setSection("tasks"); }} />
+        <Calendar backend={backend} readOnly={readOnly} invites={caps?.calendarInvites ?? null} request={calendarRequest} onOpenTask={(uid) => { setTaskUid(uid); setSection("tasks"); }} />
       ) : (
         <>
           <section className={`list ${prefs.pane === "bottom" ? "compact" : ""}`} aria-label={t("Daftar email")}>
@@ -736,7 +750,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
           }}>{t("Tandai semua dibaca")}</button>
         )}
         {notice && <p className="notice" role="status">{notice} <button aria-label={t("Tutup pemberitahuan")} onClick={() => setNotice("")}><IconX size={12} /></button></p>}
-        <div className="list-scroll">
+        {/* Kunci per folder: daftar masuk dari atas dengan halus saat pindah folder, bukan saat isinya berubah. */}
+        <div className="list-scroll" key={view.starred ? "starred" : view.label ? `label:${view.label}` : activeId ?? ""}>
           {rows.length === 0 && <div className="empty">{query ? (results ? t("Tidak ada email yang cocok.") : t("Mencari…")) : t("Tidak ada email di sini.")}</div>}
           {rows.map((group, index) => {
             const m = group[0];
@@ -868,7 +883,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
             onStar={() => act("flag", selected, !selected.flagged)} onLoaded={setContent}
             onReply={() => reply(false)} onReplyAll={() => reply(true)} onForward={forward}
             onShowCalendar={(dateLocal) => { setCalendarRequest({ date: dateLocal, seq: Date.now() }); setSection("calendar"); }}
-            onCreateEvent={(d) => { setCalendarRequest({ draft: d, seq: Date.now() }); setSection("calendar"); }}
+            onCreateEvent={readOnly ? undefined : (d) => { setCalendarRequest({ draft: d, seq: Date.now() }); setSection("calendar"); }}
             onCreateTask={() => void makeTask(selected)} onCreateNote={() => void makeNote(selected)} />
         ) : (
           <div className="placeholder"><div><IconMail size={44} stroke={1.2} /><p>{t("Pilih email untuk dibaca")}</p></div></div>

@@ -6,12 +6,16 @@ pub mod calendar;
 pub(crate) mod commands;
 pub mod contact_tools;
 pub mod contacts;
+mod dav;
+mod dav_events;
 pub mod desktop;
 pub mod discovery;
 pub mod ews;
 pub mod ews_pim;
 pub mod find_mail;
 pub mod folders;
+mod ical;
+mod ical_edit;
 pub mod identity;
 pub mod invitation;
 pub mod jmap;
@@ -28,6 +32,8 @@ pub mod pim_folder;
 pub mod pim_sync;
 #[cfg(test)]
 mod pim_live_tests;
+#[cfg(test)]
+mod imap_fault_tests;
 pub mod pop3;
 pub mod pst;
 pub mod pst_recur;
@@ -51,6 +57,7 @@ pub mod tasks;
 mod mac_notify;
 pub mod task_alerts;
 pub mod vacation;
+mod vcard;
 
 use tauri::Manager;
 
@@ -119,6 +126,9 @@ pub fn run() {
             commands::event_get,
             commands::event_save,
             commands::event_delete,
+            commands::dav_status,
+            commands::dav_configure,
+            commands::dav_allow,
             commands::invitation_respond,
             commands::contacts_import_vcf,
             commands::contacts_export_vcf,

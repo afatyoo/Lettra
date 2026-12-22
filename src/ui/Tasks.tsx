@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
-  IconArrowDown, IconArrowLeft, IconArrowUp, IconCalendarDue, IconCalendarEvent, IconSquareCheck, IconChevronDown, IconChevronRight,
+  IconArrowDown, IconArrowLeft, IconArrowUp, IconCalendarDue, IconCalendarEvent, IconSquareCheck, IconChevronRight,
   IconCircleCheck, IconDots, IconFlag, IconGripVertical, IconInbox, IconList, IconMail, IconPlus, IconRepeat, IconSubtask, IconTrash, IconX,
 } from "@tabler/icons-react";
 import type { Task, TaskInput, TaskRule, TasksApi } from "../data/pim";
@@ -515,6 +515,7 @@ function Subtasks({ parent, subs, store }: { parent: Task; subs: Task[]; store: 
   return (
     <div className="task-subs" ref={box} role="group" aria-label={t("Subtugas")}>
       <div className="task-sub-head"><span>{t("Subtugas")}</span>{subs.length > 0 && <span>{done}/{subs.length}</span>}</div>
+      {subs.length > 0 && <div className="task-progress" aria-hidden="true"><span style={{ transform: `scaleX(${done / subs.length})` }} /></div>}
       {subs.map((x, i) => {
         const error = store.state(x.uid).error;
         const from = drag ? uids.indexOf(drag) : -1;
@@ -553,7 +554,7 @@ function Subtasks({ parent, subs, store }: { parent: Task; subs: Task[]; store: 
   );
 }
 
-function Detail({ task, subs, lists, store, now, ask, setAsk, focusTitle, onOpenEmail, onClose, onDeleted }: {
+function Detail({ task, subs, lists, store, now, ask, setAsk, focusTitle, onOpenEmail, onToggle, onClose, onDeleted }: {
   task: Task;
   subs: Task[];
   lists: string[];
@@ -563,6 +564,7 @@ function Detail({ task, subs, lists, store, now, ask, setAsk, focusTitle, onOpen
   setAsk: (v: boolean) => void;
   focusTitle: boolean;
   onOpenEmail?: (messageId: string) => void;
+  onToggle: (done: boolean) => void;
   onClose: () => void;
   onDeleted: () => void;
 }) {
@@ -630,7 +632,7 @@ function Detail({ task, subs, lists, store, now, ask, setAsk, focusTitle, onOpen
       <div className="task-detail-scroll">
         <div className="task-form">
           <div className="task-head">
-            <input type="checkbox" checked={isDone(task)} aria-label={t("Selesaikan {name}", { name: titleOf(task) })} onChange={(e) => void store.toggle(uid, e.target.checked)} />
+            <input type="checkbox" checked={isDone(task)} aria-label={t("Selesaikan {name}", { name: titleOf(task) })} onChange={(e) => onToggle(e.target.checked)} />
             <input type="text" maxLength={MAX_TITLE} autoFocus={focusTitle} value={task.title} aria-label={t("Judul")} aria-invalid={blank} placeholder={t("Judul")} onChange={(e) => edit({ title: e.target.value })} />
           </div>
           {task.title.length >= MAX_TITLE - 20 && <p className="note">{t("Judul paling banyak {max} karakter ({n}/{max}).", { max: MAX_TITLE, n: task.title.length })}</p>}
@@ -726,6 +728,8 @@ export function Tasks({ backend, accountNote, refresh, onOpenEmail, initialUid }
   const root = useRef<HTMLElement>(null);
   const quickRef = useRef<HTMLInputElement>(null);
   const wantFocus = useRef<string | null>(null);
+  /** Posisi baris sebelum satu baris pergi, dibaca sekali setelah daftar digambar ulang. */
+  const before = useRef<Map<HTMLElement, number> | null>(null);
 
   useEffect(() => store.subscribe(redraw), [store]);
   useEffect(() => { void store.load(); }, [store, refresh]);
@@ -784,8 +788,41 @@ export function Tasks({ backend, accountNote, refresh, onOpenEmail, initialUid }
     rowButton(uid)?.focus();
   });
 
+  // Baris di bawahnya menunggu sebentar di tempat lama, lalu naik mengisi celah.
+  useLayoutEffect(() => {
+    const old = before.current;
+    if (!old) return;
+    before.current = null;
+    for (const [el, top] of old) {
+      const gap = el.isConnected ? top - el.getBoundingClientRect().top : 0;
+      if (gap) el.animate([{ transform: `translateY(${gap}px)` }, { transform: "none" }], { duration: 260, delay: 300, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)", fill: "backwards" });
+    }
+  });
+
+  /** Bayangan baris yang dicentang tinggal sesaat lalu memudar. Hanya gambar: data dan fokus sudah pindah duluan. */
+  function farewell(uid: string, value: boolean) {
+    const line = rowButton(uid)?.closest<HTMLElement>(".task-row");
+    const box = line?.closest<HTMLElement>(".list-scroll");
+    if (!line || !box || typeof line.animate !== "function" || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const at = line.getBoundingClientRect();
+    const frame = box.getBoundingClientRect();
+    before.current = new Map([...box.querySelectorAll<HTMLElement>('[role="listitem"], .date-head, .task-done-head')]
+      .filter((el) => el !== line).map((el) => [el, el.getBoundingClientRect().top]));
+    const ghost = line.cloneNode(true) as HTMLElement;
+    ghost.className = `task-row task-ghost ${value ? "ticked" : ""}`;
+    ghost.removeAttribute("role");
+    ghost.setAttribute("aria-hidden", "true");
+    ghost.inert = true;
+    const check = ghost.querySelector("input");
+    if (check) check.checked = value;
+    Object.assign(ghost.style, { top: `${at.top - frame.top + box.scrollTop}px`, left: `${at.left - frame.left}px`, width: `${at.width}px` });
+    box.append(ghost);
+    const fade = ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, delay: 260, easing: "ease-out", fill: "both" });
+    fade.onfinish = fade.oncancel = () => ghost.remove();
+  }
+
   function rowButtons(): HTMLButtonElement[] {
-    return [...(root.current?.querySelectorAll<HTMLButtonElement>(".task-open") ?? [])];
+    return [...(root.current?.querySelectorAll<HTMLButtonElement>('[role="listitem"] .task-open') ?? [])];
   }
   function rowButton(uid: string) {
     return rowButtons().find((x) => x.dataset.uid === uid);
@@ -814,6 +851,7 @@ export function Tasks({ backend, accountNote, refresh, onOpenEmail, initialUid }
   function tick(x: Task, value: boolean) {
     const i = shown.findIndex((y) => y.uid === x.uid);
     wantFocus.current = (shown[i + 1] ?? shown[i - 1])?.uid ?? null;
+    farewell(x.uid, value);
     void store.toggle(x.uid, value);
   }
 
@@ -892,11 +930,13 @@ export function Tasks({ backend, accountNote, refresh, onOpenEmail, initialUid }
   ];
   const title = view.kind === "list" ? view.name : smart.find((s) => s.kind === view.kind)!.text;
 
+  const EmptyIcon = view.kind === "list" ? IconList : smart.find((s) => s.kind === view.kind)!.icon;
+
   const row = (x: Task) => {
     const sub = subCounts.get(x.uid);
     const late = isOverdue(x, now);
     return (
-      <div key={x.uid} className={`task-row ${isDone(x) ? "done" : ""} ${x.uid === current?.uid ? "selected" : ""}`} role="listitem">
+      <div key={x.uid} className={`task-row ${isDone(x) ? "done" : ""} ${x.uid === current?.uid ? "selected" : ""} ${x.priority === "high" ? "urgent" : ""}`} role="listitem">
         <input type="checkbox" checked={isDone(x)} aria-label={t("Selesaikan {name}", { name: titleOf(x) })} onChange={(e) => tick(x, e.target.checked)} />
         <button className="task-open" data-uid={x.uid} aria-current={x.uid === current?.uid ? "true" : undefined} onClick={(e) => openTask(x.uid, e.detail === 0)}>
           <span className="task-title">{titleOf(x)}</span>
@@ -978,10 +1018,13 @@ export function Tasks({ backend, accountNote, refresh, onOpenEmail, initialUid }
             <button className="link" onClick={() => otherFailed.forEach((uid) => void store.flush(uid))}>{t("Coba lagi")}</button>
           </p>
         )}
-        <div className="list-scroll" onKeyDown={onListKey}>
+        <div className="list-scroll" key={view.kind === "list" ? `list:${view.name}` : view.kind} onKeyDown={onListKey}>
           {!store.loaded && !store.loadError && <div className="empty">{t("Memuat…")}</div>}
           {store.loaded && (onlyDone ? done : open).length === 0 && (
-            <div className="empty">{onlyDone ? t("Belum ada tugas yang selesai.") : view.kind === "today" ? t("Tidak ada tugas untuk hari ini.") : t("Belum ada tugas di sini.")}</div>
+            <div className="empty task-empty">
+              <EmptyIcon size={36} stroke={1.3} aria-hidden="true" />
+              <p>{onlyDone ? t("Belum ada tugas yang selesai.") : view.kind === "today" ? t("Tidak ada tugas untuk hari ini.") : t("Belum ada tugas di sini.")}</p>
+            </div>
           )}
           {groups.map((g) => (
             <div key={g.id} role="list" aria-label={t(g.title)}>
@@ -993,9 +1036,9 @@ export function Tasks({ backend, accountNote, refresh, onOpenEmail, initialUid }
           {!onlyDone && done.length > 0 && (
             <>
               <button className="task-done-head" aria-expanded={showDone} onClick={() => setShowDone(!showDone)}>
-                {showDone ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />} {t("Sudah selesai")} ({done.length})
+                <IconChevronRight size={14} /> {t("Sudah selesai")} ({done.length})
               </button>
-              {showDone && <div role="list" aria-label={t("Sudah selesai")}>{done.map(row)}</div>}
+              {showDone && <div className="task-done-list" role="list" aria-label={t("Sudah selesai")}>{done.map(row)}</div>}
             </>
           )}
         </div>
@@ -1003,7 +1046,7 @@ export function Tasks({ backend, accountNote, refresh, onOpenEmail, initialUid }
 
       {current ? (
         <Detail key={current.uid} task={current} subs={subtasksOf(tasks, current.uid)} lists={names} store={store} now={now} ask={ask} setAsk={setAsk}
-          focusTitle={focusTitle} onOpenEmail={onOpenEmail} onClose={close} onDeleted={() => { setOpenUid(null); setAsk(false); }} />
+          focusTitle={focusTitle} onOpenEmail={onOpenEmail} onToggle={(v) => { farewell(current.uid, v); void store.toggle(current.uid, v); }} onClose={close} onDeleted={() => { setOpenUid(null); setAsk(false); }} />
       ) : (
         <div className="task-detail"><div className="placeholder"><div><IconSquareCheck size={44} stroke={1.2} /><p>{t("Pilih tugas untuk dilihat")}</p></div></div></div>
       )}

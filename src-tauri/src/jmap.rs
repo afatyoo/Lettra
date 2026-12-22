@@ -230,11 +230,13 @@ impl Session {
         if self.supports(CALENDARS) {
             types.push_str(",CalendarEvent");
         }
-        let url = self.expand(&self.event_url, &[("types", &types), ("closeafter", "no"), ("ping", "60")])?;
+        let url = self.expand(&self.event_url, &[("types", &types), ("closeafter", "no"), ("ping", "30")])?;
         if !is_loopback(&self.server) && url.scheme() != "https" {
             return Err(Error::Rejected("Push tanpa HTTPS".into()));
         }
-        let r = client(None)?.get(url).header("authorization", &self.auth).header("accept", "text/event-stream").send().await.map_err(net)?;
+        let r = client(None)?.get(url).header("authorization", &self.auth).header("accept", "text/event-stream").send();
+        // Ada server yang baru menjawab bersama ping pertama. Lebih lama dari itu dianggap tidak jalan.
+        let r = tokio::time::timeout(Duration::from_secs(45), r).await.map_err(|_| Error::Offline("Push tidak dijawab".into()))?.map_err(net)?;
         check(r)
     }
 

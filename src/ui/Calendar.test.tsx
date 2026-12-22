@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { Backend, Calendar as Kalender, CalendarEvent, EventInput, Occurrence } from "../data/backend";
 import { Calendar, splitAttendees, type CalendarRequest } from "./Calendar";
 import { formatMonthTitle, toDateInput } from "./calendarGrid";
@@ -69,6 +69,35 @@ describe("Calendar", () => {
     const chip = Array.from(document.querySelectorAll(".cal-chip-title")).map((el) => el.textContent);
     expect(chip).toEqual(["Rapat satu", "Rapat dua", "Rapat tiga"]);
     expect(document.querySelectorAll(".cal-agenda-item")).toHaveLength(4);
+  });
+
+  it("pindah bulan ikut memindah hari terpilih dan agendanya", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2027, 0, 31, 12) });
+    try {
+      const rapat = occurrence("Rapat Februari", new Date(2027, 1, 28), 9);
+      setup([], { calendarRange: vi.fn(async (from: string, to: string) => (rapat.startUtc >= from && rapat.startUtc < to ? [rapat] : [])) });
+      const agenda = screen.getByLabelText("Agenda hari terpilih");
+      await waitFor(() => expect(agenda.textContent).toContain("Tidak ada acara."));
+      // 31 Januari jatuh ke hari terakhir Februari, bukan meluber ke Maret.
+      fireEvent.click(screen.getByRole("button", { name: "Bulan berikutnya" }));
+      expect(agenda.textContent).not.toContain("Tidak ada acara.");
+      await waitFor(() => expect(agenda.textContent).toContain("Rapat Februari"));
+      expect(agenda.querySelector("h3")?.textContent).toContain("28 Februari 2027");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("jawaban rentang lama yang terlambat tidak menimpa bulan yang dibuka", async () => {
+    let lambat: (list: Occurrence[]) => void = () => {};
+    const hari = new Date();
+    const calendarRange = vi.fn(async () => [] as Occurrence[]).mockImplementationOnce(() => new Promise((ok) => { lambat = ok; }));
+    setup([], { calendarRange });
+    fireEvent.click(screen.getByRole("button", { name: "Bulan berikutnya" }));
+    await screen.findByText("Tidak ada acara.");
+    lambat([occurrence("Acara lama", new Date(hari.getFullYear(), hari.getMonth() + 1, 1), 9)]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText("Acara lama")).toBeNull();
   });
 
   it("tombol bulan berikutnya memuat rentang baru", async () => {
@@ -320,6 +349,15 @@ describe("Calendar", () => {
       expect(kirim.overrides).toBeUndefined();
     });
 
+    it("kejadian yang diubah sendiri: rincian memakai miliknya, form memakai milik seri", async () => {
+      const b = setup([{ ...occurrence("Pindah", new Date(), 13), recurring: true, location: "Ruang 9" }], { getEvent: vi.fn(async () => seri({ location: "Ruang 1" })) });
+      fireEvent.click((await screen.findAllByText("Pindah"))[0]);
+      expect(await screen.findByText("Ruang 9")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Ubah" }));
+      await screen.findByRole("dialog", { name: "Ubah acara" });
+      expect(await simpan(b)).toMatchObject({ title: "Seri", location: "Ruang 1", start: "2026-01-30T09:00:00", recurrence: "keep" });
+    });
+
     it("memilih opsi sederhana mengganti aturan", async () => {
       const b = await buka(seri());
       fireEvent.change(screen.getByLabelText("Ulangi"), { target: { value: "weekly" } });
@@ -421,5 +459,45 @@ describe("Calendar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Tugas" }));
     await waitFor(() => expect(document.querySelector(".cal-task")).toBeNull());
     expect(localStorage.getItem("lettra.calendarTasks")).toBe("off");
+  });
+
+  it("hanya baca: rincian tampil, tanpa tombol yang mengubah", async () => {
+    const now = new Date();
+    const b = setup([occurrence("Rapat satu", now, 9)], {});
+    cleanup();
+    render(<Calendar backend={b} readOnly request={{ draft: { title: "Dari email", description: "" }, seq: 1 }} />);
+    fireEvent.click((await screen.findAllByText("Rapat satu"))[0]);
+    expect(await screen.findByText("Hanya bisa dibaca")).toBeTruthy();
+    for (const name of [/Acara baru/, /Impor .ics/, /^Ubah$/, /Hapus$/, /Simpan/]) expect(screen.queryByRole("button", { name })).toBeNull();
+  });
+
+  it("kalender yang hanya bisa dibaca tidak menawarkan ubah dan hapus, yang lain tetap", async () => {
+    setup([occurrence("Rapat satu", new Date(), 9)], { calendars: vi.fn(async () => [{ ...kalender[0], canWrite: false }]) });
+    fireEvent.click((await screen.findAllByText("Rapat satu"))[0]);
+    expect(await screen.findByText("Hanya bisa dibaca")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Ubah$/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Acara baru/ })).toBeTruthy();
+  });
+
+  it.each([[true, 0], [false, 1]])("satu kejadian rapat (bagian seri: %s) menawarkan hapus diam-diam sesuai kemampuan server", async (seriesPart, n) => {
+    const besok = new Date(Date.now() + 86400000);
+    const o = occurrence("Rapat tim", besok, 9);
+    const b = setup([o], { account: "saya@contoh.test", getEvent: vi.fn(async () => ({ id: o.eventId, calendarId: "cal1", title: o.title, description: "", location: "", start: o.localStart, timeZone: "UTC", duration: "PT1H", allDay: false, rules: [], seriesPart, organizerEmail: "saya@contoh.test", participants: [{ id: "a", name: "", email: "ani@contoh.test", role: "attendee", status: "accepted" }] }) as unknown as CalendarEvent) });
+    cleanup();
+    render(<Calendar backend={b} invites />);
+    fireEvent.click((await screen.findAllByText("Rapat tim"))[0]);
+    await screen.findByText("ani@contoh.test");
+    fireEvent.click(screen.getByRole("button", { name: /Hapus$/ }));
+    expect(await screen.findByRole("button", { name: "Hapus dan kabari" })).toBeTruthy();
+    expect(screen.queryAllByRole("button", { name: "Hapus tanpa mengabari" })).toHaveLength(n);
+  });
+
+  it("server tanpa undangan: peserta terkunci dengan penjelasan", async () => {
+    const b = setup();
+    cleanup();
+    render(<Calendar backend={b} invites={false} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Acara baru/ }));
+    expect((screen.getByLabelText("Peserta") as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByText(/tidak mengirim undangan/)).toBeTruthy();
   });
 });

@@ -22,8 +22,9 @@ export function groupAddresses(members: Contact[]): { addresses: string[]; missi
   return { addresses, missing };
 }
 
-export function GroupView({ group, people, busy, confirm, onOpen, onCompose, onEdit, onConfirm, onDelete }: {
+export function GroupView({ group, readOnly = false, people, busy, confirm, onOpen, onCompose, onEdit, onConfirm, onDelete }: {
   group: Contact;
+  readOnly?: boolean;
   people: Contact[];
   busy: boolean;
   confirm: boolean;
@@ -38,37 +39,37 @@ export function GroupView({ group, people, busy, confirm, onOpen, onCompose, onE
   return (
     <div className="contact-view">
       <div className="contact-head">
-        <span className="group-icon"><IconUsers size={22} /></span>
+        <span className="group-icon"><IconUsers size={28} stroke={1.6} /></span>
         <div>
           <h2>{group.name}</h2>
           <small>{members.length} {" "}{t("anggota")}</small>
+        </div>
+        <div className="contact-actions">
+          <button className="btn-dark" disabled={addresses.length === 0} onClick={() => onCompose(addresses.join(", "))}><IconMail size={14} /> {" "}{t("Kirim email ke grup")}</button>
+          {!readOnly && <button className="btn-line" onClick={onEdit}><IconPencil size={14} /> {" "}{t("Ubah")}</button>}
+          {readOnly ? <span className="note">{t("Hanya bisa dibaca")}</span> : confirm ? (
+            <span className="contact-confirm">
+              <span className="note">{t("Yakin hapus grup?")}</span>
+              <button className="btn-line danger" disabled={busy} onClick={onDelete}>{t("Ya, hapus")}</button>
+              <button className="btn-line" onClick={() => onConfirm(false)}>{t("Batal")}</button>
+            </span>
+          ) : (
+            <button className="btn-line" onClick={() => onConfirm(true)}><IconTrash size={14} /> {" "}{t("Hapus")}</button>
+          )}
         </div>
       </div>
       <div className="contact-block">
         <div className="contact-block-head"><IconUsers size={14} /> {" "}{t("Anggota")}</div>
         {members.length === 0 && <p className="note">{t("Grup ini belum punya anggota.")}</p>}
-        {members.map((m) => (
+        {members.length > 0 && <div className="contact-items">{members.map((m) => (
           <button key={m.id} className="contact-item group-member" onClick={() => onOpen(m)}>
             <Avatar name={m.name || m.emails[0]?.value || "?"} size={24} />
             <span>{m.name || m.emails[0]?.value || t("(tanpa nama)")}</span>
             <small>{m.emails[0]?.value ?? t("tanpa email")}</small>
           </button>
-        ))}
+        ))}</div>}
       </div>
       {missing.length > 0 && <p className="note">{t("Tanpa alamat email, tidak ikut dikirimi:")}{" "}{missing.join(", ")}.</p>}
-      <div className="contact-actions">
-        <button className="btn-dark" disabled={addresses.length === 0} onClick={() => onCompose(addresses.join(", "))}><IconMail size={14} /> {" "}{t("Kirim email ke grup")}</button>
-        <button className="btn-line" onClick={onEdit}><IconPencil size={14} /> {" "}{t("Ubah")}</button>
-        {confirm ? (
-          <>
-            <span className="note">{t("Yakin hapus grup?")}</span>
-            <button className="btn-line danger" disabled={busy} onClick={onDelete}>{t("Ya, hapus")}</button>
-            <button className="btn-line" onClick={() => onConfirm(false)}>{t("Batal")}</button>
-          </>
-        ) : (
-          <button className="btn-line" onClick={() => onConfirm(true)}><IconTrash size={14} /> {" "}{t("Hapus")}</button>
-        )}
-      </div>
     </div>
   );
 }

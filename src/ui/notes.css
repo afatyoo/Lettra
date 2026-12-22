@@ -3,8 +3,13 @@
 .notes-side { flex: 0 0 200px; min-width: 0; border-right: 1px solid var(--border); padding: 12px; overflow-y: auto; display: flex; flex-direction: column; }
 .notes-side > * { flex: none; }
 .notes-side .section { margin-top: 16px; }
-.notes-side .folder-row .count { margin-right: 4px; }
-.notes-side .folder-more { background: var(--hover); }
+/* Jumlah label sejajar dengan jumlah kelompok di atasnya; tombol menu menggantikannya saat disorot. */
+.notes-side .folder-row .nav-item { padding-right: 10px; }
+.notes-side .nav-item .count { min-width: 22px; text-align: right; font-variant-numeric: tabular-nums; transition: opacity var(--fast) ease-out; }
+.notes-side .folder-row:hover .count, .notes-side .folder-row:has(.folder-more:focus, .folder-more[aria-expanded="true"]) .count { opacity: 0; }
+.notes-side .folder-more[aria-expanded="true"] { opacity: 1; }
+.notes-side .folder-more:hover { background: var(--border); }
+.notes .folder-edit { animation: menu-in var(--fast) var(--ease) backwards; }
 .notes-side .folder-menu { max-width: 180px; }
 .notes-side .link, .notes-label-menu .link { margin: 0; }
 .notes-side-note { margin: 0 10px 12px; }
@@ -14,7 +19,14 @@
 .notes-list .bar .search { min-width: 0; }
 .notes-list .bar .btn-line { flex: none; width: auto; padding: 0 10px; white-space: nowrap; }
 .notes-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 8px 8px; display: flex; flex-direction: column; gap: 2px; }
+.notes-scroll.enter { animation: page-in var(--mid) var(--ease) backwards; }
 .notes-empty { padding: 24px 12px; text-align: center; }
+.notes-scroll .notes-empty { margin: auto 0; padding-bottom: 64px; }
+.notes-empty svg { color: var(--text-3); opacity: 0.7; }
+.notes-empty p { margin: 8px 0 0; }
+/* Muatan yang cepat selesai tidak sempat berkedip. */
+.notes-wait { animation: fade-in var(--mid) ease-out 150ms backwards; }
+.notes .placeholder { animation: fade-in var(--mid) ease-out backwards; }
 .note-card { display: flex; flex-direction: column; gap: 3px; flex: none; width: 100%; text-align: left; padding: 10px 12px; border-radius: 10px; color: var(--text); }
 .note-card:hover { background: var(--hover); }
 .note-card.selected { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); box-shadow: inset 3px 0 0 var(--accent); }
@@ -22,23 +34,31 @@
 .note-card-top b { flex: 1; min-width: 0; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note-card-top svg { flex: none; }
 .note-card-preview { min-height: 17px; color: var(--text-3); font-size: 12px; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.note-card-foot { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-3); font-size: 11px; }
+.note-card-foot { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 18px; color: var(--text-3); font-size: 11px; }
 .note-card-foot time { flex: none; }
 .note-card-labels { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.note-chip { display: inline-block; vertical-align: top; max-width: 120px; padding: 0 7px; border-radius: 999px; background: color-mix(in srgb, var(--text) 7%, transparent); line-height: 18px; overflow: hidden; text-overflow: ellipsis; }
 .note-card-failed { color: var(--danger); font-weight: 600; }
 
-.notes-detail { flex: 1; min-width: 0; min-height: 0; display: flex; }
+.notes-detail { flex: 1; min-width: 0; min-height: 0; display: flex; overflow: clip; }
 .notes-pane { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .notes-pane .bar { gap: 4px; }
 .notes-pane .icon-btn { flex: none; }
-.notes-pane .icon-btn.on { background: var(--selected); color: var(--text); }
-.notes-status { flex: 1; min-width: 0; display: flex; gap: 10px; color: var(--text-3); font-size: 12px; white-space: nowrap; overflow: hidden; }
+.notes-pane .icon-btn.on { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+.notes-pane .icon-btn.pop svg { animation: rail-pop var(--slow) var(--spring); }
+.notes-status { flex: 1; min-width: 0; display: flex; gap: 12px; padding-left: 4px; color: var(--text-3); font-size: 12px; white-space: nowrap; overflow: hidden; }
 .notes-status time { overflow: hidden; text-overflow: ellipsis; }
+.notes-state { display: inline-flex; align-items: center; gap: 6px; animation: fade-in var(--slow) ease-out backwards; }
+.notes-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.notes-state.busy::before { background: var(--text-3); opacity: 0.6; }
+.notes-state.failed { color: var(--danger); }
+.notes-state.failed::before { background: var(--danger); }
 .notes-back { display: none; }
 .notes-label-menu { right: 14px; top: 52px; max-height: 60vh; overflow-y: auto; outline: 0; }
 .notes-label-menu .label-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .notes-tools { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 2px; padding: 5px 14px; border-bottom: 1px solid var(--border); }
 .notes-linkbar, .notes-link { flex: none; border-top: 0; border-bottom: 1px solid var(--border); align-items: center; flex-wrap: wrap; }
+.notes-linkbar, .notes-link, .notes-alert, .notes-files .attachment { animation: fade-in var(--mid) ease-out backwards; }
 .notes-linkbar input { min-width: 0; height: 32px; }
 .notes-linkbar .error { margin: 0; flex-basis: 100%; }
 .notes-link { display: flex; gap: 8px; padding: 5px 18px; font-size: 12px; color: var(--text-2); }
@@ -50,7 +70,9 @@
 .notes-readonly { flex-wrap: nowrap; }
 .notes-readonly svg { flex: none; }
 
-.notes-editor { flex: 1; min-height: 0; overflow-y: auto; outline: 0; padding: 20px 28px 32px; font-size: 14px; line-height: 1.6; color: var(--text); overflow-wrap: anywhere; }
+/* Lebar baca dibatasi lewat padding, supaya klik di samping teks tetap menaruh kursor.
+   Elemennya hanya dipasang saat catatan dibuka, jadi geraknya tidak terulang saat menyimpan. */
+.notes-editor { --read: 700px; animation: detail-in var(--mid) var(--ease) backwards; flex: 1; min-height: 0; overflow-y: auto; outline: 0; padding: 24px max(28px, 100% - 28px - var(--read)) 40px 28px; font-size: 14px; line-height: 1.6; color: var(--text); overflow-wrap: anywhere; }
 .notes-editor:focus-visible { outline: 0; }
 .notes-editor p { margin: 0; }
 .notes-editor h1, .notes-editor h2, .notes-editor h3, .notes-editor h4, .notes-editor h5, .notes-editor h6 { margin: 14px 0 4px; font-size: 16px; font-weight: 600; line-height: 1.4; }
@@ -66,10 +88,13 @@
 .notes-editor td, .notes-editor th { border: 1px solid var(--border); padding: 4px 8px; text-align: left; }
 .notes-editor ul.checklist { list-style: none; padding-left: 0; }
 .notes-editor ul.checklist > li { position: relative; padding-left: 26px; }
-/* Lebar 26px sama dengan daerah klik di Notes.tsx. */
-.notes-editor ul.checklist > li::before { content: ""; position: absolute; left: 2px; top: 0.25em; width: 16px; height: 16px; border: 1.5px solid var(--text-3); border-radius: 5px; cursor: pointer; }
+/* Lebar 26px sama dengan daerah klik di Notes.tsx. Centang memakai transition, bukan animation:
+   hanya butir yang baru diklik yang bergerak, tidak semua butir saat catatan dibuka. */
+.notes-editor ul.checklist > li { transition: color var(--mid) ease-out; }
+.notes-editor ul.checklist > li::before { content: ""; box-sizing: border-box; position: absolute; left: 2px; top: calc(0.8em - 8px); width: 16px; height: 16px; border: 1.5px solid var(--text-3); border-radius: 5px; cursor: pointer; transition: background-color var(--fast) ease-out, border-color var(--fast) ease-out; }
+.notes-editor ul.checklist > li::after { content: ""; box-sizing: border-box; position: absolute; left: 7px; top: calc(0.8em - 6px); width: 6px; height: 10px; border: solid var(--on-accent); border-width: 0 2px 2px 0; opacity: 0; transform: rotate(45deg) scale(0.2); transition: transform var(--slow) var(--spring), opacity var(--fast) ease-out; pointer-events: none; }
 .notes-editor ul.checklist > li[data-checked="true"]::before { background: var(--accent); border-color: var(--accent); }
-.notes-editor ul.checklist > li[data-checked="true"]::after { content: ""; position: absolute; left: 7.5px; top: calc(0.25em + 2.5px); width: 5px; height: 9px; border: solid var(--on-accent); border-width: 0 2px 2px 0; transform: rotate(45deg); pointer-events: none; }
+.notes-editor ul.checklist > li[data-checked="true"]::after { opacity: 1; transform: rotate(45deg); }
 .notes-editor ul.checklist > li[data-checked="true"] { color: var(--text-3); text-decoration: line-through; }
 .notes-editor[contenteditable="false"] ul.checklist > li::before { cursor: default; }
 .notes-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

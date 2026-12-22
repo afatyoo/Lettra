@@ -1,9 +1,12 @@
 //! Pengaturan server untuk akun IMAP/POP3 + SMTP: jenis keamanan, pencarian otomatis
 //! (autoconfig, ISPDB, SRV) dan tes koneksi. Sinkronisasi email ada di modul lain.
 use serde::{Deserialize, Serialize};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::net::TcpStream;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -402,7 +405,104 @@ async fn with_timeout<T>(f: impl std::future::Future<Output = Result<T, String>>
 /// Aliran koneksi apa pun (TLS atau biasa), supaya sesi IMAP punya satu jenis.
 pub trait Io: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug> Io for T {}
-pub type ImapSession = async_imap::Session<Box<dyn Io>>;
+pub type ImapSession = async_imap::Session<Guard>;
+
+/// Lama tanpa satu byte pun bergerak sebelum koneksi IMAP dianggap mati.
+const STALL: Duration = Duration::from_secs(60);
+
+#[cfg(test)]
+static TEST_STALL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+pub fn set_stall(d: Duration) {
+    TEST_STALL_MS.store(d.as_millis() as u64, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn stall() -> Duration {
+    #[cfg(test)]
+    if let ms @ 1.. = TEST_STALL_MS.load(std::sync::atomic::Ordering::SeqCst) {
+        return Duration::from_millis(ms);
+    }
+    STALL
+}
+
+/// Penjaga koneksi IMAP. Koneksi yang diam terlalu lama atau ditutup server menjadi error; tanpa ini
+/// sinkron bisa menunggu selamanya, dan daftar UID yang terpotong dikira lengkap sehingga email lokal dihapus.
+#[derive(Debug)]
+pub struct Guard {
+    io: Box<dyn Io>,
+    limit: Duration,
+    timer: Option<Pin<Box<tokio::time::Sleep>>>,
+    broken: bool,
+}
+
+impl Guard {
+    pub fn new(io: Box<dyn Io>) -> Self {
+        Guard { io, limit: stall(), timer: None, broken: false }
+    }
+
+    /// Koneksi pernah gagal, jadi tidak boleh dipakai lagi.
+    pub fn broken(&self) -> bool {
+        self.broken
+    }
+
+    /// IDLE memang menunggu lama tanpa data: beri batas sendiri. `None` kembali ke batas biasa.
+    pub fn wait_up_to(&mut self, limit: Option<Duration>) {
+        self.limit = limit.unwrap_or_else(stall);
+        self.timer = None;
+    }
+
+    fn watch<T>(&mut self, cx: &mut Context<'_>, got: Poll<std::io::Result<T>>) -> Poll<std::io::Result<T>> {
+        match got {
+            Poll::Ready(r) => {
+                self.timer = None;
+                self.broken |= r.is_err();
+                Poll::Ready(r)
+            }
+            Poll::Pending => {
+                let limit = self.limit;
+                let timer = self.timer.get_or_insert_with(|| Box::pin(tokio::time::sleep(limit)));
+                std::task::ready!(timer.as_mut().poll(cx));
+                self.timer = None;
+                self.broken = true;
+                Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "Server tidak menjawab (waktu habis)")))
+            }
+        }
+    }
+}
+
+impl AsyncRead for Guard {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        let (before, room) = (buf.filled().len(), buf.remaining());
+        let mut got = Pin::new(&mut self.io).poll_read(cx, buf);
+        if matches!(got, Poll::Ready(Ok(()))) && room > 0 && buf.filled().len() == before {
+            got = Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "Server IMAP menutup koneksi")));
+        }
+        self.watch(cx, got)
+    }
+}
+
+impl AsyncWrite for Guard {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<std::io::Result<usize>> {
+        // Setelah satu error, pustaka IMAP bisa menganggap perintah berikutnya selesai tanpa jawaban
+        // (folder tampak kosong). Koneksi yang rusak menolak perintah apa pun.
+        if self.broken {
+            return Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Koneksi IMAP terputus")));
+        }
+        let got = Pin::new(&mut self.io).poll_write(cx, data);
+        self.watch(cx, got)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let got = Pin::new(&mut self.io).poll_flush(cx);
+        self.watch(cx, got)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        let got = Pin::new(&mut self.io).poll_shutdown(cx);
+        self.watch(cx, got)
+    }
+}
 
 /// Gagal masuk: `auth` true berarti server menolak nama pengguna atau password.
 #[derive(Debug)]
@@ -418,7 +518,7 @@ impl From<String> for ConnectError {
 }
 
 async fn imap_login(stream: Box<dyn Io>, user: &str, password: &str, greeted: bool) -> Result<ImapSession, ConnectError> {
-    let mut client = async_imap::Client::new(stream);
+    let mut client = async_imap::Client::new(Guard::new(stream));
     if !greeted {
         with_timeout(async { client.read_response().await.map_err(|e| e.to_string())?.ok_or_else(|| "Server IMAP menutup koneksi".to_string()) }).await?;
     }

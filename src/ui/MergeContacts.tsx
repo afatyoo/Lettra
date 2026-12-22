@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { IconGitMerge } from "@tabler/icons-react";
 import type { Backend, Contact } from "../data/backend";
 import { t } from "../i18n";
 
@@ -40,7 +41,7 @@ export function MergeContacts({ backend, groups, onClose, onMerged }: {
     <div className="overlay" onClick={onClose}>
       <div className="cal-dialog merge-dialog" role="dialog" aria-modal="true" aria-label={t("Gabungkan duplikat")} onClick={(e) => e.stopPropagation()}>
         <h3>{t("Gabungkan duplikat")}</h3>
-        {groups.length === 0 && <p className="note">{t("Tidak ada kontak ganda.")}</p>}
+        {groups.length === 0 && <div className="contacts-empty"><IconGitMerge size={26} stroke={1.4} /><p>{t("Tidak ada kontak ganda.")}</p></div>}
         {groups.map((group, index) => {
           const main = primary[index] ?? group[0].id;
           return (

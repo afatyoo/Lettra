@@ -47,16 +47,23 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
       - run: cargo test --manifest-path src-tauri/Cargo.toml
+      # Tanda tangan dan notarisasi macOS menyala sendiri setelah secret-nya diisi (docs/signing.md).
+      # Variabel hanya dibuat bila ada isinya, supaya build tanpa sertifikat tetap jalan.
+      - name: Siapkan tanda tangan macOS
+        if: matrix.os == 'macos-latest'
+        env:
+          CERT: ${{ secrets.APPLE_CERTIFICATE }}
+          CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          ID: ${{ secrets.APPLE_ID }}
+          ID_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash dev/macos-signing.sh
       - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Kunci untuk menandatangani paket pembaruan otomatis (lihat docs/releasing.md).
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-          # Tanda tangan dan notarisasi diaktifkan setelah kredensialnya ada:
-          # APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
-          # APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID (macOS)
-          # Windows memakai sertifikat code signing yang dipasang di langkah terpisah.
         with:
           tagName: ${{ github.ref_name }}
           releaseName: Lettra ${{ github.ref_name }}

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, act, fireEvent, render, screen } from "@testing-library/react";
 import type { Backend, Contact } from "../data/backend";
 import { Contacts } from "./Contacts";
 
@@ -143,5 +143,33 @@ describe("Contacts", () => {
     await screen.findByText("Budi Santoso");
     fireEvent.click(screen.getByRole("button", { name: /Kontak baru/i }));
     expect(document.body.textContent).not.toMatch(/butuh koneksi|perlu tersambung|harus online/i);
+  });
+
+  it("hanya baca: bisa kirim email dan ekspor, tidak bisa mengubah", async () => {
+    const { backend } = setup();
+    cleanup();
+    render(<Contacts backend={backend} readOnly onCompose={vi.fn()} />);
+    fireEvent.click(await screen.findByText("Budi Santoso"));
+    expect(await screen.findByText("Hanya bisa dibaca")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Ekspor vCard" })).toBeTruthy();
+    for (const name of [/Kontak baru/, "Impor vCard", /Gabungkan/, /^Ubah$/, /Hapus$/]) expect(screen.queryByRole("button", { name })).toBeNull();
+  });
+
+  it("kontak dari buku alamat terkunci tidak bisa diubah, yang lain bisa", async () => {
+    setup({ contacts: vi.fn(async () => [kontak[0], { ...kontak[1], readOnly: true }]) });
+    fireEvent.click(await screen.findByText("Sari Wijaya"));
+    expect(await screen.findByText("Hanya bisa dibaca")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Ubah" })).toBeNull();
+    fireEvent.click(screen.getByText("Budi Santoso"));
+    expect(await screen.findByRole("button", { name: "Ubah" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Kontak baru/ })).toBeTruthy();
+  });
+
+  it("grup yang terkunci tidak bisa diubah", async () => {
+    setup({ contacts: vi.fn(async (_q: string, kind?: string) => kind !== "group" ? [] : [{ id: "g1", name: "Tim", emails: [], phones: [], organization: "", addressBookId: "b", kind: "group", members: [], readOnly: true }]) });
+    fireEvent.click(await screen.findByRole("button", { name: "Grup" }));
+    fireEvent.click(await screen.findByText("Tim"));
+    expect(await screen.findByText("Hanya bisa dibaca")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Ubah" })).toBeNull();
   });
 });

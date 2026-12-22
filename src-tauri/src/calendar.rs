@@ -134,7 +134,11 @@ pub struct Occurrence {
     #[serde(default)]
     pub color: Option<String>,
     pub recurring: bool,
+    /// Jadwal asli kejadian ini di dalam seri; tetap sama walau kejadiannya dipindah.
     pub local_start: String,
+    /// Tempat khusus kejadian ini. None: sama dengan serinya.
+    #[serde(default)]
+    pub location: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]

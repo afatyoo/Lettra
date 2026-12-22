@@ -30,18 +30,20 @@ export type View = { mailbox: string | null; starred?: boolean; label?: string }
 export type Snapshot = { folders: Folder[]; emails: Email[]; outbox: Pending[]; addresses: string[] };
 export type Upload = { name: string; mime: string; data: string; blobId?: string; cid?: string };
 export type Labeled = { value: string; label?: string | null };
-export type Contact = { id: string; uid?: string; name: string; emails: Labeled[]; phones: Labeled[]; organization: string; addressBookId: string; kind?: "individual" | "group" | string; members?: string[] };
+export type Contact = { id: string; uid?: string; name: string; emails: Labeled[]; phones: Labeled[]; organization: string; addressBookId: string; kind?: "individual" | "group" | string; members?: string[]; /** Dari buku alamat yang hanya bisa dibaca. */ readOnly?: boolean };
 export type ContactInput = { id?: string | null; name: string; emails: Labeled[]; phones: Labeled[]; organization: string; kind?: "individual" | "group"; members?: string[] };
 export type ImportResult = { created: number; skipped: number };
 export type Calendar = { id: string; name: string; color: string | null; isDefault: boolean; isVisible: boolean; canWrite: boolean };
-export type Occurrence = { eventId: string; calendarId: string; title: string; startUtc: string; endUtc: string; allDay: boolean; color: string | null; recurring: boolean; localStart: string };
+export type Occurrence = { eventId: string; calendarId: string; title: string; startUtc: string; endUtc: string; allDay: boolean; color: string | null; recurring: boolean; localStart: string; /** Tempat khusus kejadian ini; kosong berarti sama dengan serinya. */ location?: string | null };
 /** Aturan pengulangan; `nth` dengan beberapa `byDay` berarti posisi dalam himpunan (-1 = terakhir). */
 export type RepeatRule = { frequency: string; interval?: number; count?: number | null; until?: string | null; byDay?: string[]; nth?: number | null };
 /** `recurrence` pada acara lama: keep = jangan sentuh aturan, adjust = kirim `rules` tetapi pengecualian tetap, replace = ganti semuanya. */
 export type EventInput = { id?: string | null; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; repeat: string; repeatCount: number | null; attendees?: string[]; alertMinutes?: number | null; recurrence?: "keep" | "adjust" | "replace"; rules?: RepeatRule[]; excluded?: string[]; overrides?: Record<string, unknown>; descriptionChanged?: boolean; locationChanged?: boolean; timeChanged?: boolean; descriptionLoaded?: boolean; timeZoneChanged?: boolean; alertChanged?: boolean; attendeesBefore?: { email: string; optional: boolean }[] };
 export type CalendarEvent = { id: string; uid?: string; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; rules: unknown[]; rulesPartial?: boolean; seriesPart?: boolean; descriptionLoaded?: boolean | null; attendeesLoaded?: boolean | null; excluded: string[]; overrides: unknown; participants?: Participant[]; organizerEmail?: string; alerts?: EventAlert[] };
 export type Vacation = { enabled: boolean; fromDate: string | null; toDate: string | null; subject: string; textBody: string };
-export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean; sieve?: boolean; /** Tugas dan catatan tidak disimpan di server (POP3). */ pimLocal?: boolean };
+export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean; sieve?: boolean; /** Tugas dan catatan tidak disimpan di server (POP3). */ pimLocal?: boolean; /** Tidak ada kalender yang boleh ditulis (akun IMAP). */ calendarReadOnly?: boolean; /** Akun IMAP: true bila server mengabari peserta tiap acara berubah, false bila tidak mengirim undangan. Kosong untuk jenis akun lain. */ calendarInvites?: boolean | null; /** Tidak ada buku alamat yang boleh ditulis (akun IMAP). */ contactsReadOnly?: boolean };
+/** Kalender dan kontak akun IMAP. `ask`: alamat di host lain yang menunggu izin. */
+export type DavStatus = { calendar: string | null; contacts: string | null; url: string | null; username: string | null; ask: string | null; refused: boolean };
 export type RuleCondition =
   | { field: "from" | "to" | "subject"; op: "contains" | "is" | "startsWith" | "endsWith"; value: string }
   | { field: "hasAttachment" }
@@ -94,6 +96,11 @@ export interface Backend extends TasksApi, NotesApi {
   saveDraft(draft: DraftPayload): Promise<string>;
   discardDraft(id: string): Promise<void>;
   capabilities(): Promise<Capabilities>;
+  /** null: bukan akun IMAP. */
+  davStatus(): Promise<DavStatus | null>;
+  /** `password` null: password tersimpan tetap dipakai. */
+  davConfigure(url: string, username: string, password: string | null): Promise<DavStatus>;
+  davAllow(url: string): Promise<DavStatus>;
   contacts(query?: string, kind?: "individual" | "group"): Promise<Contact[]>;
   importVcf(dataBase64: string): Promise<ImportResult>;
   /** Teks vCard untuk semua orang (atau id tertentu). Grup dilewati. */
@@ -196,6 +203,9 @@ export function liveBackend(account: string, server?: string): Backend {
     saveDraft: (draft) => invoke("save_draft", { draft }),
     discardDraft: (id) => invoke("discard_draft", { id }),
     capabilities: () => invoke("capabilities"),
+    davStatus: () => invoke("dav_status"),
+    davConfigure: (url, username, password) => invoke("dav_configure", { url, username, password }),
+    davAllow: (url) => invoke("dav_allow", { url }),
     contacts: (query, kind) => invoke("contacts_list", { query: query ?? null, kind: kind ?? null }),
     importVcf: (dataBase64) => invoke("contacts_import_vcf", { dataBase64 }),
     exportVcf: (ids) => invoke("contacts_export_vcf", { ids: ids ?? null }),
@@ -305,10 +315,11 @@ export function liveBackend(account: string, server?: string): Backend {
 }
 
 /** Akun contoh, dipakai bersama oleh semua objek demo supaya pemilih akun bisa dicoba. */
-let demoAccounts: AccountSummary[] = [
+const DEMO_ACCOUNTS: AccountSummary[] = [
   { email: "uji@lettra.test", server: "Mode contoh", unread: 3, current: true },
   { email: "kerja@contoh.test", server: "Mode contoh", unread: 1, current: false },
 ];
+let demoAccounts = DEMO_ACCOUNTS;
 
 function demoInfo(a: AccountSummary): AccountInfo {
   return { email: a.email, server: a.server };
@@ -328,6 +339,8 @@ function demoSize(m: { html: string; attachments: { size: string }[] }): number 
 
 /** Data contoh di memori, dipakai untuk melihat tampilan di browser. */
 export function demoBackend(account = "uji@lettra.test"): Backend {
+  // Semua akun contoh sudah dikeluarkan, lalu mode contoh dibuka lagi: mulai dari awal.
+  if (demoAccounts.length === 0) demoAccounts = DEMO_ACCOUNTS;
   let emails: Email[] = sampleMessages.map((m) => ({
     id: m.id, threadId: m.subject.replace(/^Re: /, ""), fromName: m.from.name, fromEmail: m.from.email, to: m.to, cc: "", replyTo: "",
     subject: m.subject, preview: m.preview, receivedAt: m.date, unread: m.unread, flagged: m.flagged,
@@ -366,7 +379,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
   ];
   // Acara contoh: satu berulang mingguan, supaya demo browser tidak kosong.
   let demoEvents: CalendarEvent[] = [
-    { id: "ev1", calendarId: "cal1", title: "Rapat mingguan", description: "Bahas rilis", location: "Ruang 2", start: "2026-12-01T09:00:00", timeZone: "Asia/Jakarta", duration: "PT1H", allDay: false, rules: [{ frequency: "weekly", count: 4 }], excluded: [], overrides: null },
+    { id: "ev1", calendarId: "cal1", title: "Rapat mingguan", description: "Bahas rilis versi 2.\n\nAgenda:\n1. Hasil uji\n2. Catatan rilis\n\nBahan: https://contoh.test/rapat", location: "Ruang 2", start: "2026-12-01T09:00:00", timeZone: "Asia/Jakarta", duration: "PT1H", allDay: false, rules: [{ frequency: "weekly", count: 4 }], excluded: [], overrides: null },
     { id: "ev2", calendarId: "cal1", title: "Makan siang", description: "", location: "", start: "2026-12-03T12:00:00", timeZone: "Asia/Jakarta", duration: "PT1H", allDay: false, rules: [], excluded: [], overrides: null },
     { id: "ev3", calendarId: "cal1", title: "Cuti bersama", description: "", location: "", start: "2026-12-24T00:00:00", timeZone: "Asia/Jakarta", duration: "P1D", allDay: true, rules: [], excluded: [], overrides: null },
     { id: "ev4", calendarId: "cal1", title: "Review bulanan", description: "", location: "", start: "2026-12-28T14:00:00", timeZone: "Asia/Jakarta", duration: "PT90M", allDay: false, rules: [], excluded: [], overrides: null },
@@ -471,6 +484,9 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     async thread(threadId) { return emails.filter((m) => m.threadId === threadId); },
     async saveDraft() { throw t("Mode contoh: draft tidak disimpan ke server."); },
     async discardDraft() {},
+    async davStatus() { return null; },
+    async davConfigure() { throw new Error("Bukan akun IMAP"); },
+    async davAllow() { throw new Error("Bukan akun IMAP"); },
     async capabilities() { return { contacts: true, calendars: true, vacation: true, sieve: true }; },
     async contacts(query, kind) {
       const list = searchContacts(query);

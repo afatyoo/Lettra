@@ -17,7 +17,7 @@ const BATCH: usize = 50;
 // ---------- Ekspor vCard ----------
 
 /// Escape teks vCard (RFC 6350 3.4): `\`, `,`, `;`, dan baris baru.
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -33,7 +33,7 @@ fn escape(s: &str) -> String {
 }
 
 /// Lipat baris lebih dari 75 oktet: CRLF lalu satu spasi. Tidak memotong di tengah karakter UTF-8.
-fn fold(line: &str) -> String {
+pub(crate) fn fold(line: &str) -> String {
     let mut out = String::new();
     let mut used = 0;
     let mut first = true;
