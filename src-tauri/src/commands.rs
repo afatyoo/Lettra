@@ -1820,9 +1820,9 @@ pub fn event_save(app: AppHandle, state: State<'_, AppState>, input: EventInput)
 }
 
 #[tauri::command]
-pub fn event_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+pub fn event_delete(app: AppHandle, state: State<'_, AppState>, id: String, notify: Option<bool>) -> Result<(), String> {
     let a = active(&state)?;
-    queue_delete(&a, "event_save", "event_delete", &id)?;
+    queue_delete(&a, "event_save", "event_delete", json!({ "id": id, "notify": notify.unwrap_or(false) }))?;
     let _ = app.emit("changed", ());
     kick(&app, a);
     Ok(())
@@ -2024,9 +2024,9 @@ fn queue_save(a: &Active, kind: &str, input: Value) -> Result<String, String> {
 }
 
 /// Hapus lewat antrean. Item sementara cukup dibuang dari antrean dan cache.
-fn queue_delete(a: &Active, save_kind: &str, delete_kind: &str, id: &str) -> Result<(), String> {
+fn queue_delete(a: &Active, save_kind: &str, delete_kind: &str, payload: Value) -> Result<(), String> {
     let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
-    let payload = json!({ "id": id });
+    let id = payload["id"].as_str().unwrap_or_default();
     if id.starts_with("local-") {
         for o in db.ops()?.into_iter().filter(|o| o.kind == save_kind && o.payload["tempId"].as_str() == Some(id)) {
             db.delete_op(o.id)?;
@@ -2052,7 +2052,7 @@ pub fn contact_save(app: AppHandle, state: State<'_, AppState>, input: ContactIn
 #[tauri::command]
 pub fn contact_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
     let a = active(&state)?;
-    queue_delete(&a, "contact_save", "contact_delete", &id)?;
+    queue_delete(&a, "contact_save", "contact_delete", json!({ "id": id }))?;
     let _ = app.emit("changed", ());
     kick(&app, a);
     Ok(())

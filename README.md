@@ -32,6 +32,10 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 * Server-side filter rules (Sieve), block sender, vacation reply, storage quota
 * One-click unsubscribe
 * Contacts, and a calendar (shown when the server offers the JMAP Contacts and Calendars capabilities and scopes) with month, week and day views, attendees, reminders, meeting invitations (accept, maybe, decline) and .ics import
+* Tasks: lists, subtasks, due dates, priority, repeat and reminders, shown in the calendar
+* Notes: formatted text, checklists, images, attachments, labels, pinning and search
+* Tasks and notes sync through mail folders on JMAP, IMAP and Exchange accounts, and can be created from an email
+* Automatic updates from beta.3 on, checked in the background or from Settings > About
 * Contact groups, vCard import and export, duplicate merging
 * Interface in Indonesian or English, chosen in Settings, including tray, notifications and error messages
 * Keyboard reachable controls, labelled for screen readers, colours checked against WCAG AA contrast
@@ -40,11 +44,11 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 * Light and dark mode
 * IMAP and POP3 accounts with SMTP, including self signed server certificates you choose to trust
 * Exchange accounts over EWS (Exchange 2010 SP2 and later, Stalwart): Autodiscover, mail, contacts and contact groups, calendar, meeting invitation replies and vacation reply
-* Import from Outlook data files (.pst, Unicode format): mail with the original folder layout into a folder you choose, skipping messages already there; contacts and calendar events for JMAP and Exchange accounts
+* Import from Outlook data files (.pst, including Outlook 97 to 2002 files): mail with the original folder layout into a folder you choose, skipping messages already there; tasks and notes; contacts and calendar events, including recurring ones, for JMAP and Exchange accounts
 
 ## Not done yet
 
-Signed installers and auto update: update by downloading each new beta from Releases. JMAP servers get the full feature set. IMAP and POP3 accounts (with SMTP on port 465 or 587) cover mail, tasks and notes: no contacts, calendar, rules or vacation reply (POP3 keeps tasks and notes on this computer only). Exchange accounts have no filter rules yet, and Lettra labels stay on the device. Microsoft 365 needs modern sign-in and is not supported. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
+The installers are not signed or notarized yet, so the system warns on first launch. JMAP servers get the full feature set. IMAP and POP3 accounts (with SMTP on port 465 or 587) cover mail, tasks and notes: no contacts, calendar, rules or vacation reply (POP3 keeps tasks and notes on this computer only). Exchange accounts have no filter rules yet, and Lettra labels stay on the device. Microsoft 365 needs modern sign-in and is not supported. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
 
 ## Running
 
@@ -73,6 +77,7 @@ See [dev/README.md](dev/README.md) (in Indonesian). A server on `127.0.0.1` may 
 ```bash
 cargo test --manifest-path src-tauri/Cargo.toml
 pnpm test
+dev/live-tests.sh   # against a throwaway Stalwart, needs Docker
 ```
 
 ## Layout

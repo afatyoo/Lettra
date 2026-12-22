@@ -577,10 +577,6 @@ fn set_field(uri: &str, inner: &str) -> String {
     format!(r#"<t:SetItemField><t:FieldURI FieldURI="{uri}"/><t:CalendarItem>{inner}</t:CalendarItem></t:SetItemField>"#)
 }
 
-fn has_attendees(input: &EventInput) -> bool {
-    input.attendees.iter().any(|a| !a.trim().is_empty())
-}
-
 fn attendee_list<'a>(tag: &str, emails: impl Iterator<Item = &'a str>) -> String {
     let list: String = emails.map(|a| format!("<t:Attendee><t:Mailbox><t:EmailAddress>{}</t:EmailAddress></t:Mailbox></t:Attendee>", esc(a))).collect();
     format!("<t:{tag}>{list}</t:{tag}>")
@@ -658,8 +654,17 @@ fn event_updates(input: &EventInput) -> Result<String, Error> {
     Ok(u)
 }
 
+/// Siapa yang dikirimi undangan atau perubahan oleh Exchange.
+fn send_mode(input: &EventInput) -> &'static str {
+    match crate::calendar::notify(input) {
+        crate::calendar::Notify::All => "SendToAllAndSaveCopy",
+        crate::calendar::Notify::Changed => "SendToChangedAndSaveCopy",
+        crate::calendar::Notify::None => "SendToNone",
+    }
+}
+
 async fn save_event(ews: &Ews, input: &EventInput) -> Result<(), Error> {
-    let invites = if has_attendees(input) { "SendToAllAndSaveCopy" } else { "SendToNone" };
+    let invites = send_mode(input);
     match input.id.as_deref().filter(|i| !i.is_empty() && !i.starts_with("local-")) {
         None => {
             let body = format!(
@@ -682,8 +687,7 @@ async fn save_event(ews: &Ews, input: &EventInput) -> Result<(), Error> {
         }
         Some(id) => {
             let u = event_updates(input)?;
-            // Hanya peserta yang ditambah atau dibuang yang dikirimi undangan atau pembatalan.
-            let changed = if crate::calendar::attendees_changed(input) { "SendToChangedAndSaveCopy" } else { "SendToNone" };
+            let changed = send_mode(input);
             let body = format!(
                 r#"<m:UpdateItem ConflictResolution="AlwaysOverwrite" SendMeetingInvitationsOrCancellations="{changed}"><m:ItemChanges><t:ItemChange><t:ItemId Id="{}"/><t:Updates>{u}</t:Updates></t:ItemChange></m:ItemChanges></m:UpdateItem>"#,
                 esc(id)
@@ -694,8 +698,9 @@ async fn save_event(ews: &Ews, input: &EventInput) -> Result<(), Error> {
 }
 
 /// Hapus ke Deleted Items (bisa dipulihkan dari Outlook/webmail).
-async fn delete(ews: &Ews, id: &str, calendar: bool) -> Result<(), Error> {
-    let extra = if calendar { r#" SendMeetingCancellations="SendToNone""# } else { "" };
+/// `cancel` hanya untuk acara: siapa yang dikirimi pembatalan.
+async fn delete(ews: &Ews, id: &str, cancel: Option<&str>) -> Result<(), Error> {
+    let extra = cancel.map(|c| format!(r#" SendMeetingCancellations="{c}""#)).unwrap_or_default();
     let body = format!(r#"<m:DeleteItem DeleteType="MoveToDeletedItems"{extra}><m:ItemIds><t:ItemId Id="{}"/></m:ItemIds></m:DeleteItem>"#, esc(id));
     match ews.tree(&body).await {
         Ok(_) => Ok(()),
@@ -710,7 +715,7 @@ async fn save_contact(ews: &Ews, input: &ContactInput) -> Result<(), Error> {
     ews.tree(&body).await?;
     // Ubah = buat yang baru dulu, baru hapus yang lama (tidak ada data hilang bila gagal di tengah).
     if let Some(old) = input.id.as_deref().filter(|i| !i.is_empty() && !i.starts_with("local-")) {
-        delete(ews, old, false).await?;
+        delete(ews, old, None).await?;
     }
     Ok(())
 }
@@ -723,12 +728,15 @@ pub async fn execute(ews: &Ews, op: &crate::store::Op) -> Result<(), Error> {
             let input: ContactInput = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
             save_contact(ews, &input).await
         }
-        "contact_delete" => delete(ews, id, false).await,
+        "contact_delete" => delete(ews, id, None).await,
         "event_save" => {
             let input: EventInput = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
             save_event(ews, &input).await
         }
-        "event_delete" => delete(ews, id, true).await,
+        "event_delete" => {
+            let tell = op.payload["notify"].as_bool().unwrap_or(false);
+            delete(ews, id, Some(if tell { "SendToAllAndSaveCopy" } else { "SendToNone" })).await
+        },
         other => Err(Error::Rejected(format!("Aksi tidak dikenal: {other}"))),
     }
 }
@@ -1013,6 +1021,25 @@ mod tests {
         assert_eq!((e.start.as_str(), e.duration.as_str(), o.start_utc.as_str()), ("2026-12-24T00:00:00", "P1D", "2026-12-24T05:00:00Z"));
         // Hari DST berakhir panjangnya 25 jam, tetap satu hari.
         assert_eq!(synced("2026-11-01T04:00:00Z", "2026-11-02T05:00:00Z", true, Some("America/New_York")).0.duration, "P1D");
+    }
+
+    #[test]
+    fn attendees_are_told_about_time_and_place_only() {
+        let who = serde_json::json!({ "attendees": ["a@x.test"], "attendeesBefore": [{ "email": "a@x.test" }] });
+        let mode = |extra: serde_json::Value| {
+            let mut v = who.clone();
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            send_mode(&existing(v))
+        };
+        assert_eq!(mode(serde_json::json!({})), "SendToNone");
+        assert_eq!(mode(serde_json::json!({ "title": "Lain", "descriptionChanged": true, "alertChanged": true })), "SendToNone");
+        for k in ["timeChanged", "locationChanged", "timeZoneChanged"] {
+            assert_eq!(mode(serde_json::json!({ k: true })), "SendToAllAndSaveCopy", "{k}");
+        }
+        assert_eq!(mode(serde_json::json!({ "attendees": ["a@x.test", "b@x.test"] })), "SendToChangedAndSaveCopy");
+        assert_eq!(mode(serde_json::json!({ "attendees": [] })), "SendToChangedAndSaveCopy");
+        // Undangan dari orang lain: form tidak mengirim peserta sama sekali.
+        assert_eq!(send_mode(&existing(serde_json::json!({ "timeChanged": true }))), "SendToNone");
     }
 
     #[test]

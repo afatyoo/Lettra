@@ -115,7 +115,7 @@ BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Joko Impor {t}\r\nEMAIL:joko.{t}@contoh.test\r\
     }
     if let Some(id) = ev_id {
         let cacc = s.account_for("urn:ietf:params:jmap:calendars").unwrap_or(&s.account_id).to_string();
-        let _ = calendar::delete(&s, &db, &cacc, &id).await;
+        let _ = calendar::delete(&s, &db, &cacc, &id, false).await;
     }
     contacts::sync(&s, &db).await.ok();
     let sisa = db.lock().unwrap().contacts(None).unwrap().into_iter().filter(|c| c.name.contains(&t.to_string())).count();

@@ -5,7 +5,7 @@ import { folders as sampleFolders, messages as sampleMessages, type Label } from
 import { demoTasks } from "./demoTasks";
 import { demoNotes } from "./demoNotes";
 import type { NotesApi, TasksApi } from "./pim";
-import { getLang } from "../i18n";
+import { getLang, t } from "../i18n";
 
 /** Panggil perintah Rust; pesan error diterjemahkan ke bahasa antarmuka. */
 function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -38,7 +38,7 @@ export type Occurrence = { eventId: string; calendarId: string; title: string; s
 /** Aturan pengulangan; `nth` dengan beberapa `byDay` berarti posisi dalam himpunan (-1 = terakhir). */
 export type RepeatRule = { frequency: string; interval?: number; count?: number | null; until?: string | null; byDay?: string[]; nth?: number | null };
 /** `recurrence` pada acara lama: keep = jangan sentuh aturan, adjust = kirim `rules` tetapi pengecualian tetap, replace = ganti semuanya. */
-export type EventInput = { id?: string | null; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; repeat: string; repeatCount: number | null; attendees?: string[]; alertMinutes?: number | null; recurrence?: "keep" | "adjust" | "replace"; rules?: RepeatRule[]; excluded?: string[]; overrides?: Record<string, unknown>; descriptionChanged?: boolean; locationChanged?: boolean; descriptionLoaded?: boolean; timeZoneChanged?: boolean; alertChanged?: boolean; attendeesBefore?: { email: string; optional: boolean }[] };
+export type EventInput = { id?: string | null; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; repeat: string; repeatCount: number | null; attendees?: string[]; alertMinutes?: number | null; recurrence?: "keep" | "adjust" | "replace"; rules?: RepeatRule[]; excluded?: string[]; overrides?: Record<string, unknown>; descriptionChanged?: boolean; locationChanged?: boolean; timeChanged?: boolean; descriptionLoaded?: boolean; timeZoneChanged?: boolean; alertChanged?: boolean; attendeesBefore?: { email: string; optional: boolean }[] };
 export type CalendarEvent = { id: string; uid?: string; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; rules: unknown[]; rulesPartial?: boolean; seriesPart?: boolean; descriptionLoaded?: boolean | null; attendeesLoaded?: boolean | null; excluded: string[]; overrides: unknown; participants?: Participant[]; organizerEmail?: string; alerts?: EventAlert[] };
 export type Vacation = { enabled: boolean; fromDate: string | null; toDate: string | null; subject: string; textBody: string };
 export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean; sieve?: boolean; /** Tugas dan catatan tidak disimpan di server (POP3). */ pimLocal?: boolean };
@@ -106,7 +106,8 @@ export interface Backend extends TasksApi, NotesApi {
   calendarRange(from: string, to: string): Promise<Occurrence[]>;
   getEvent(id: string): Promise<CalendarEvent>;
   saveEvent(input: EventInput): Promise<CalendarEvent>;
-  deleteEvent(id: string): Promise<void>;
+  /** `notify`: kirim pembatalan ke peserta. */
+  deleteEvent(id: string, notify: boolean): Promise<void>;
   /** Jawab undangan di email: accepted, tentative, declined. */
   invitationRespond(blobId: string, status: string): Promise<CalendarEvent>;
   /** Impor isi berkas .ics (base64). Mengembalikan jumlah acara yang dibuat. */
@@ -216,7 +217,7 @@ export function liveBackend(account: string, server?: string): Backend {
     calendarRange: (from, to) => invoke("calendar_range", { from, to }),
     getEvent: (id) => invoke("event_get", { id }),
     saveEvent: (input) => invoke("event_save", { input }),
-    deleteEvent: (id) => invoke("event_delete", { id }),
+    deleteEvent: (id, notify) => invoke("event_delete", { id, notify }),
     invitationRespond: (blobId, status) => invoke("invitation_respond", { blobId, status }),
     importIcs: (dataBase64) => invoke("import_ics_data", { dataBase64 }),
     pstPick: () => invoke("pst_pick"),
@@ -458,7 +459,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
         : kind === "flag" ? { ...m, flagged: !!value } : kind === "seen" ? { ...m, unread: !value } : { ...m, mailboxIds: [mailbox!] });
       changed();
     },
-    async send() { throw "Mode contoh: email tidak dikirim."; },
+    async send() { throw t("Mode contoh: email tidak dikirim."); },
     async outbox() {},
     async loadOlder() { return 0; },
     async openByMessageId(messageId) {
@@ -468,7 +469,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
       return hit;
     },
     async thread(threadId) { return emails.filter((m) => m.threadId === threadId); },
-    async saveDraft() { throw "Mode contoh: draft tidak disimpan ke server."; },
+    async saveDraft() { throw t("Mode contoh: draft tidak disimpan ke server."); },
     async discardDraft() {},
     async capabilities() { return { contacts: true, calendars: true, vacation: true, sieve: true }; },
     async contacts(query, kind) {
@@ -657,13 +658,13 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
       return item;
     },
     async deleteSearch(id) { demoSaved = demoSaved.filter((s) => s.id !== id); },
-    async unsubscribe() { throw "Mode contoh: tidak bisa berhenti berlangganan."; },
-    async saveEml() { throw "Mode contoh: tidak ada berkas."; },
+    async unsubscribe() { throw t("Mode contoh: tidak bisa berhenti berlangganan."); },
+    async saveEml() { throw t("Mode contoh: tidak ada berkas."); },
     async emailSource(id) {
       const m = find(id);
       return { headers: [{ name: "Subject", value: m?.subject ?? "" }], text: m?.preview ?? "", truncated: false };
     },
-    async saveAllAttachments() { throw "Mode contoh: tidak ada berkas."; },
+    async saveAllAttachments() { throw t("Mode contoh: tidak ada berkas."); },
     async attachmentPreview() { return { kind: "none", mime: "application/octet-stream", data: "" }; },
     async trustedSenders() { return []; },
     async trustSender() { return []; },
@@ -696,7 +697,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
       const s = q.toLowerCase();
       return emails.filter((m) => `${m.fromName} ${m.subject} ${m.preview}`.toLowerCase().includes(s));
     },
-    async saveAttachment() { throw "Mode contoh: tidak ada berkas."; },
+    async saveAttachment() { throw t("Mode contoh: tidak ada berkas."); },
     async openLink() {},
     async settings() { return { ...settings }; },
     async setSetting(key, value) { if (value.trim()) settings[key] = value; else delete settings[key]; },
@@ -718,6 +719,6 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     async removeAccount(email) { return demoRemove(account, email); },
     subscribeAccounts() { return () => {}; },
     async version() { return "contoh"; },
-    async openNotificationSettings() { throw "Hanya tersedia di aplikasi Lettra."; },
+    async openNotificationSettings() { throw t("Hanya tersedia di aplikasi Lettra."); },
   };
 }

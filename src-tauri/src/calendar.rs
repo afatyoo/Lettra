@@ -209,6 +209,9 @@ pub struct EventInput {
     pub time_zone_changed: bool,
     #[serde(default)]
     pub location_changed: bool,
+    /// Hanya untuk acara lama: jam, tanggal, zona, atau pengulangan diubah di form.
+    #[serde(default)]
+    pub time_changed: bool,
     /// Form dibuka dengan deskripsi yang sudah diambil dari server.
     #[serde(default)]
     pub description_loaded: bool,
@@ -494,18 +497,12 @@ fn base_fields(input: &EventInput) -> Value {
     if !attendees.is_empty() && !input.organizer_email.trim().is_empty() {
         let me = input.organizer_email.trim();
         let mut people = serde_json::Map::new();
-        people.insert("p1".into(), json!({
-            "@type": "Participant", "email": me, "roles": { "owner": true, "attendee": true },
-            "sendTo": { "imip": format!("mailto:{me}") }, "participationStatus": "accepted"
-        }));
+        people.insert("p1".into(), person(me, true));
         for (i, who) in attendees.iter().enumerate() {
-            people.insert(format!("p{}", i + 2), json!({
-                "@type": "Participant", "email": who, "roles": { "attendee": true },
-                "sendTo": { "imip": format!("mailto:{who}") }, "participationStatus": "needs-action"
-            }));
+            people.insert(format!("p{}", i + 2), person(who, false));
         }
         obj.insert("participants".into(), Value::Object(people));
-        obj.insert("replyTo".into(), json!({ "imip": format!("mailto:{me}") }));
+        obj.insert("organizerCalendarAddress".into(), json!(format!("mailto:{me}")));
     }
     // Tanpa peserta di isian, patch tidak menyentuh peserta yang sudah ada (misalnya undangan dari orang lain).
     match input.alert_minutes {
@@ -578,6 +575,76 @@ pub fn attendees_changed(input: &EventInput) -> bool {
     }
 }
 
+/// Siapa yang diberi tahu server saat acara disimpan.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Notify {
+    None,
+    /// Hanya peserta yang ditambah atau dibuang.
+    Changed,
+    All,
+}
+
+/// Peserta diberi tahu tentang acara baru, dan saat jam atau tempatnya berubah. Judul, deskripsi, dan
+/// pengingat tidak mengubah kapan dan di mana mereka harus hadir, jadi tidak mengirim apa pun.
+/// Acara milik orang lain datang tanpa peserta di isian, jadi tidak pernah mengirim.
+pub fn notify(input: &EventInput) -> Notify {
+    let new = input.id.as_deref().is_none_or(|i| i.trim().is_empty() || i.starts_with("local-"));
+    let people = !clean_attendees(&input.attendees).is_empty();
+    if people && (new || input.time_changed || input.location_changed || input.time_zone_changed) {
+        Notify::All
+    } else if !new && attendees_changed(input) {
+        Notify::Changed
+    } else {
+        Notify::None
+    }
+}
+
+fn person(email: &str, owner: bool) -> Value {
+    let roles = if owner { json!({ "owner": true, "attendee": true }) } else { json!({ "attendee": true }) };
+    json!({
+        "@type": "Participant", "email": email, "calendarAddress": format!("mailto:{email}"), "roles": roles,
+        "participationStatus": if owner { "accepted" } else { "needs-action" }, "expectReply": !owner
+    })
+}
+
+/// Peserta untuk ditulis saat server harus memberi tahu mereka. Yang tetap diundang mempertahankan jawabannya.
+/// Acara dari Lettra beta.11 ke bawah memakai `sendTo`, yang tidak dianggap undangan oleh server: dilengkapi di sini.
+fn merge_people(old: &Value, input: &EventInput) -> Value {
+    let me = input.organizer_email.trim();
+    let now = clean_attendees(&input.attendees);
+    let mut out = serde_json::Map::new();
+    let mut seen: Vec<String> = Vec::new();
+    for (key, p) in old.as_object().into_iter().flatten() {
+        let email = participant_email(p);
+        if !email.eq_ignore_ascii_case(me) && !now.iter().any(|a| a.eq_ignore_ascii_case(&email)) {
+            continue;
+        }
+        let mut p = p.clone();
+        if let Some(m) = p.as_object_mut() {
+            m.remove("sendTo");
+            m.entry("calendarAddress").or_insert_with(|| json!(format!("mailto:{email}")));
+        }
+        seen.push(email.to_lowercase());
+        out.insert(key.clone(), p);
+    }
+    let mut n = 0;
+    for (email, owner) in std::iter::once((me, true)).chain(now.iter().map(|a| (a.as_str(), false))) {
+        if seen.contains(&email.to_lowercase()) {
+            continue;
+        }
+        let key = loop {
+            n += 1;
+            let k = format!("p{n}");
+            if !out.contains_key(&k) {
+                break k;
+            }
+        };
+        out.insert(key, person(email, owner));
+        seen.push(email.to_lowercase());
+    }
+    Value::Object(out)
+}
+
 /// Patch untuk `CalendarEvent/set update`. Tanpa `uid` dan tanpa identitas.
 pub fn build_patch(input: &EventInput) -> Value {
     let mut patch = base_fields(input);
@@ -596,9 +663,10 @@ pub fn build_patch(input: &EventInput) -> Value {
         if input.attendees_before.is_some() {
             if !attendees_changed(input) {
                 m.remove("participants");
-                m.remove("replyTo");
+                m.remove("organizerCalendarAddress");
             } else if clean_attendees(&input.attendees).is_empty() {
                 m.insert("participants".into(), Value::Null);
+                m.insert("organizerCalendarAddress".into(), Value::Null);
                 m.insert("replyTo".into(), Value::Null);
             }
         }
@@ -808,9 +876,19 @@ pub async fn save(s: &Session, store: &Db, account: &str, input: &EventInput) ->
     validate(input).map_err(Error::Rejected)?;
     let id = match input.id.as_deref().map(str::trim).filter(|i| !i.is_empty()) {
         Some(id) => {
-            let patch = build_patch(input);
+            let mut patch = build_patch(input);
+            let tell = notify(input) != Notify::None;
+            if tell && !clean_attendees(&input.attendees).is_empty() && !input.organizer_email.trim().is_empty() {
+                let r = s.call("CalendarEvent/get", json!({ "accountId": account, "ids": [id], "properties": ["participants", "replyTo"] })).await?;
+                let old = &r["list"][0];
+                patch["participants"] = merge_people(&old["participants"], input);
+                patch["organizerCalendarAddress"] = json!(format!("mailto:{}", input.organizer_email.trim()));
+                if !old["replyTo"].is_null() {
+                    patch["replyTo"] = Value::Null;
+                }
+            }
             let r = s
-                .call("CalendarEvent/set", json!({ "accountId": account, "update": { id: patch } }))
+                .call("CalendarEvent/set", json!({ "accountId": account, "update": { id: patch }, "sendSchedulingMessages": tell }))
                 .await?;
             if !r["notUpdated"].as_object().map(|m| m.is_empty()).unwrap_or(true) {
                 return Err(Error::Rejected(server_error(&r["notUpdated"], id)));
@@ -821,7 +899,7 @@ pub async fn save(s: &Session, store: &Db, account: &str, input: &EventInput) ->
             let uid = format!("{}@lettra", crate::auth::pkce::random_token());
             let event = build_create(input, &uid);
             let r = s
-                .call("CalendarEvent/set", json!({ "accountId": account, "create": { "e": event } }))
+                .call("CalendarEvent/set", json!({ "accountId": account, "create": { "e": event }, "sendSchedulingMessages": notify(input) != Notify::None }))
                 .await?;
             crate::jmap::created_id(&r, "e").ok_or_else(|| Error::Rejected(server_error(&r["notCreated"], "e")))?
         }
@@ -833,8 +911,9 @@ pub async fn save(s: &Session, store: &Db, account: &str, input: &EventInput) ->
 }
 
 /// Hapus acara di server lalu di cache.
-pub async fn delete(s: &Session, store: &Db, account: &str, id: &str) -> Result<(), Error> {
-    let r = s.call("CalendarEvent/set", json!({ "accountId": account, "destroy": [id] })).await?;
+/// `tell`: server mengirim pembatalan ke peserta.
+pub async fn delete(s: &Session, store: &Db, account: &str, id: &str, tell: bool) -> Result<(), Error> {
+    let r = s.call("CalendarEvent/set", json!({ "accountId": account, "destroy": [id], "sendSchedulingMessages": tell })).await?;
     if !r["notDestroyed"].as_object().map(|m| m.is_empty()).unwrap_or(true) {
         return Err(Error::Rejected(server_error(&r["notDestroyed"], id)));
     }
@@ -861,6 +940,23 @@ mod tests {
             repeat_count: Some(3),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn peserta_lama_dilengkapi_tanpa_kehilangan_jawaban() {
+        let old = json!({
+            "p1": { "email": "uji@lettra.test", "roles": { "owner": true }, "sendTo": { "imip": "mailto:uji@lettra.test" } },
+            "p2": { "email": "Sari@contoh.test", "participationStatus": "accepted", "sendTo": { "imip": "mailto:sari@contoh.test" } },
+            "p3": { "calendarAddress": "mailto:tono@contoh.test", "participationStatus": "declined" }
+        });
+        let i = EventInput { attendees: vec!["sari@contoh.test".into(), "baru@contoh.test".into()], organizer_email: "uji@lettra.test".into(), ..input() };
+        let p = merge_people(&old, &i);
+        assert_eq!(p.as_object().unwrap().len(), 3, "{p}");
+        assert_eq!((p["p2"]["participationStatus"].as_str(), p["p2"]["calendarAddress"].as_str()), (Some("accepted"), Some("mailto:Sari@contoh.test")));
+        assert!(p["p2"].get("sendTo").is_none() && p["p1"]["calendarAddress"] == "mailto:uji@lettra.test");
+        let baru = p.as_object().unwrap().values().find(|v| v["email"] == "baru@contoh.test").unwrap();
+        assert_eq!(baru["participationStatus"], "needs-action");
+        assert!(!p.to_string().contains("tono"));
     }
 
     #[test]
@@ -916,7 +1012,7 @@ mod tests {
         assert_eq!(v["participants"]["p1"]["roles"]["owner"], true);
         assert_eq!(v["participants"]["p1"]["participationStatus"], "accepted");
         assert_eq!(v["participants"]["p3"]["email"], "sari@contoh.test");
-        assert_eq!(v["participants"]["p2"]["sendTo"]["imip"], "mailto:budi@contoh.test");
+        assert_eq!(v["participants"]["p2"]["calendarAddress"], "mailto:budi@contoh.test");
         assert_eq!(v["participants"]["p2"]["participationStatus"], "needs-action");
         assert_eq!(v["alerts"]["a1"]["trigger"]["offset"], "-PT15M");
         assert_eq!(v["alerts"]["a1"]["action"], "display");
@@ -1055,7 +1151,7 @@ mod tests {
     fn peserta_dan_pengingat_yang_tidak_diubah_tidak_ditulis() {
         let me = json!({ "organizerEmail": "me@x.test", "attendees": ["a@x.test"], "attendeesBefore": [{ "email": "A@x.test" }], "alertChanged": false });
         let p = build_patch(&ubahan(me));
-        assert!(["participants", "replyTo", "alerts"].iter().all(|k| p.get(k).is_none()), "{p}");
+        assert!(["participants", "organizerCalendarAddress", "alerts"].iter().all(|k| p.get(k).is_none()), "{p}");
         let p = build_patch(&ubahan(json!({ "organizerEmail": "me@x.test", "attendees": [], "attendeesBefore": [{ "email": "a@x.test" }] })));
         assert_eq!(p.get("participants"), Some(&Value::Null));
         // Antrean versi lama: daftar kosong tidak menyentuh peserta.

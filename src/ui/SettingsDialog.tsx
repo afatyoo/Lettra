@@ -700,10 +700,11 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
               <h3>{t("Notifikasi")}</h3>
               <p className="note">{t("Lettra menampilkan notifikasi untuk email baru di Kotak Masuk. Izin notifikasi diatur oleh sistem operasi, bukan oleh aplikasi ini.")}</p>
               {error && <p className="error" role="alert">{error}</p>}
-              <button className="btn-line inline" onClick={() => backend.openNotificationSettings().catch((e) => setError(String(e)))}>
-                
+              <button className="btn-line inline" disabled={!backend.live} aria-describedby={backend.live ? undefined : "notif-demo"}
+                onClick={() => backend.openNotificationSettings().catch((e) => setError(String(e)))}>
                 {t("Buka pengaturan notifikasi")}
               </button>
+              {!backend.live && <p className="note" id="notif-demo">{t("Tidak tersedia di mode contoh.")}</p>}
             </section>
           )}
 

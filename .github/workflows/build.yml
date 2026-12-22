@@ -31,3 +31,18 @@ jobs:
             src-tauri/target/debug/bundle/**/*.dmg
             src-tauri/target/debug/bundle/**/*.msi
             src-tauri/target/debug/bundle/**/*.exe
+
+  # Tugas, catatan, kalender, dan sinkron IMAP ke Stalwart sungguhan. Linux, karena runner macOS dan
+  # Windows tidak bisa menjalankan kontainer Linux.
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev libssl-dev
+      # tauri::generate_context! menolak kompilasi tanpa folder frontend. Tes ini tidak memakai isinya.
+      - run: mkdir -p dist && echo '<!doctype html>' > dist/index.html
+      - run: dev/live-tests.sh

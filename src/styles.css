@@ -190,7 +190,8 @@ input, textarea { font: inherit; color: inherit; }
 .divider { text-align: center; color: var(--text-3); font-size: 12px; margin: 14px 0; }
 .btn-dark { width: 100%; height: 38px; border-radius: 8px; background: var(--ink); color: var(--on-ink); font-weight: 600; }
 .btn-line { width: 100%; height: 38px; border-radius: 8px; border: 1px solid var(--border); }
-.btn-line:hover { background: var(--hover); }
+.btn-line:hover:not(:disabled) { background: var(--hover); }
+.btn-line:disabled { opacity: 0.5; cursor: default; }
 .login-card .login-kinds-label { text-align: center; color: var(--text-3); font-size: 12px; margin: 14px 0 8px; }
 .login-kinds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; }
 .login-kinds button {

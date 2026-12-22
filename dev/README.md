@@ -25,8 +25,8 @@ Ini hanya untuk development di mesin sendiri. Build rilis memakai Developer ID A
 
 ## Tes ke server sungguhan
 
-`src-tauri/src/pim_live_tests.rs` menguji tugas, catatan, dan kalender lewat JMAP, IMAP, dan EWS. Tes ini menghapus folder Tasks dan Notes milik akunnya, jadi pakai hanya akun uji di server lokal.
+`dev/live-tests.sh` menjalankan `src-tauri/src/pim_live_tests.rs`: tugas, catatan, kalender, dan sinkron email lewat JMAP, IMAP, dan EWS. Skrip ini membuat Stalwart kosong sekali pakai di port 18080 dan 11993, menyiapkannya lewat API, lalu membuangnya lagi. CI menjalankan skrip yang sama di setiap PR.
 
-- IMAP butuh port 993 kontainer di `127.0.0.1:1993`, dan sertifikatnya (DER, base64) di `LETTRA_LIVE_CERT`.
-- EWS mati secara bawaan di Stalwart: nyalakan `Exchange.enable`, lalu jalankan aksi `ReloadSettings`.
-- `LETTRA_LIVE_USER=.. LETTRA_LIVE_PASS=.. LETTRA_LIVE_CERT=.. cargo test --lib pim_live -- --ignored --test-threads=1`
+- Satu tes saja: `dev/live-tests.sh pim_live_imap`
+- Versi Stalwart dikunci lewat digest di skrip. Coba versi lain: `LETTRA_LIVE_IMAGE=stalwartlabs/stalwart:v1 dev/live-tests.sh`
+- Tes menghapus folder Tasks dan Notes milik akunnya. Kalau dijalankan manual ke server lain, pakai hanya akun uji.
