@@ -501,7 +501,7 @@ async fn imap(uv: u32, uidplus: bool, msgs: &[(u32, &str, bool)]) -> (ImapSessio
             line.clear();
         }
     });
-    let mut c = async_imap::Client::new(Box::new(near) as Box<dyn crate::mailconf::Io>);
+    let mut c = async_imap::Client::new(crate::mailconf::Guard::new(Box::new(near) as Box<dyn crate::mailconf::Io>));
     c.read_response().await.unwrap();
     (c.login("u", "p").await.map_err(|(e, _)| e).unwrap(), srv)
 }

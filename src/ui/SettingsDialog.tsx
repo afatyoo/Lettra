@@ -9,6 +9,8 @@ import { SignatureEditor } from "./SignatureEditor";
 import { checkForUpdate, inDesktopApp, type AvailableUpdate } from "../updater";
 import { getLang, setLang, t, useLang, type Lang } from "../i18n";
 
+import { DavSettings } from "./DavSettings";
+
 type Section = "aturan" | "impor" | "penyimpanan" | "umum" | "akun" | "tanda-tangan" | "mengirim" | "libur" | "privasi" | "notifikasi" | "tentang";
 
 const SECTIONS: { id: Section; label: string; icon: typeof IconUser }[] = [
@@ -377,6 +379,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                 ))}
               </div>
               {accountList.length === 0 && <p className="note">{t("Memuat akun…")}</p>}
+              {accountList.filter((a) => a.current).map((a) => <DavSettings key={a.email} backend={backend} account={a.email} />)}
             </section>
           )}
 

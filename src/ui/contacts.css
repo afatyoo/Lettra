@@ -1,0 +1,78 @@
+/* Kontak. Menimpa aturan dasar di styles.css; gerak memakai token dan keyframes dari motion.css. */
+
+/* Bilah alat dan pilihan Orang/Grup. */
+.contacts .contacts-tools { padding: 10px 14px; gap: 6px; }
+.contacts .contacts-tools .icon-btn { flex: none; }
+.contacts .merge-btn .count { top: -4px; right: -5px; font-weight: 600; text-align: center; box-shadow: 0 0 0 2px var(--surface); }
+.contact-seg { position: relative; display: grid; grid-template-columns: 1fr 1fr; padding: 3px; border-radius: 9px; background: var(--bg); }
+.contact-seg button { position: relative; height: 24px; padding: 0 14px; border-radius: 7px; font-size: 12px; font-weight: 500; color: var(--text-2); white-space: nowrap; }
+.contact-seg button:hover, .contact-seg button.on { color: var(--text); }
+.contact-seg-thumb {
+  position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px); border-radius: 7px;
+  background: var(--surface); box-shadow: 0 0 0 1px var(--border), 0 1px 2px color-mix(in srgb, var(--text) 8%, transparent);
+  transition: transform var(--slow) var(--ease);
+}
+.contact-seg.second .contact-seg-thumb { transform: translateX(100%); }
+.contacts .contacts-notice { margin: 10px 14px 0; animation: page-in var(--mid) var(--ease) backwards; }
+
+/* Daftar. */
+.contacts .contacts-scroll { flex: 1; min-height: 0; padding: 0 8px 12px; }
+.contacts-items { display: flex; flex-direction: column; gap: 2px; padding-top: 6px; animation: fade-in var(--slow) ease-out backwards; }
+.contact-letter {
+  position: sticky; top: 0; z-index: 1; padding: 8px 10px 4px; background: var(--surface);
+  font-size: 11px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-3);
+}
+.contacts .contact-card.selected { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); box-shadow: inset 3px 0 0 var(--accent); }
+.contacts .contact-card:focus-visible { outline-offset: -2px; border-radius: 10px; }
+.contacts .contact-card-text { gap: 1px; }
+.contacts .contact-card .group-icon { width: 32px; height: 32px; }
+:root[data-density="compact"] .contacts .contact-card { padding-top: 5px; padding-bottom: 5px; }
+:root[data-density="compact"] .contact-letter { padding-top: 5px; padding-bottom: 2px; }
+
+/* Keadaan kosong. */
+.contacts-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 44px 16px; color: var(--text-3); text-align: center; }
+.contacts-empty p { margin: 0; font-size: 13px; }
+.merge-dialog .contacts-empty { padding: 24px 16px; }
+.contacts .contacts-detail:has(> .placeholder) { display: flex; }
+.contacts .contacts-detail > .placeholder { animation: fade-in var(--slow) ease-out backwards; }
+
+/* Rincian: masuk halus tiap kali kontak lain dipilih atau form dibuka. */
+.contacts .contacts-detail { padding: 28px 32px; }
+.contacts .contact-view, .contacts .contact-form { animation: detail-in var(--slow) var(--ease) backwards; }
+.contacts .contact-view { gap: 24px; }
+.contacts .contact-head { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 18px; row-gap: 18px; padding-bottom: 22px; }
+.contacts .contact-head .avatar { font-size: 22px; }
+.contacts .contact-head .group-icon { width: 64px; height: 64px; }
+.contacts .contact-head h2 { font-size: 22px; font-weight: 650; line-height: 1.25; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.contacts .contact-head small { display: flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 13px; }
+.contacts .contact-head small svg { flex: none; color: var(--text-3); }
+.contacts .contact-head .contact-actions { grid-column: 1 / -1; }
+.contacts .contact-actions .note { margin: 0; }
+.contact-confirm { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; animation: fade-in var(--mid) ease-out backwards; }
+.contacts .group-icon { background: color-mix(in srgb, var(--accent) 14%, var(--surface)); color: var(--accent); }
+
+/* Satu kartu per blok, garis tipis di antara baris. */
+.contacts .contact-items { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.contacts .contact-items .contact-item { min-height: 46px; padding: 8px 14px; border: 0; border-radius: 0; }
+.contacts .contact-items .contact-item + .contact-item { border-top: 1px solid var(--border); }
+.contacts .contact-items .contact-item:focus-visible { outline-offset: -2px; }
+.contacts .contact-item .avatar { flex: none; }
+.contacts div.contact-item small { min-width: 0; padding: 2px 9px; border-radius: 999px; background: var(--selected); color: var(--text-2); font-size: 11px; }
+.contacts .group-member small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Form orang dan grup. */
+.contacts .contact-form { gap: 20px; }
+.contacts .contact-form h2 { margin: 0; padding-bottom: 16px; border-bottom: 1px solid var(--border); font-size: 22px; font-weight: 650; line-height: 1.25; letter-spacing: -0.01em; }
+.contacts .contact-row { animation: fade-in var(--mid) ease-out backwards; }
+.contacts .contact-form-foot { padding-top: 18px; border-top: 1px solid var(--border); }
+.contacts .member-option input, .contacts .merge-person input { accent-color: var(--accent); }
+.contacts .member-option:has(input:checked) { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+
+/* Gabung duplikat. */
+.contacts .merge-person { border-radius: 12px; padding: 12px; }
+.contacts .merge-person:hover { background: var(--hover); }
+.contacts .merge-person.on { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+
+@media (max-width: 1000px) {
+  .contacts .contacts-detail { padding: 22px 20px; }
+}

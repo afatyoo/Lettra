@@ -25,8 +25,10 @@ impl Drop for Slot {
 }
 
 fn build(app: &AppHandle, title: &str, body: &str) -> Notification {
-    // Sama seperti plugin: build pengembangan tidak punya bundel sendiri.
-    let _ = notify_rust::set_application(if tauri::is_dev() { "com.apple.Terminal" } else { &app.config().identifier });
+    // Build pengembangan tidak punya bundel sendiri: pinjam nama Lettra yang terpasang, supaya izinnya juga sama.
+    // Tanpa itu dipakai Terminal, yang notifikasinya sering dimatikan di macOS. Namanya hanya bisa dipasang sekali.
+    let borrowed = tauri::is_dev() && !std::path::Path::new("/Applications/lettra.app").exists();
+    let _ = notify_rust::set_application(if borrowed { "com.apple.Terminal" } else { &app.config().identifier });
     let mut n = Notification::new();
     n.summary(title).body(body);
     n

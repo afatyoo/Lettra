@@ -53,9 +53,9 @@ pub struct Task {
 
 /// Tanggal saja (timed = false, pukul 00:00) atau waktu lokal.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct When {
-    at: NaiveDateTime,
-    timed: bool,
+pub(crate) struct When {
+    pub at: NaiveDateTime,
+    pub timed: bool,
 }
 
 impl When {
@@ -202,7 +202,7 @@ fn unescape_list(s: &str) -> Vec<String> {
 }
 
 /// Koma tanpa escape dalam teks biasa tetap dianggap bagian teks.
-fn unescape(s: &str) -> String {
+pub(crate) fn unescape(s: &str) -> String {
     unescape_list(s).join(",")
 }
 
@@ -220,7 +220,7 @@ fn push_line(out: &mut String, line: &str) {
     out.push_str("\r\n");
 }
 
-fn unfold(text: &str) -> Vec<String> {
+pub(crate) fn unfold(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for line in text.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
@@ -233,14 +233,14 @@ fn unfold(text: &str) -> Vec<String> {
     out
 }
 
-struct Prop<'a> {
-    name: String,
-    params: Vec<(String, String)>,
-    value: &'a str,
+pub(crate) struct Prop<'a> {
+    pub name: String,
+    pub params: Vec<(String, String)>,
+    pub value: &'a str,
 }
 
 impl Prop<'_> {
-    fn param(&self, name: &str) -> Option<&str> {
+    pub fn param(&self, name: &str) -> Option<&str> {
         self.params.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
     }
 
@@ -250,7 +250,7 @@ impl Prop<'_> {
 }
 
 /// NAMA;PARAM="nilai":isi. Titik dua dan titik koma di dalam kutip diabaikan.
-fn split_prop(line: &str) -> Option<Prop<'_>> {
+pub(crate) fn split_prop(line: &str) -> Option<Prop<'_>> {
     let mut quoted = false;
     let mut cuts = Vec::new();
     let mut colon = None;
@@ -280,14 +280,18 @@ fn split_prop(line: &str) -> Option<Prop<'_>> {
 }
 
 /// Nama komponen bila baris adalah BEGIN:X atau END:X.
-fn marker(line: &str, word: &str) -> Option<String> {
+pub(crate) fn marker(line: &str, word: &str) -> Option<String> {
     let p = split_prop(line)?;
     (p.name == word).then(|| p.value.trim().to_ascii_uppercase())
 }
 
+pub(crate) fn end_marker(line: &str) -> Option<String> {
+    marker(line, "END")
+}
+
 // ---------- Nilai iCalendar ----------
 
-fn parse_ics_when(p: &Prop) -> Option<(When, Option<Tz>)> {
+pub(crate) fn parse_ics_when(p: &Prop) -> Option<(When, Option<Tz>)> {
     let v = p.value.trim();
     if matches_shape(v, "00000000") {
         return Some((When { at: midnight(NaiveDate::parse_from_str(v, "%Y%m%d").ok()?), timed: false }, None));
@@ -307,7 +311,7 @@ fn parse_ics_stamp(p: &Prop) -> Option<String> {
     Some(format_stamp(local_to_utc(zone, w.at)))
 }
 
-fn ics_stamp(t: DateTime<Utc>) -> String {
+pub(crate) fn ics_stamp(t: DateTime<Utc>) -> String {
     t.format("%Y%m%dT%H%M%SZ").to_string()
 }
 
@@ -324,7 +328,7 @@ fn when_line(name: &str, w: When, zone: Option<Tz>) -> String {
 }
 
 /// Durasi RFC 5545 dalam menit (dibulatkan ke bawah), boleh negatif.
-fn parse_trigger(s: &str) -> Option<i64> {
+pub(crate) fn parse_trigger(s: &str) -> Option<i64> {
     let s = s.trim().to_ascii_uppercase();
     let (sign, rest) = match s.strip_prefix('-') {
         Some(r) => (-1, r),
@@ -359,7 +363,7 @@ fn parse_trigger(s: &str) -> Option<i64> {
     (seen && number.is_empty()).then_some((sign * seconds).div_euclid(60))
 }
 
-fn format_trigger(minutes: i64) -> String {
+pub(crate) fn format_trigger(minutes: i64) -> String {
     let sign = if minutes < 0 { "-" } else { "" };
     let (h, m) = (minutes.abs() / 60, minutes.abs() % 60);
     match (h, m) {
@@ -399,7 +403,7 @@ fn day_code(s: &str) -> Option<String> {
     DAYS.iter().map(|d| weekday_code(*d)).find(|c| *c == low).map(str::to_string)
 }
 
-fn rule_to_ics(r: &Rule, due: Option<When>, zone: Option<Tz>) -> Option<String> {
+pub(crate) fn rule_to_ics(r: &Rule, due: Option<When>, zone: Option<Tz>) -> Option<String> {
     if !rule_ok(r) {
         return None;
     }
@@ -436,7 +440,7 @@ fn rule_to_ics(r: &Rule, due: Option<When>, zone: Option<Tz>) -> Option<String> 
 }
 
 /// None bila ada bagian yang tidak bisa diwakili Rule; barisnya lalu disimpan di extra.
-fn rule_from_ics(value: &str, due: Option<When>, zone: Option<Tz>) -> Option<Rule> {
+pub(crate) fn rule_from_ics(value: &str, due: Option<When>, zone: Option<Tz>) -> Option<Rule> {
     let mut r = Rule { interval: 1, ..Default::default() };
     let mut days: Vec<(Option<i32>, String)> = Vec::new();
     let mut setpos: Option<i32> = None;
@@ -843,20 +847,21 @@ fn from_header(from: &str) -> String {
     if name.is_ascii() && !name.contains("=?") { format!("\"{name}\" <{addr}>") } else { format!("{} <{addr}>", header_text(&name)) }
 }
 
-/// Ringkasan yang terbaca di aplikasi email lain.
+/// Ringkasan yang terbaca di aplikasi email lain, dalam bahasa antarmuka.
 fn summary(t: &Task) -> String {
-    let mut out = format!("Tugas: {}\n", t.title);
+    use crate::lang::tr;
+    let mut out = format!("{}: {}\n", tr("Tugas", "Task"), t.title);
     if let Some(d) = t.due.as_deref().and_then(parse_when) {
-        out.push_str(&format!("Jatuh tempo: {}", d.at.format(if d.timed { "%Y-%m-%d %H:%M" } else { "%Y-%m-%d" })));
+        out.push_str(&format!("{}: {}", tr("Jatuh tempo", "Due"), d.at.format(if d.timed { "%Y-%m-%d %H:%M" } else { "%Y-%m-%d" })));
         if let (true, Some(z)) = (d.timed, zone_of(t)) {
             out.push_str(&format!(" ({})", z.name()));
         }
         out.push('\n');
     }
     out.push_str(match t.status.as_str() {
-        "done" => "Status: selesai\n",
-        "doing" => "Status: sedang dikerjakan\n",
-        _ => "Status: belum selesai\n",
+        "done" => tr("Status: selesai\n", "Status: done\n"),
+        "doing" => tr("Status: sedang dikerjakan\n", "Status: in progress\n"),
+        _ => tr("Status: belum selesai\n", "Status: not done\n"),
     });
     if !t.notes.is_empty() {
         out.push_str(&format!("\n{}\n", t.notes));
@@ -1037,6 +1042,7 @@ mod tests {
 
     #[test]
     fn message_headers_and_structure() {
+        let _g = crate::lang::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let raw = String::from_utf8(build_message(&full(), FROM)).unwrap();
         assert!(raw.is_ascii());
         assert!(!raw.replace("\r\n", "").contains(['\r', '\n']));
@@ -1050,6 +1056,14 @@ mod tests {
         assert_eq!(msg.from().unwrap().first().unwrap().address(), Some(FROM));
         assert!(msg.content_type().unwrap().subtype() == Some("mixed"));
         assert!(msg.body_text(0).unwrap().contains("Jatuh tempo: 2026-12-31 17:30 (Asia/Jakarta)"));
+        // Ringkasan untuk aplikasi email lain mengikuti bahasa Lettra; tugasnya sendiri tidak berubah.
+        crate::lang::set("en");
+        let raw_en = build_message(&full(), FROM);
+        crate::lang::set("id");
+        let en = MessageParser::default().parse(&raw_en).unwrap().body_text(0).unwrap().to_string();
+        assert!(en.starts_with("Task: ") && en.contains("Due: 2026-12-31 17:30 (Asia/Jakarta)") && en.contains("Status: "), "{en}");
+        assert!(!en.contains("Tugas") && !en.contains("Jatuh tempo") && !en.contains("sedang"), "{en}");
+        assert_eq!(parse_message(&raw_en, &full().id), Some(full()));
         let mut newer = full();
         newer.notes.push('x');
         assert_ne!(build_message(&newer, FROM), build_message(&full(), FROM));

@@ -59,7 +59,8 @@ impl PooledImap<'_> {
 
 impl Drop for PooledImap<'_> {
     fn drop(&mut self) {
-        if let Some(s) = self.session.take() {
+        // Koneksi yang putus atau beku tidak dikembalikan: peminjam berikutnya membuat yang baru.
+        if let Some(s) = self.session.take().filter(|s| !s.get_ref().broken()) {
             self.owner.imap_idle.lock().unwrap_or_else(|p| p.into_inner()).push((s, Instant::now()));
         }
     }
@@ -152,6 +153,7 @@ pub fn sign_in_password(dir: &Path, account: Account, password: &str) -> Result<
 
 pub fn sign_out(dir: &Path, email: &str) -> Result<(), String> {
     token_store::delete(email)?;
+    let _ = token_store::delete(&crate::dav::secret_name(email));
     remove_local_data(dir, email)
 }
 
@@ -179,6 +181,10 @@ impl Active {
 
     pub fn is_ews(&self) -> bool {
         self.mail().map(|m| m.protocol == crate::mailconf::Protocol::Ews).unwrap_or(false)
+    }
+
+    pub fn is_imap(&self) -> bool {
+        self.mail().map(|m| m.protocol == crate::mailconf::Protocol::Imap).unwrap_or(false)
     }
 
     pub fn is_pop3(&self) -> bool {

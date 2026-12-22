@@ -189,6 +189,16 @@ fn status(app: &AppHandle, error: Option<&Error>) {
     let _ = app.emit("status", s);
 }
 
+/// Email baru sudah tersimpan: beri tahu dan tampilkan sekarang, tanpa menunggu kontak, kalender, dan lainnya.
+fn mail_ready(app: &AppHandle, a: &Active, fresh: &[Email]) {
+    if fresh.is_empty() {
+        return;
+    }
+    notify(app, a, fresh);
+    sync_tray(app);
+    let _ = app.emit(if is_current(app, &a.account.email) { "changed" } else { "accounts-changed" }, ());
+}
+
 /// Kirim antrean, lalu tarik perubahan dari server.
 pub(crate) async fn refresh(app: &AppHandle, a: &Active) {
     let _busy = a.busy.lock().await;
@@ -199,6 +209,7 @@ pub(crate) async fn refresh(app: &AppHandle, a: &Active) {
         let s = a.session().await?;
         let problems = ops::flush(&s, &a.db).await?;
         let fresh = sync::run(&s, &a.db).await?;
+        mail_ready(app, a, &fresh);
         // Kegagalan buku alamat tidak boleh menutupi hasil email.
         let contact_problem = contacts::sync(&s, &a.db).await.err().map(|e| e.to_string());
         let calendar_problem = calendar::sync(&s, &a.db).await.err().map(|e| e.to_string());
@@ -207,13 +218,12 @@ pub(crate) async fn refresh(app: &AppHandle, a: &Active) {
             (Some(a), Some(b)) => Some(format!("{a}; {b}")),
             (a, b) => a.or(b),
         };
-        Ok::<_, Error>((problems, fresh, contact_problem, calendar_problem, identity_problem))
+        Ok::<_, Error>((problems, contact_problem, calendar_problem, identity_problem))
     }
     .await;
     let tampil = is_current(app, &a.account.email);
     match result {
-        Ok((problems, fresh, contact_problem, calendar_problem, identity_problem)) => {
-            notify(app, a, &fresh);
+        Ok((problems, contact_problem, calendar_problem, identity_problem)) => {
             let shown = ops::summary(&problems)
                 .or(contact_problem)
                 .or(calendar_problem)
@@ -267,10 +277,13 @@ async fn refresh_mail(app: &AppHandle, a: &Active) {
         let mut s = a.imap().await?;
         let mut problems = crate::imap::flush(&mut s, &a.db, &conf, &password).await?;
         let fresh = crate::imap::sync(&mut s, &a.db).await?;
+        mail_ready(app, a, &fresh);
         // Kembalikan koneksinya dulu: langkah berikut meminjam dari kumpulan yang sama.
         drop(s);
         problems.extend(crate::pim_sync::refresh(a).await);
-        Ok::<_, Error>((problems, fresh))
+        problems.extend(crate::dav::refresh(a).await);
+        // Sudah diberitahukan di atas.
+        Ok::<_, Error>((problems, Vec::new()))
     }
     .await;
     let tampil = is_current(app, &a.account.email);
@@ -333,6 +346,13 @@ fn kick(app: &AppHandle, a: Arc<Active>) {
     tauri::async_runtime::spawn(async move { refresh(&app, &a).await });
 }
 
+/// Server diminta mengirim ping tiap 30 detik. Diam lebih lama dari ini berarti koneksinya putus
+/// tanpa kabar (misalnya setelah komputer tidur), jadi sambung lagi.
+const PUSH_SILENCE: Duration = Duration::from_secs(100);
+/// Selama push tidak jalan, email baru dicari sendiri dengan jeda paling lama ini (detik).
+/// Ditambah tunggu jawaban push 45 detik, jadi sekitar semenit sekali.
+const PUSH_RETRY_MAX: u64 = 15;
+
 /// Push dari server, dan cek berkala 5 menit sebagai cadangan.
 async fn push_loop(app: AppHandle, a: Arc<Active>) {
     if a.is_ews() {
@@ -350,14 +370,14 @@ async fn push_loop(app: AppHandle, a: Arc<Active>) {
         let stream = async { a.session().await?.events().await }.await;
         if let Ok(mut stream) = stream {
             wait = 5;
-            while let Ok(Some(chunk)) = stream.chunk().await {
+            while let Ok(Ok(Some(chunk))) = tokio::time::timeout(PUSH_SILENCE, stream.chunk()).await {
                 if String::from_utf8_lossy(&chunk).contains("event: state") {
                     refresh(&app, &a).await;
                 }
             }
         }
         tokio::time::sleep(Duration::from_secs(wait)).await;
-        wait = (wait * 2).min(300);
+        wait = (wait * 2).min(PUSH_RETRY_MAX);
         refresh(&app, &a).await;
     }
 }
@@ -775,13 +795,18 @@ pub fn send_email(app: AppHandle, state: State<'_, AppState>, mut message: Outgo
 pub fn outbox_action(app: AppHandle, state: State<'_, AppState>, id: i64, retry: bool) -> Result<(), String> {
     let a = active(&state)?;
     {
-        let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+        let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
         if retry {
             db.clear_op_error(id)?;
         } else {
             // Kontak atau acara yang dibuang: perubahan lokalnya dibatalkan lewat sync ulang penuh.
             if let Some(op) = db.ops()?.into_iter().find(|o| o.id == id) {
                 if ops::PIM_KINDS.contains(&op.kind.as_str()) {
+                    if a.is_imap() && op.kind.starts_with("event_") {
+                        crate::dav_events::forget(&mut db, &op.payload)?;
+                    } else if a.is_imap() {
+                        crate::dav::forget(&mut db, &op.payload)?;
+                    }
                     db.remove_meta(ops::state_key(&op.kind))?;
                 }
             }
@@ -1861,6 +1886,12 @@ pub async fn import_ics_data(app: AppHandle, state: State<'_, AppState>, data_ba
     }
     let data = STANDARD.decode(data_base64.trim()).map_err(|_| "Berkas tidak bisa dibaca".to_string())?;
     let a = active(&state)?;
+    if a.is_imap() {
+        let n = crate::dav_events::import(&a, &data)?;
+        let _ = app.emit("changed", ());
+        kick(&app, a);
+        return Ok(n);
+    }
     let s = a.session().await?;
     if !s.supports(jmap::CALENDARS) {
         return Err("Server tidak mendukung kalender".into());
@@ -1919,6 +1950,36 @@ async fn reminder_loop(app: AppHandle, a: Arc<Active>) {
     }
 }
 
+/// Status kalender dan kontak akun IMAP; None untuk jenis akun lain.
+#[tauri::command]
+pub fn dav_status(state: State<'_, AppState>) -> Result<Option<crate::dav::DavState>, String> {
+    let a = active(&state)?;
+    Ok(a.is_imap().then(|| crate::dav::state(&a)))
+}
+
+async fn dav_restart(app: &AppHandle, a: &Active) -> Result<crate::dav::DavState, String> {
+    let done = crate::dav::restart(a).await;
+    let _ = app.emit("changed", ());
+    done
+}
+
+#[tauri::command]
+pub async fn dav_configure(app: AppHandle, state: State<'_, AppState>, url: String, username: String, password: Option<String>) -> Result<crate::dav::DavState, String> {
+    let a = active(&state)?;
+    if !a.is_imap() {
+        return Err("Bukan akun IMAP".into());
+    }
+    crate::dav::configure(&a, &url, &username, password.as_deref())?;
+    dav_restart(&app, &a).await
+}
+
+#[tauri::command]
+pub async fn dav_allow(app: AppHandle, state: State<'_, AppState>, url: String) -> Result<crate::dav::DavState, String> {
+    let a = active(&state)?;
+    crate::dav::allow(&a, &url)?;
+    dav_restart(&app, &a).await
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Capabilities {
@@ -1928,6 +1989,11 @@ pub struct Capabilities {
     sieve: bool,
     /// Tugas dan catatan hanya ada di komputer ini (POP3).
     pim_local: bool,
+    /// Kalender hanya bisa dibaca (IMAP lewat CalDAV).
+    calendar_read_only: bool,
+    contacts_read_only: bool,
+    /// Akun IMAP: apakah servernya mengirim undangan. None: Lettra yang menentukan kapan peserta dikabari.
+    calendar_invites: Option<bool>,
 }
 
 fn cached_caps(a: &Active) -> Option<Capabilities> {
@@ -1940,6 +2006,7 @@ fn cached_caps(a: &Active) -> Option<Capabilities> {
         vacation: v["vacation"].as_bool().unwrap_or(false),
         sieve: v["sieve"].as_bool().unwrap_or(false),
         pim_local: a.is_pop3(),
+        calendar_read_only: false, contacts_read_only: false, calendar_invites: None,
     })
 }
 
@@ -1948,7 +2015,11 @@ fn cached_caps(a: &Active) -> Option<Capabilities> {
 pub async fn capabilities(state: State<'_, AppState>) -> Result<Capabilities, String> {
     let a = active(&state)?;
     if a.is_ews() {
-        return Ok(Capabilities { contacts: true, calendars: true, vacation: true, sieve: false, pim_local: false });
+        return Ok(Capabilities { contacts: true, calendars: true, vacation: true, sieve: false, pim_local: false, calendar_read_only: false, contacts_read_only: false, calendar_invites: None });
+    }
+    if a.is_imap() {
+        let dav = crate::dav::state(&a);
+        return Ok(Capabilities { contacts: dav.contacts.is_some(), calendars: dav.calendar.is_some(), vacation: false, sieve: false, pim_local: false, calendar_read_only: !crate::dav_events::writable(&a), contacts_read_only: !crate::dav::contacts_writable(&a), calendar_invites: Some(crate::dav_events::invites(&a)) });
     }
     let caps = match a.session().await {
         Ok(s) => Capabilities {
@@ -1957,8 +2028,9 @@ pub async fn capabilities(state: State<'_, AppState>) -> Result<Capabilities, St
             vacation: s.supports(jmap::VACATION),
             sieve: s.supports(jmap::SIEVE),
             pim_local: false,
+            calendar_read_only: false, contacts_read_only: false, calendar_invites: None,
         },
-        Err(_) => return Ok(cached_caps(&a).unwrap_or(Capabilities { contacts: false, calendars: false, vacation: false, sieve: false, pim_local: a.is_pop3() })),
+        Err(_) => return Ok(cached_caps(&a).unwrap_or(Capabilities { contacts: false, calendars: false, vacation: false, sieve: false, pim_local: a.is_pop3(), calendar_read_only: false, contacts_read_only: false, calendar_invites: None })),
     };
     let raw = json!({
         "contacts": caps.contacts,
@@ -1991,9 +2063,19 @@ fn temp_id() -> String {
     format!("local-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default())
 }
 
+/// Akun IMAP: kontak dan acara bisa diubah bila ada buku alamat atau kalender yang boleh ditulis.
+fn imap_can(a: &Active, kind: &str) -> Result<(), String> {
+    match a.is_imap() {
+        true if !kind.starts_with("contact_") => if crate::dav_events::writable(a) { Ok(()) } else { Err(crate::dav::READ_ONLY.into()) },
+        true if !crate::dav::contacts_writable(a) => Err("Buku alamat di server ini hanya bisa dibaca".into()),
+        _ => Ok(()),
+    }
+}
+
 /// Simpan kontak atau acara lewat antrean: terapkan di cache dulu, kirim saat tersambung.
 /// Mengubah item yang masih sementara memperbarui antrean pembuatannya, bukan menambah aksi baru.
-fn queue_save(a: &Active, kind: &str, input: Value) -> Result<String, String> {
+pub(crate) fn queue_save(a: &Active, kind: &str, input: Value) -> Result<String, String> {
+    imap_can(a, kind)?;
     let given = input["id"].as_str().unwrap_or_default().to_string();
     let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
     if given.starts_with("local-") {
@@ -2005,6 +2087,13 @@ fn queue_save(a: &Active, kind: &str, input: Value) -> Result<String, String> {
         let mut payload = input;
         payload["id"] = Value::Null;
         payload["tempId"] = json!(given);
+        // Kontak atau acara dari berkas: suntingan masuk ke isi aslinya.
+        if let Some(raw) = op.payload["raw"].as_str().filter(|_| kind == "event_save") {
+            payload["raw"] = json!(crate::dav_events::edit_raw(raw, &payload)?);
+        } else if let Some(raw) = op.payload["raw"].as_str() {
+            let input = serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
+            payload["raw"] = json!(crate::vcard::parse(raw, "", "").and_then(|c| crate::vcard::edit(raw, &c, &input)));
+        }
         ops::apply_local(&mut db, kind, &payload)?;
         db.set_op_payload(op.id, &payload)?;
         return Ok(given);
@@ -2018,13 +2107,28 @@ fn queue_save(a: &Active, kind: &str, input: Value) -> Result<String, String> {
     } else {
         given
     };
+    if a.is_imap() && kind == "contact_save" {
+        // CardDAV mengirim selisihnya saja, jadi keadaan sebelum disunting ikut disimpan.
+        let before = db.contacts(None)?.into_iter().find(|c| c.id == id);
+        if before.as_ref().is_some_and(|c| c.read_only) {
+            return Err("Buku alamat di server ini hanya bisa dibaca".into());
+        }
+        payload["before"] = serde_json::to_value(before).map_err(|e| e.to_string())?;
+        // Kontak yang digabung hilang dari daftar bersamaan.
+        let also: Vec<String> = payload["alsoDelete"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+        db.delete_contacts(&also)?;
+    }
+    if a.is_imap() && kind == "event_save" {
+        crate::dav_events::prepare(&mut db, &id, &mut payload)?;
+    }
     ops::apply_local(&mut db, kind, &payload)?;
     db.push_op(kind, &payload)?;
     Ok(id)
 }
 
 /// Hapus lewat antrean. Item sementara cukup dibuang dari antrean dan cache.
-fn queue_delete(a: &Active, save_kind: &str, delete_kind: &str, payload: Value) -> Result<(), String> {
+pub(crate) fn queue_delete(a: &Active, save_kind: &str, delete_kind: &str, payload: Value) -> Result<(), String> {
+    imap_can(a, delete_kind)?;
     let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
     let id = payload["id"].as_str().unwrap_or_default();
     if id.starts_with("local-") {
@@ -2032,6 +2136,9 @@ fn queue_delete(a: &Active, save_kind: &str, delete_kind: &str, payload: Value) 
             db.delete_op(o.id)?;
         }
         return ops::apply_local(&mut db, delete_kind, &payload);
+    }
+    if a.is_imap() && delete_kind == "event_delete" {
+        crate::dav_events::hide(&mut db, id)?;
     }
     ops::apply_local(&mut db, delete_kind, &payload)?;
     db.push_op(delete_kind, &payload)?;
@@ -2149,6 +2256,35 @@ pub async fn note_labels_rename(app: AppHandle, state: State<'_, AppState>, acco
     Ok(())
 }
 
+/// Impor .vcf ke akun IMAP lewat antrean. Isi asli tiap kontak ikut dikirim, termasuk bagian yang tidak ditampilkan Lettra.
+pub(crate) fn import_vcards(a: &Active, data: &[u8]) -> Result<contact_tools::ImportResult, String> {
+    let cards = crate::vcard::split(&crate::vcard::decode_file(data));
+    if cards.is_empty() {
+        return Err("Tidak ada kontak yang terbaca di berkas ini".into());
+    }
+    if cards.len() > contact_tools::MAX_IMPORT {
+        return Err(format!("Paling banyak {} kontak sekali impor", contact_tools::MAX_IMPORT));
+    }
+    let mut seen: std::collections::HashSet<String> = a_db(a).contacts(None)?.iter().flat_map(|c| c.emails.iter().map(|e| e.value.trim().to_lowercase())).collect();
+    let mut result = contact_tools::ImportResult::default();
+    for card in cards {
+        let Some((input, raw)) = crate::vcard::imported(&card) else {
+            result.skipped += 1;
+            continue;
+        };
+        let email = input.emails.iter().map(|e| e.value.trim().to_lowercase()).find(|e| !e.is_empty());
+        if contacts::validate(&input).is_err() || email.is_some_and(|e| !seen.insert(e)) {
+            result.skipped += 1;
+            continue;
+        }
+        let mut payload = serde_json::to_value(&input).map_err(|e| e.to_string())?;
+        payload["raw"] = json!(raw);
+        queue_save(a, "contact_save", payload)?;
+        result.created += 1;
+    }
+    Ok(result)
+}
+
 #[tauri::command]
 pub async fn contacts_import_vcf(app: AppHandle, state: State<'_, AppState>, data_base64: String) -> Result<contact_tools::ImportResult, String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
@@ -2157,6 +2293,12 @@ pub async fn contacts_import_vcf(app: AppHandle, state: State<'_, AppState>, dat
     }
     let data = STANDARD.decode(data_base64.trim()).map_err(|_| "Berkas tidak bisa dibaca".to_string())?;
     let a = active(&state)?;
+    if a.is_imap() {
+        let result = import_vcards(&a, &data)?;
+        let _ = app.emit("changed", ());
+        kick(&app, a);
+        return Ok(result);
+    }
     let s = a.session().await?;
     if !s.supports(jmap::CONTACTS) {
         return Err("Server tidak mendukung buku alamat".into());
@@ -2176,12 +2318,30 @@ pub fn contacts_export_vcf(state: State<'_, AppState>, ids: Option<Vec<String>>)
 #[tauri::command]
 pub fn contacts_duplicates(state: State<'_, AppState>) -> Result<Vec<Vec<Contact>>, String> {
     let a = active(&state)?;
-    let list = a.db.lock().unwrap_or_else(|p| p.into_inner()).contacts(None)?;
+    // Kontak yang tidak boleh diubah tidak bisa digabung.
+    let list: Vec<Contact> = a_db(&a).contacts(None)?.into_iter().filter(|c| !c.read_only).collect();
     let groups = contact_tools::find_duplicates(&list);
     Ok(groups
         .into_iter()
         .map(|ids| ids.iter().filter_map(|id| list.iter().find(|c| &c.id == id).cloned()).collect())
         .collect())
+}
+
+/// Gabungan lewat antrean: satu aksi, supaya yang lain tidak terhapus bila kontak utamanya gagal disimpan.
+pub(crate) fn merge_queued(a: &Active, primary: &str, others: &[String]) -> Result<Contact, String> {
+    let all = a_db(a).contacts(None)?;
+    if others.is_empty() || others.iter().any(|o| o == primary) {
+        return Err("Pilih kontak lain untuk digabung".into());
+    }
+    let first = all.iter().find(|c| c.id == primary).ok_or("Kontak utama tidak ditemukan")?;
+    let rest: Vec<Contact> = all.iter().filter(|c| others.contains(&c.id) && !c.read_only).cloned().collect();
+    if rest.len() != others.len() {
+        return Err("Ada kontak yang tidak ditemukan".into());
+    }
+    let mut payload = serde_json::to_value(contact_tools::merge_contacts(first, &rest)).map_err(|e| e.to_string())?;
+    payload["alsoDelete"] = json!(others);
+    let id = queue_save(a, "contact_save", payload)?;
+    a_db(a).contacts(None)?.into_iter().find(|c| c.id == id).ok_or_else(|| "Kontak tidak ditemukan".into())
 }
 
 #[tauri::command]
@@ -2190,6 +2350,12 @@ pub async fn contacts_merge(app: AppHandle, state: State<'_, AppState>, primary_
         return Err("Tunggu sampai semua kontak terkirim ke server, lalu gabungkan".into());
     }
     let a = active(&state)?;
+    if a.is_imap() {
+        let merged = merge_queued(&a, &primary_id, &other_ids)?;
+        let _ = app.emit("changed", ());
+        kick(&app, a);
+        return Ok(merged);
+    }
     let s = a.session().await?;
     let merged = contact_tools::merge_remote(&s, &a.db, &contact_account(&s), &primary_id, &other_ids).await?;
     let _ = app.emit("changed", ());
@@ -2608,6 +2774,8 @@ async fn pst_import_pim(a: &Arc<Active>, path: &str, f: &crate::pst::PstFolder) 
     let contacts = f.kind == "contacts";
     let supported = if a.is_ews() {
         true
+    } else if a.is_imap() {
+        if contacts { crate::dav::contacts_writable(a) } else { crate::dav_events::writable(a) }
     } else if a.mail().is_some() {
         false
     } else {

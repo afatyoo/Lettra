@@ -11,10 +11,12 @@ function jam(d: Date): string {
 }
 
 /** Grid jam untuk satu minggu (7 kolom) atau satu hari (1 kolom). */
-export function WeekView({ days, events, onOpen, onSlot, taskCells }: {
+export function WeekView({ days, events, onOpen, onSlot, taskCells, slide = "" }: {
   days: Date[];
   /** Baris tugas per hari, sejajar dengan `days`; tampil di baris sepanjang hari. */
   taskCells?: React.ReactNode[];
+  /** Arah masuk kolom saat periode berganti: next, prev, atau fade. Kolom memakai tanggal sebagai key, jadi gulir tidak ikut diulang. */
+  slide?: string;
   events: Occurrence[];
   onOpen: (o: Occurrence) => void;
   onSlot: (start: Date) => void;
@@ -46,7 +48,7 @@ export function WeekView({ days, events, onOpen, onSlot, taskCells }: {
       <div className="week-head">
         <span />
         {days.map((d) => (
-          <span key={d.toISOString()} className={isSameDay(d, now) ? "hari-ini" : ""}>
+          <span key={d.toISOString()} className={`cal-slide ${slide} ${isSameDay(d, now) ? "hari-ini" : ""}`}>
             {t(WEEKDAYS[(d.getDay() + 6) % 7])} <b>{d.getDate()}</b>
           </span>
         ))}
@@ -55,11 +57,11 @@ export function WeekView({ days, events, onOpen, onSlot, taskCells }: {
         <div className="week-allday" aria-label={t("Sepanjang hari")}>
           <span className="week-gutter-label">{t("Sehari")}</span>
           {columns.map((c, i) => (
-            <div key={c.day.toISOString()} className="week-allday-cell">
+            <div key={c.day.toISOString()} className={`week-allday-cell cal-slide ${slide}`}>
               {taskCells?.[i]}
               {c.allDay.map((o) => (
                 <button key={`${o.eventId}-${o.localStart}`} className="week-chip" onClick={() => onOpen(o)}
-                  style={{ borderLeftColor: o.color ?? "var(--accent)" }}>{o.title}</button>
+                  style={{ borderLeftColor: o.color ?? "var(--accent)", "--ev": o.color ?? "var(--accent)" } as React.CSSProperties}>{o.title}</button>
               ))}
             </div>
           ))}
@@ -73,15 +75,15 @@ export function WeekView({ days, events, onOpen, onSlot, taskCells }: {
         </div>
         {columns.map((c) => (
           <div key={c.day.toISOString()} role="gridcell" aria-label={c.day.toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long" })}
-            className={`week-col ${isSameDay(c.day, now) ? "hari-ini" : ""}`} style={{ height: 24 * HOUR_PX }}
+            className={`week-col cal-slide ${slide} ${isSameDay(c.day, now) ? "hari-ini" : ""}`} style={{ height: 24 * HOUR_PX }}
             onClick={(e) => slot(c.day, e)}>
             {c.timed.map((p) => (
-              <button key={`${p.item.eventId}-${p.item.localStart}`} className="week-event"
+              <button key={`${p.item.eventId}-${p.item.localStart}`} className={`week-event ${p.height < 45 ? "pendek" : ""}`}
                 style={{
                   top: p.top * PX_PER_MIN, height: p.height * PX_PER_MIN - 2,
                   left: `calc(${(p.column / p.columns) * 100}% + 2px)`, width: `calc(${100 / p.columns}% - 4px)`,
-                  borderLeftColor: p.item.color ?? "var(--accent)",
-                }}
+                  borderLeftColor: p.item.color ?? "var(--accent)", "--ev": p.item.color ?? "var(--accent)",
+                } as React.CSSProperties}
                 onClick={(e) => { e.stopPropagation(); onOpen(p.item); }}>
                 <b>{p.item.title}</b>
                 <small>{jam(new Date(p.item.startUtc))}</small>

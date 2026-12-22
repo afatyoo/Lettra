@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import "./styles.css";
+import "./ui/motion.css";
 import { demoBackend, liveBackend, type AccountInfo, type Backend } from "./data/backend";
 import { nextAfterLogout } from "./ui/accountFlow";
 import { Login } from "./ui/Login";

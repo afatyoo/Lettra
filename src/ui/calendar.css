@@ -1,0 +1,136 @@
+/* Kalender: penyempurnaan di atas styles.css. Gerak memakai token dan keyframes dari motion.css. */
+
+/* Bilah atas */
+.calendar .bar .btn-line { padding: 0 12px; }
+.calendar .cal-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.calendar .cal-task-filter { font-size: 12px; color: var(--text-2); }
+.calendar .cal-task-filter.on { color: var(--text); }
+
+/* Pemilih tampilan: tiga kolom sama lebar, jadi penanda cukup digeser kelipatan 100%. */
+.calendar .cal-seg { position: relative; flex: none; display: grid; grid-template-columns: repeat(3, 1fr); height: 34px; padding: 2px; box-sizing: border-box; overflow: visible; background: var(--bg); }
+.calendar .cal-seg::before {
+  content: ""; position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc((100% - 4px) / 3); box-sizing: border-box;
+  border-radius: 7px; background: var(--surface); border: 1px solid var(--border); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  transform: translateX(calc(var(--seg, 0) * 100%)); transition: transform var(--slow) var(--ease);
+}
+.calendar .cal-seg button { position: relative; padding: 0 12px; border: 0; border-radius: 7px; background: none; }
+.calendar .cal-seg button:hover { color: var(--text); }
+
+/* Pindah periode: isi baru masuk dari arah tujuan. Hanya berjalan saat elemen baru dipasang atau arahnya berganti. */
+.calendar .cal-slide.next { animation: cal-next var(--slow) var(--ease) backwards; }
+.calendar .cal-slide.prev { animation: cal-prev var(--slow) var(--ease) backwards; }
+.calendar .cal-slide.fade { animation: fade-in var(--mid) ease-out backwards; }
+@keyframes cal-next { from { opacity: 0; transform: translateX(28px); } }
+@keyframes cal-prev { from { opacity: 0; transform: translateX(-28px); } }
+
+/* Bulan */
+.calendar .cal-weekdays { padding: 8px 13px 0; font-weight: 500; }
+.cal-frame { flex: 1; min-height: 0; margin: 4px 12px 0; border: 1px solid var(--border); border-radius: 12px; overflow: hidden auto; background: var(--surface); }
+.cal-frame .cal-grid { min-height: 100%; margin: 0; border: 0; border-radius: 0; overflow: visible; }
+.calendar .cal-cell { padding: 6px; gap: 3px; min-width: 0; transition: background-color var(--fast) ease-out, box-shadow var(--fast) ease-out; }
+.calendar .cal-cell.luar { background: color-mix(in srgb, var(--bg) 55%, var(--surface)); }
+.calendar .cal-cell:hover { background: var(--hover); }
+.calendar .cal-cell.dipilih { background: color-mix(in srgb, var(--accent) 7%, var(--surface)); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.calendar .cal-cell:focus-visible { outline-offset: -4px; }
+.calendar .cal-date { box-sizing: border-box; min-width: 22px; height: 22px; flex: none; font-weight: 500; font-variant-numeric: tabular-nums; }
+.calendar .cal-cell.hari-ini .cal-date { font-weight: 700; }
+.calendar .cal-more { flex: none; padding-left: 6px; }
+
+/* Acara berwarna sesuai kalendernya (--ev dipasang per acara). */
+.calendar .cal-chip, .calendar .week-chip, .calendar .week-event { background: color-mix(in srgb, var(--ev, var(--accent)) 14%, var(--surface)); color: var(--text); }
+.calendar .cal-chip:hover, .calendar .week-chip:hover, .calendar .week-event:hover { background: color-mix(in srgb, var(--ev, var(--accent)) 24%, var(--surface)); }
+.calendar .cal-chip { flex: none; gap: 5px; padding: 2px 6px; line-height: 14px; cursor: pointer; animation: fade-in var(--mid) ease-out backwards; transition: background-color var(--fast) ease-out, transform var(--mid) var(--ease); }
+.calendar .dipilih .cal-chip:not(:hover) { background: color-mix(in srgb, var(--ev, var(--accent)) 20%, var(--surface)); }
+.calendar .cal-chip-time { flex: none; font-variant-numeric: tabular-nums; }
+.calendar .luar .cal-chip-title { color: var(--text-2); }
+.calendar .cal-chip:focus-visible, .calendar .week-chip:focus-visible, .calendar .week-event:focus-visible { outline-offset: -2px; }
+.calendar .cal-chip:active, .calendar .week-chip:active, .calendar .week-event:active { transform: scale(0.98); transition-duration: 60ms; }
+.calendar .cal-task { flex: none; gap: 5px; padding: 1px 6px; line-height: 14px; }
+.calendar .cal-task-title { transition: color var(--fast) ease-out; }
+
+/* Minggu dan hari */
+.calendar .week { margin-top: 12px; }
+.calendar .week-head { overflow: hidden; }
+.calendar .week-head span { padding: 8px 4px; }
+.calendar .week-head span b { display: inline-grid; place-items: center; box-sizing: border-box; min-width: 24px; height: 24px; padding: 0 4px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.calendar .week-allday { overflow: hidden; }
+.calendar .week-allday-cell { padding: 4px 3px; gap: 3px; }
+.calendar .week-gutter-label { padding: 6px 6px 4px 0; }
+.calendar .week-chip { padding: 2px 6px; }
+.calendar .week-chip, .calendar .week-event { animation: fade-in var(--mid) ease-out backwards; }
+.calendar .week-body { overflow-x: hidden; }
+.calendar .week-gutter span { font-variant-numeric: tabular-nums; }
+.calendar .week-event { padding: 3px 6px; border-radius: 6px; line-height: 14px; }
+.calendar .week-event b { flex: none; font-weight: 600; }
+.calendar .week-event.pendek { flex-direction: row; align-items: center; gap: 6px; padding-block: 0; }
+.calendar .week-event.pendek b { flex: 0 1 auto; min-width: 0; }
+.calendar .week-now { z-index: 1; }
+.calendar .week-now::before { content: ""; position: absolute; left: 0; top: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
+
+/* Agenda */
+.calendar .cal-agenda { box-sizing: border-box; flex: none; padding: 0 14px 16px; }
+.calendar .cal-agenda h3 { min-height: 56px; margin: 0; display: flex; align-items: center; font-size: 14px; }
+.cal-agenda-day.ganti { animation: detail-in var(--mid) var(--ease) backwards; }
+.calendar .cal-agenda-tasks { gap: 2px; margin: 0 0 12px; }
+.calendar .cal-agenda-tasks .cal-task { gap: 8px; padding: 5px 8px; line-height: 18px; border-radius: 8px; transition: background-color var(--fast) ease-out; }
+.calendar .cal-agenda-tasks .cal-task:hover { background: var(--hover); }
+.calendar .cal-agenda-tasks .cal-task input { width: 15px; height: 15px; }
+.calendar .cal-agenda-item { gap: 10px; padding: 10px 12px; }
+.calendar .cal-agenda-item > span:last-child { min-width: 0; }
+.calendar .cal-agenda-item b { font-weight: 600; overflow-wrap: anywhere; }
+.calendar .cal-agenda-item small { display: block; margin-top: 2px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.calendar .cal-agenda-item .cal-dot { width: 8px; height: 8px; margin-top: 5px; }
+.calendar .cal-agenda-item:hover { border-color: color-mix(in srgb, var(--ev, var(--accent)) 45%, var(--border)); }
+.calendar .cal-agenda-item:active { transform: scale(0.985); transition-duration: 60ms; }
+.cal-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 44px 12px; color: var(--text-3); text-align: center; }
+.cal-empty svg { opacity: 0.6; }
+.cal-empty .note { margin: 0; font-size: 13px; }
+
+/* Jendela acara: label di atas dan input membulat, sama dengan form kontak. */
+.calendar .cal-dialog { box-sizing: border-box; gap: 12px; }
+.calendar .cal-dialog h3 { display: flex; align-items: baseline; gap: 10px; overflow-wrap: anywhere; }
+.calendar .cal-dialog h3 .cal-dot { width: 10px; height: 10px; }
+.calendar .cal-line svg { flex: none; }
+.calendar .cal-dialog .field { flex-direction: column; align-items: stretch; gap: 5px; height: auto; padding: 0; border: 0; }
+.calendar .cal-dialog .field > label { flex: none; font-size: 12px; font-weight: 500; color: var(--text-2); }
+.calendar .cal-dialog .field > input, .calendar .cal-dialog .field > select, .calendar .cal-dialog .field > textarea {
+  flex: none; box-sizing: border-box; width: 100%; height: 34px; padding: 0 10px; font: inherit; color: var(--text); background: var(--surface);
+  border: 1px solid var(--border); border-radius: 8px; outline: none; transition: border-color var(--fast) ease-out, box-shadow var(--fast) ease-out;
+}
+.calendar .cal-dialog .field > textarea { height: auto; min-height: 68px; padding: 8px 10px; line-height: 1.5; }
+.calendar .cal-dialog .field > :is(input, select, textarea):focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+.calendar .cal-dialog .field > :disabled { opacity: 0.6; }
+.calendar .cal-check input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
+.calendar .cal-row { gap: 12px; }
+.calendar .cal-hint { margin: -6px 0 0; }
+.calendar .field > .cal-hint { margin: 0; }
+.calendar .cal-dialog-foot { margin-top: 6px; }
+.calendar .cal-dialog-foot .note { margin: 0; }
+/* Form panjang: Simpan dan Batal tetap terlihat saat isinya digulir. */
+.calendar .cal-dialog:has(> .field) { padding-bottom: 0; }
+.calendar .field ~ .cal-dialog-foot { position: sticky; bottom: 0; z-index: 1; margin: 4px -22px 0; padding: 12px 22px; background: var(--surface); border-top: 1px solid var(--border); }
+.calendar .cal-dialog-foot :is(.btn-line, .btn-dark) { width: auto; height: 34px; padding: 0 14px; display: inline-flex; align-items: center; gap: 6px; }
+
+/* Jendela sempit: agenda menyusut, lalu tombol Acara baru tinggal ikon (teksnya tetap dibaca pembaca layar). */
+@media (max-width: 1140px) { .calendar .cal-agenda { width: 220px; } }
+@media (max-width: 1040px) {
+  .calendar .bar .btn-dark { width: 34px; padding: 0; gap: 0; justify-content: center; font-size: 0; }
+  .calendar .bar { gap: 4px; padding: 0 12px; }
+  .calendar .cal-seg button { padding: 0 6px; }
+  .calendar .cal-title { font-size: 13px; }
+  /* Sel terlalu sempit untuk jam dan judul: judul didahulukan, jam tetap dibaca pembaca layar dan ada di agenda. */
+  .calendar .cal-chip { position: relative; }
+  .calendar .cal-chip-time { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+
+@media (prefers-reduced-motion: reduce) { .calendar .cal-chip:active { transform: none; } }
+
+/* Isi acara di jendela rincian: baris baru dipertahankan, isi panjang bergulir sendiri. */
+.calendar .cal-notes { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 8px 6px; padding-top: 12px; border-top: 1px solid var(--border); animation: fade-in var(--mid) ease-out backwards; }
+.calendar .cal-notes > svg { margin-top: 3px; color: var(--text-2); }
+.calendar .cal-notes-text { max-height: 260px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; user-select: text; -webkit-user-select: text; }
+.calendar .cal-notes-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+.calendar .cal-notes-text .link { display: inline; margin: 0; padding: 0; font: inherit; text-align: left; overflow-wrap: anywhere; }
+.calendar .cal-notes-text .link:hover { text-decoration: underline; }
+.calendar .cal-notes > :is(.confirm-row, .error) { grid-column: 2; margin: 0; }
+.calendar .cal-notes .btn-line { width: auto; height: 30px; padding: 0 12px; }

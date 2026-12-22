@@ -1,0 +1,61 @@
+/* Gerak bersama: satu kecepatan dan satu lengkung untuk seluruh aplikasi. Hanya transform, opacity, dan warna. */
+:root {
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --spring: cubic-bezier(0.3, 1.45, 0.5, 1);
+  --fast: 120ms;
+  --mid: 200ms;
+  --slow: 280ms;
+}
+
+/* Tombol: berubah halus saat disorot, mengecil sedikit saat ditekan. */
+button, .card, .task-row, .select, .member-option, .merge-person {
+  transition: background-color var(--fast) ease-out, color var(--fast) ease-out, border-color var(--fast) ease-out,
+    box-shadow var(--fast) ease-out, opacity var(--fast) ease-out, filter var(--fast) ease-out, transform var(--mid) var(--ease);
+}
+.btn-dark:active:not(:disabled), .btn-line:active:not(:disabled), .btn-danger:active:not(:disabled), .compose-btn:active, .send:active:not(:disabled),
+.tool:active:not(:disabled) { transform: scale(0.97); transition-duration: 60ms; }
+.icon-btn:active:not(:disabled), .rail-btn:active, .star:active { transform: scale(0.88); transition-duration: 60ms; }
+.nav-item:active, .card:active, .contact-card:active, .note-card:active, .account-item:active { transform: scale(0.985); transition-duration: 60ms; }
+.folder-more:active:not(:disabled) { transform: translateY(-50%) scale(0.88); }
+
+/* Rel: satu penanda yang meluncur ke menu tujuan. */
+.rail { position: relative; }
+.rail-btn.on::before { content: none; }
+.rail-ind { position: absolute; left: 0; top: 0; width: 3px; height: 20px; border-radius: 0 3px 3px 0; background: var(--accent); transition: transform var(--slow) var(--ease); }
+.rail-btn:hover svg { transform: scale(1.08); }
+.rail-btn svg { transition: transform var(--mid) var(--ease); }
+.rail-btn.on svg { animation: rail-pop var(--slow) var(--spring); }
+
+/* Pindah menu. Tanpa fill "forwards": transform yang tertinggal akan menjebak dialog position: fixed. */
+.contacts, .calendar, .tasks, .notes { animation: page-in var(--mid) var(--ease) backwards; }
+.app > .list, .app > .reader { animation: fade-in var(--mid) ease-out backwards; }
+
+/* Email yang dibuka, dan bagian Pengaturan yang dipilih. */
+.list > .list-scroll { animation: page-in var(--mid) var(--ease) backwards; }
+.reader-scroll, .selection-panel { animation: detail-in var(--mid) var(--ease) backwards; }
+.dialog-main > * { animation: fade-in var(--mid) ease-out backwards; }
+.placeholder > div { animation: fade-in var(--slow) ease-out backwards; }
+
+/* Jendela dan menu melayang. */
+.overlay { animation: fade-in var(--fast) ease-out backwards; }
+.overlay > * { animation: dialog-in var(--mid) var(--ease) backwards; }
+.context-menu, .view-menu, .label-menu, .account-menu, .folder-menu, .suggest { animation: menu-in var(--fast) var(--ease) backwards; }
+.composer { animation: composer-in var(--slow) var(--ease) backwards; }
+.toast { animation: toast-in var(--slow) var(--ease) backwards; }
+.update-banner { animation: page-in var(--slow) var(--ease) backwards; }
+
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes page-in { from { opacity: 0; transform: translateY(8px); } }
+@keyframes detail-in { from { opacity: 0; transform: translateX(10px); } }
+@keyframes dialog-in { from { opacity: 0; transform: translateY(10px) scale(0.97); } }
+@keyframes menu-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } }
+@keyframes composer-in { from { opacity: 0; transform: translateY(24px); } }
+@keyframes toast-in { from { opacity: 0; transform: translate(-50%, 16px); } }
+@keyframes rail-pop { from { transform: scale(0.8); } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; transition-duration: 0.01ms !important; }
+  .spin { animation-duration: 1s !important; }
+  button:active, button:active svg { transform: none !important; }
+  .folder-more:active { transform: translateY(-50%) !important; }
+}

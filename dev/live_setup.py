@@ -55,6 +55,8 @@ else:
             "credentials": {"0": {"@type": "Password", "secret": password}}}}})
     # EWS mati secara bawaan dan baru dilayani setelah pengaturan dimuat ulang.
     call("x:Exchange/set", {"update": {"singleton": {"enable": True}}})
+    # Semua tes memakai satu akun, jadi batas bawaan 1000 permintaan per menit cepat habis.
+    call("x:Http/set", {"update": {"singleton": {"rateLimitAuthenticated": {"count": 100000, "period": 60000}}}})
     call("x:Action/set", {"create": {"r": {"@type": "ReloadSettings"}}})
     for email in (user, guest):
         wait(email, lambda: request("/jmap/session", email, password))

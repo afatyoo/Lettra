@@ -51,7 +51,7 @@ pub fn contact_of(n: &Node, book: &str) -> Option<Contact> {
     if name.is_empty() {
         name = n.text_of("FileAs");
     }
-    Some(Contact { id, uid, name, emails, phones, organization: n.text_of("CompanyName"), address_book_id: book.to_string(), kind: "individual".into(), members: Vec::new() })
+    Some(Contact { id, uid, name, emails, phones, organization: n.text_of("CompanyName"), address_book_id: book.to_string(), kind: "individual".into(), members: Vec::new(), read_only: false })
 }
 
 pub fn member_uid(email: &str) -> String {
@@ -72,7 +72,7 @@ pub fn group_of(n: &Node, book: &str) -> Option<Contact> {
             }
         }
     }
-    Some(Contact { id: id.clone(), uid: id, name: n.text_of("DisplayName"), emails: Vec::new(), phones: Vec::new(), organization: String::new(), address_book_id: book.to_string(), kind: "group".into(), members })
+    Some(Contact { id: id.clone(), uid: id, name: n.text_of("DisplayName"), emails: Vec::new(), phones: Vec::new(), organization: String::new(), address_book_id: book.to_string(), kind: "group".into(), members, read_only: false })
 }
 
 pub fn group_xml(input: &ContactInput) -> String {
@@ -497,6 +497,7 @@ pub fn occurrence_indexes(input: &EventInput) -> Vec<usize> {
     }
     let mut ev = crate::calendar::local_event(input, "x", None);
     ev.excluded = Vec::new();
+    ev.overrides = serde_json::Value::Null;
     ev.rules.truncate(1);
     let zone = input.time_zone.as_deref();
     let from = utc_of(start - Duration::days(1), zone);

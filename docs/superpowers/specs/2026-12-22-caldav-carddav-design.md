@@ -1,6 +1,6 @@
 # Contacts and calendar for IMAP accounts (CardDAV and CalDAV): design
 
-Date: 22 Dec 2026. Status: draft for review.
+Date: 22 Dec 2026. Status: steps 1 (read only), 2 (contacts) and 3 (calendar) built.
 
 ## Goal
 
@@ -25,7 +25,9 @@ Against an empty Stalwart 1.3.2:
 | `SCHEDULE-AGENT=NONE` on the attendee | Nothing is sent, neither for the edit nor for a delete after it |
 | vCard | Written as 3.0, returned as 4.0; unknown fields kept |
 
-Not measured: any other server (Nextcloud, Zimbra, Carbonio, iCloud, Fastmail).
+Step 1 and 2 also pass on Nextcloud 35 and Radicale. Nextcloud lists read only collections first (birthdays, system address book), so Lettra reads `current-user-privilege-set` and picks the first writable one.
+
+Not measured: Zimbra, Carbonio, iCloud, Fastmail.
 
 ## Setup and discovery
 
@@ -41,27 +43,28 @@ Rules:
 - Not found or refused: the Calendar and Contacts entries stay hidden, mail is unaffected. Settings > Accounts gets a "Calendar and contacts" row with a manual address and optional separate user name and password (needed for app passwords).
 - One of the two may be missing. Each is switched on by itself.
 
-`MailConf` gains `dav: Option<DavConf>` with the two home URLs and an optional user name. A separate password goes to the keychain, like the mail password.
+The two home URLs, the optional user name and the approved hosts are kept in the account's local database (`dav.rs`, `DavState`). A separate password goes to the keychain, like the mail password.
 
 ## Modules
 
 | File | Job |
 |---|---|
-| `dav.rs` | HTTP and XML: PROPFIND, REPORT, GET, PUT, DELETE, redirects, host rule, errors to `Offline`, `Rejected`, `Conflict` |
-| `dav_discovery.rs` | The steps above |
-| `ical.rs` | Line parser and writer shared with `tasks.rs` (unfold, escape, dates, rules, alarms, moved from there), VEVENT to and from `Event` |
-| `vcard.rs` | vCard 3.0 and 4.0 to `Contact`, and changes back; writer moved from `contact_tools.rs` |
-| `dav_pim.rs` | Sync, queue actions, the counterpart of `ews_pim.rs` |
+| `dav.rs` | HTTP, host rule, discovery, sync and sending contact changes |
+| `ical.rs` | VEVENT to `Event`, on the line parser in `tasks.rs` |
+| `ical_edit.rs` | New events, and edits that leave unknown lines alone |
+| `dav_events.rs` | Sending event changes: create, edit, move, delete, .ics import |
+| `vcard.rs` | vCard 3.0 and 4.0 to `Contact`, and edits that leave unknown lines alone |
 
-`imap refresh` calls `dav_pim::flush` and `dav_pim::sync` after mail, every 5 rounds or right after a local change, the same rhythm as Exchange. A DAV failure is reported but never stops mail sync.
+`refresh_mail` calls `dav::refresh` after mail, every 5 rounds or right after a local change, the same rhythm as Exchange. A DAV failure is reported but never stops mail sync.
 
 ## Sync
 
-- Each collection stores its sync token. `sync-collection` gives changed hrefs; content comes from `calendar-multiget` or `addressbook-multiget` in batches of 50.
-- Without `sync-collection`: compare `getctag`, then list all ETags and fetch the differences.
-- A rejected token means a full listing, not an error.
+- Each collection stores its `getctag` and `sync-token`. When neither changed, nothing is fetched.
+- Otherwise all ETags are listed and compared, and changed items come from `calendar-multiget` or `addressbook-multiget` in batches of 50. This works on every server, so `sync-collection` is not used.
+- A cut off answer is an error, never a shorter list: items missing from a list are deleted locally.
 - `Event.id` and `Contact.id` are the href. The ETag goes into `change_key`.
-- A new table keeps the raw text per href. An edit changes only the lines Lettra understands and writes the rest back untouched, so nothing made by another app is lost.
+- A moved occurrence is its own event, with id `href#original-time`, and the series skips that time.
+- From step 3: fetch the raw text before an edit. The edit changes only the lines Lettra understands and writes the rest back untouched, so nothing made by another app is lost.
 - Items waiting in the queue are not overwritten by the sync.
 
 ## Writing
@@ -105,7 +108,7 @@ Each step is its own PR and useful by itself.
 
 ## Risks
 
-- **Lost data in other apps' events.** Biggest risk. Handled by keeping the raw text and by step 1 being read only.
+- **Lost data in other apps' events.** Biggest risk. Handled by editing the raw text and by step 1 being read only.
 - **Password sent to the wrong host.** Handled by the host rule.
 - **Servers differ.** Only Stalwart is known so far, hence Radicale in CI and the manual checks.
 

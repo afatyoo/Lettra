@@ -77,9 +77,12 @@ export function FolderRow({ folder, active, onOpen, onRename, onDelete }: {
   return (
     <div className="folder-row">
       <button className={`nav-item ${active ? "active" : ""}`} title={folder.path || folder.name} onClick={onOpen}
-        style={folder.depth ? { paddingLeft: 10 + Math.min(folder.depth, 4) * 14 } : undefined}>
-        <IconFolder size={17} /> <span>{folder.name}</span>
-        {folder.unread > 0 && <span className="count">{folder.unread}</span>}
+        style={folder.depth ? { "--depth": Math.min(folder.depth, 4) } as React.CSSProperties : undefined}>
+        <IconFolder size={17} />
+        {/* Pengganti ikon saat sidebar diciutkan, supaya folder bisa dibedakan. */}
+        <b className="folder-letter" aria-hidden="true">{[...folder.name.trim()].slice(0, 2).join("")}</b>
+        <span>{folder.name}</span>
+        {folder.unread > 0 && <span className="count unread">{folder.unread}</span>}
       </button>
       {bisaUbah && (
         <button className="folder-more icon-btn" aria-label={t("Menu {name}", { name: folder.name })}

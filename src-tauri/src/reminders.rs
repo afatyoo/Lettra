@@ -186,6 +186,7 @@ mod tests {
             color: None,
             recurring: false,
             local_start: local.into(),
+            location: None,
         }
     }
 

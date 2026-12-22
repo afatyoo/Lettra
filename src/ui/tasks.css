@@ -1,12 +1,17 @@
 /* Tugas. Warna, jarak, dan bentuk mengikuti Email dan Kontak di styles.css. */
 .tasks { grid-column: 2 / -1; display: flex; min-width: 0; min-height: 0; }
-.tasks-nav { width: 208px; flex: none; border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 14px 12px; overflow-y: auto; }
+.tasks-nav { width: 208px; flex: none; border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 11px 12px 14px; overflow-y: auto; }
 /* Sidebar email yang diciutkan tidak boleh ikut menyembunyikan teks di sini. */
 .app .tasks .nav-item span { display: inline; }
 .app .tasks .section { display: flex; margin-top: 16px; }
 .tasks-nav .nav-item { flex: none; }
 .tasks-nav .folder-row { flex: none; }
-.tasks-nav .folder-row .nav-item .count { margin-right: 4px; }
+/* Angka semua daftar sejajar; di daftar buatan sendiri angkanya berganti menjadi tombol menu saat disorot. */
+.tasks-nav .nav-item .count { flex: none; min-width: 22px; text-align: right; font-variant-numeric: tabular-nums; transition: opacity var(--fast) ease-out; }
+.tasks-nav .folder-row .nav-item { padding-right: 10px; }
+.tasks-nav .folder-row .nav-item:not(:has(.count)) { padding-right: 34px; }
+.tasks-nav .folder-more[aria-expanded="true"] { opacity: 1; }
+.tasks-nav .folder-row:hover .count, .tasks-nav .folder-row:has(.folder-more:focus, .folder-more[aria-expanded="true"]) .count { opacity: 0; }
 .tasks-nav .folder-menu { width: 184px; right: 0; }
 .tasks-nav .folder-menu .note { margin: 0; }
 .tasks-nav .folder-edit .link { margin: 0; }
@@ -20,13 +25,54 @@
 .tasks .task-error span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .tasks .task-error .link { margin: 0; flex: none; }
 .tasks .task-error button { color: var(--accent); }
-.task-row { display: flex; align-items: flex-start; gap: 10px; padding: 0 10px; border-radius: 10px; border-bottom: 1px solid var(--border); }
+/* Masuk hanya saat tampilan berganti (daftar diberi key per tampilan), bukan setiap data berubah. */
+.tasks-list .list-scroll { position: relative; animation: page-in var(--mid) var(--ease) backwards; }
+.task-done-list { animation: page-in var(--mid) var(--ease) backwards; }
+.task-row { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 0 10px; border-radius: 10px; }
+.task-row::after { content: ""; position: absolute; left: 38px; right: 10px; bottom: 0; height: 1px; background: var(--border); pointer-events: none; transition: opacity var(--fast) ease-out; }
+.task-row:last-child::after, .task-row:hover::after, .task-row.selected::after, .task-row:has(+ .task-row:hover)::after, .task-row:has(+ .task-row.selected)::after { opacity: 0; }
 .task-row:hover { background: var(--hover); }
-.task-row.selected { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); border-color: transparent; box-shadow: inset 3px 0 0 var(--accent); }
-.tasks input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accent-color: var(--accent); cursor: pointer; }
-.task-row > input[type="checkbox"] { margin-top: 11px; }
+.task-row.selected { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); box-shadow: inset 3px 0 0 var(--accent); }
+
+/* Kotak centang: tetap input asli, hanya digambar sendiri. */
+.tasks input[type="checkbox"] {
+  --tint: var(--accent);
+  appearance: none; -webkit-appearance: none; position: relative; display: grid; place-items: center; width: 18px; height: 18px; margin: 0; flex: none;
+  border: 1.5px solid color-mix(in srgb, var(--text-3) 80%, var(--surface)); border-radius: 6px; background: transparent; cursor: pointer;
+  transition: background-color var(--fast) ease-out, border-color var(--fast) ease-out, transform var(--slow) var(--spring);
+}
+.tasks input[type="checkbox"]::before {
+  content: ""; width: 5px; height: 9px; margin-top: -2px; border: solid var(--on-accent); border-width: 0 2px 2px 0;
+  opacity: 0; transform: rotate(45deg) scale(0.3); transition: opacity var(--fast) ease-out, transform var(--slow) var(--spring);
+}
+/* Area klik lebih lebar daripada gambarnya. */
+.tasks input[type="checkbox"]::after { content: ""; position: absolute; inset: -8px; }
+.tasks input[type="checkbox"]:hover { border-color: var(--tint); background: color-mix(in srgb, var(--tint) 14%, transparent); }
+.tasks input[type="checkbox"]:active { transform: scale(0.84); transition-duration: 60ms; }
+.tasks input[type="checkbox"]:checked { border-color: var(--tint); background: var(--tint); }
+.tasks input[type="checkbox"]:checked:hover { background: color-mix(in srgb, var(--tint) 85%, var(--surface)); }
+.tasks input[type="checkbox"]:checked::before { opacity: 1; transform: rotate(45deg) scale(1); }
+.task-row > input[type="checkbox"] { margin-top: 10px; }
+.tasks .task-row.urgent:not(.done) > input[type="checkbox"] { --tint: var(--danger); border-color: var(--danger); }
+.tasks .task-row.done > input[type="checkbox"]:not(:hover) { opacity: 0.7; }
+@media (forced-colors: active) {
+  .tasks input[type="checkbox"] { appearance: auto; -webkit-appearance: auto; }
+  .tasks input[type="checkbox"]::before { content: none; }
+}
+
+/* Bayangan baris yang baru dicentang: centang memantul, judul dicoret, lalu memudar (lihat farewell di Tasks.tsx). */
+.task-ghost { position: absolute; z-index: 1; pointer-events: none; background: var(--surface); }
+.task-ghost::after { opacity: 0; }
+.task-ghost.ticked > input[type="checkbox"] { animation: task-pop var(--slow) var(--spring) backwards; }
+.task-ghost.ticked > input[type="checkbox"]::before { animation: task-mark var(--slow) var(--spring) backwards; }
+.task-ghost.ticked .task-title { position: relative; color: var(--text-3); }
+.task-ghost.ticked .task-title::after { content: ""; position: absolute; left: 0; right: 0; top: 52%; height: 1px; background: currentColor; transform-origin: left; animation: task-strike var(--mid) var(--ease) backwards; }
+@keyframes task-pop { from { transform: scale(0.8); } }
+@keyframes task-mark { from { opacity: 0; transform: rotate(45deg) scale(0.3); } }
+@keyframes task-strike { from { transform: scaleX(0); } }
+
 .task-open { flex: 1; min-width: 0; text-align: left; padding: 10px 0; display: flex; flex-direction: column; gap: 3px; color: var(--text); }
-.task-title { width: 100%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-title { align-self: flex-start; max-width: 100%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-row.done .task-title, .task-sub.done input:not([type="checkbox"]) { color: var(--text-3); text-decoration: line-through; }
 .task-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--text-3); }
 .task-meta > span { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
@@ -37,8 +83,13 @@
 .task-flag.low { color: var(--text-3); }
 .task-done-head { display: flex; align-items: center; gap: 6px; width: 100%; padding: 14px 10px 8px; font-size: 12px; font-weight: 600; color: var(--text-3); }
 .task-done-head:hover { color: var(--text); }
+.task-done-head svg { transition: transform var(--mid) var(--ease); }
+.task-done-head[aria-expanded="true"] svg { transform: rotate(90deg); }
+.task-empty { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.task-empty svg { opacity: 0.6; }
+.task-empty p { margin: 0; }
 :root[data-density="compact"] .task-open { padding: 6px 0; gap: 1px; }
-:root[data-density="compact"] .task-row > input[type="checkbox"] { margin-top: 7px; }
+:root[data-density="compact"] .task-row > input[type="checkbox"] { margin-top: 6px; }
 :root[data-density="compact"] .task-flag { margin-top: 8px; }
 
 .task-detail { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
@@ -49,13 +100,29 @@
 .task-state .link { margin: 0; flex: none; }
 .tasks .task-back { display: none; }
 .task-detail-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 28px 40px; }
-.task-form { max-width: 560px; display: flex; flex-direction: column; gap: 18px; }
+.task-form { max-width: 560px; display: flex; flex-direction: column; gap: 20px; animation: detail-in var(--mid) var(--ease) backwards; }
+.task-detail > .placeholder { animation: fade-in var(--mid) ease-out backwards; }
 .task-head { display: flex; align-items: center; gap: 12px; }
-.task-head input[type="text"] { flex: 1; min-width: 0; font-size: 18px; font-weight: 600; height: 38px; }
+.task-head input[type="text"] { flex: 1; }
+.tasks .task-head input[type="checkbox"] { width: 22px; height: 22px; border-radius: 7px; }
+.tasks .task-head input[type="checkbox"]::before { width: 6px; height: 11px; }
 .task-form input[type="text"], .task-form input[type="date"], .task-form input[type="time"], .task-form select, .task-form textarea {
-  font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; height: 36px; padding: 0 10px; outline: none; min-width: 0; width: 100%;
+  font: inherit; color: var(--text); background-color: var(--hover); border: 1px solid transparent; border-radius: 8px; height: 36px; padding: 0 10px; outline: none; min-width: 0; width: 100%;
+  transition: background-color var(--fast) ease-out, border-color var(--fast) ease-out, box-shadow var(--fast) ease-out;
 }
-.task-form .task-head input[type="text"] { font-size: 18px; font-weight: 600; height: 40px; }
+.task-form input[type="text"]:hover, .task-form input[type="date"]:hover:not(:disabled), .task-form input[type="time"]:hover:not(:disabled), .task-form select:hover:not(:disabled), .task-form textarea:hover { border-color: var(--border); }
+/* Panah pilihan sama dengan form kontak, sejajar dengan ikon tanggal. */
+.task-form select {
+  appearance: none; -webkit-appearance: none; padding-right: 30px; text-overflow: ellipsis; cursor: pointer;
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-3) 50%), linear-gradient(135deg, var(--text-3) 50%, transparent 50%);
+  background-position: right 16px center, right 11px center; background-size: 5px 5px; background-repeat: no-repeat;
+}
+.task-form select:disabled { cursor: default; }
+.task-form ::-webkit-calendar-picker-indicator { margin: 0; opacity: 0.55; cursor: pointer; }
+.task-form ::-webkit-calendar-picker-indicator:hover { opacity: 0.9; }
+/* Judul terbaca sebagai judul, baru menjadi kolom saat disorot atau diketik. */
+.task-form .task-head input[type="text"] { font-size: 20px; font-weight: 600; letter-spacing: -0.01em; height: 40px; margin-left: -4px; }
+.task-form .task-head input[type="text"]:not(:hover, :focus), .task-form .task-sub input[type="text"]:not(:hover, :focus) { background-color: transparent; }
 .task-form textarea { height: auto; min-height: 96px; padding: 8px 10px; line-height: 1.5; resize: vertical; }
 .task-form input[type="text"]:focus, .task-form input[type="date"]:focus, .task-form input[type="time"]:focus, .task-form select:focus, .task-form textarea:focus {
   border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
@@ -67,15 +134,21 @@
 .task-field > label, .task-sub-head { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-3); }
 .task-subs { display: flex; flex-direction: column; gap: 6px; }
 .task-sub-head { display: flex; justify-content: space-between; }
+.task-progress { height: 3px; border-radius: 999px; background: var(--selected); overflow: hidden; margin-bottom: 4px; }
+.task-progress span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transform-origin: left; transition: transform var(--slow) var(--ease); }
 .task-sub { display: flex; align-items: center; gap: 6px; border-radius: 8px; }
 .task-sub.over { box-shadow: 0 -2px 0 var(--accent); }
 .task-sub.over-end { box-shadow: 0 2px 0 var(--accent); }
 .task-sub.dragging { opacity: 0.5; }
 .task-sub .icon-btn { flex: none; }
-.task-sub .icon-btn:disabled { opacity: 0.35; cursor: default; background: none; }
+@media (hover: hover) {
+  .task-sub:not(:hover, :focus-within) :is(.icon-btn, .task-grip) { opacity: 0; }
+}
+.task-sub:is(:hover, :focus-within) .icon-btn:disabled { opacity: 0.35; }
+.task-sub .icon-btn:disabled { cursor: default; background: none; }
 .task-sub .link { margin: 0; flex: none; }
 .task-sub .link.danger { color: var(--danger); }
-.task-grip { color: var(--text-3); display: grid; cursor: grab; flex: none; }
+.task-grip { color: var(--text-3); display: grid; cursor: grab; flex: none; transition: opacity var(--fast) ease-out; }
 .task-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-top: 16px; border-top: 1px solid var(--border); }
 .task-foot .btn-line { width: auto; height: 34px; padding: 0 14px; display: inline-flex; align-items: center; gap: 6px; }
 .task-foot .note { flex: 1 0 100%; }
