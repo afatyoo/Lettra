@@ -75,6 +75,22 @@ fn open(dir: &Path, account: Account, token: Option<(String, Instant)>) -> Resul
     Ok(Arc::new(Active { account, db, token: tokio::sync::Mutex::new(token), busy: Default::default(), imap_idle: Default::default(), imap_slots: Arc::new(tokio::sync::Semaphore::new(2)) }))
 }
 
+/// Kata sandi akun uji untuk tes ke server lokal, supaya tes tidak menyentuh keychain.
+#[cfg(test)]
+static TEST_PASSWORDS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn test_password(email: &str) -> Option<String> {
+    TEST_PASSWORDS.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(e, _)| e == email).map(|(_, p)| p.clone())
+}
+
+/// Akun untuk tes ke server lokal: JMAP masuk dengan Basic, IMAP memakai kata sandi ini.
+#[cfg(test)]
+pub fn for_test(dir: &Path, account: Account, password: &str) -> Arc<Active> {
+    TEST_PASSWORDS.lock().unwrap_or_else(|p| p.into_inner()).push((account.email.clone(), password.to_string()));
+    open(dir, account, None).unwrap()
+}
+
 fn expiry(t: &flow::Tokens) -> Instant {
     Instant::now() + Duration::from_secs(t.expires_in.unwrap_or(600).saturating_sub(60))
 }
@@ -171,6 +187,10 @@ impl Active {
 
     /// Password akun IMAP/POP3 dari keychain (disimpan di tempat refresh token akun JMAP).
     pub fn password(&self) -> Result<String, Error> {
+        #[cfg(test)]
+        if let Some(p) = test_password(&self.account.email) {
+            return Ok(p);
+        }
         token_store::load(&self.account.email)?.ok_or(Error::Unauthorized)
     }
 
@@ -209,6 +229,12 @@ impl Active {
     pub async fn session(&self) -> Result<Session, Error> {
         if self.account.mail.is_some() {
             return Err(Error::Rejected("Tidak tersedia untuk akun IMAP/POP3".into()));
+        }
+        #[cfg(test)]
+        if let Some(p) = test_password(&self.account.email) {
+            use base64::Engine;
+            let basic = base64::engine::general_purpose::STANDARD.encode(format!("{}:{p}", self.account.email));
+            return Session::connect(&self.account.server, format!("Basic {basic}")).await;
         }
         let token = self.token(false).await?;
         match Session::connect(&self.account.server, format!("Bearer {token}")).await {

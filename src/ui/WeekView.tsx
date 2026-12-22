@@ -11,8 +11,10 @@ function jam(d: Date): string {
 }
 
 /** Grid jam untuk satu minggu (7 kolom) atau satu hari (1 kolom). */
-export function WeekView({ days, events, onOpen, onSlot }: {
+export function WeekView({ days, events, onOpen, onSlot, taskCells }: {
   days: Date[];
+  /** Baris tugas per hari, sejajar dengan `days`; tampil di baris sepanjang hari. */
+  taskCells?: React.ReactNode[];
   events: Occurrence[];
   onOpen: (o: Occurrence) => void;
   onSlot: (start: Date) => void;
@@ -30,7 +32,7 @@ export function WeekView({ days, events, onOpen, onSlot }: {
   }, [days.length]);
 
   const columns = useMemo(() => days.map((d) => ({ day: d, ...layoutDay(events, d) })), [days, events]);
-  const hasAllDay = columns.some((c) => c.allDay.length > 0);
+  const hasAllDay = columns.some((c) => c.allDay.length > 0) || !!taskCells?.some(Boolean);
 
   function slot(day: Date, e: React.MouseEvent<HTMLDivElement>) {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -52,8 +54,9 @@ export function WeekView({ days, events, onOpen, onSlot }: {
       {hasAllDay && (
         <div className="week-allday" aria-label={t("Sepanjang hari")}>
           <span className="week-gutter-label">{t("Sehari")}</span>
-          {columns.map((c) => (
+          {columns.map((c, i) => (
             <div key={c.day.toISOString()} className="week-allday-cell">
+              {taskCells?.[i]}
               {c.allDay.map((o) => (
                 <button key={`${o.eventId}-${o.localStart}`} className="week-chip" onClick={() => onOpen(o)}
                   style={{ borderLeftColor: o.color ?? "var(--accent)" }}>{o.title}</button>

@@ -822,3 +822,13 @@ body.resizing iframe { pointer-events: none; }
   .splash-l, .splash-l3, .splash-word { animation: none; stroke-dashoffset: 0; opacity: 1; }
   .splash-l3 { stroke: var(--accent); }
 }
+/* Tugas di kalender: baris centang ringkas, tanpa latar acara. */
+.cal-task { display: flex; align-items: center; gap: 4px; font-size: 11px; padding: 0 2px; min-width: 0; }
+.cal-task input[type="checkbox"] { width: 12px; height: 12px; margin: 0; flex: none; accent-color: var(--accent); cursor: pointer; }
+.cal-task-title { border: 0; background: none; color: var(--text); font: inherit; padding: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; min-width: 0; }
+.cal-task-title:hover { text-decoration: underline; }
+.cal-task.done .cal-task-title { color: var(--text-3); text-decoration: line-through; }
+.cal-agenda-tasks { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+.cal-agenda-tasks .cal-task { font-size: 13px; }
+.cal-task-filter { font-size: 12px; padding: 4px 10px; }
+.cal-task-filter.on { background: var(--selected); font-weight: 600; }

@@ -22,3 +22,11 @@ Build percobaan yang tidak ditandatangani mendapat tanda tangan sementara yang b
 3. Saat dialog Keychain pertama kali muncul, pilih **Always Allow**. Setelah itu tidak muncul lagi di build berikutnya.
 
 Ini hanya untuk development di mesin sendiri. Build rilis memakai Developer ID Apple.
+
+## Tes ke server sungguhan
+
+`src-tauri/src/pim_live_tests.rs` menguji tugas, catatan, dan kalender lewat JMAP, IMAP, dan EWS. Tes ini menghapus folder Tasks dan Notes milik akunnya, jadi pakai hanya akun uji di server lokal.
+
+- IMAP butuh port 993 kontainer di `127.0.0.1:1993`, dan sertifikatnya (DER, base64) di `LETTRA_LIVE_CERT`.
+- EWS mati secara bawaan di Stalwart: nyalakan `Exchange.enable`, lalu jalankan aksi `ReloadSettings`.
+- `LETTRA_LIVE_USER=.. LETTRA_LIVE_PASS=.. LETTRA_LIVE_CERT=.. cargo test --lib pim_live -- --ignored --test-threads=1`

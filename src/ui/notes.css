@@ -1,0 +1,104 @@
+/* Catatan: kelompok di kiri, daftar di tengah, editor di kanan. Menempati kolom 2 sampai akhir seperti Kontak. */
+.notes { grid-column: 2 / -1; display: flex; flex: 1; min-width: 0; min-height: 0; }
+.notes-side { flex: 0 0 200px; min-width: 0; border-right: 1px solid var(--border); padding: 12px; overflow-y: auto; display: flex; flex-direction: column; }
+.notes-side > * { flex: none; }
+.notes-side .section { margin-top: 16px; }
+.notes-side .folder-row .count { margin-right: 4px; }
+.notes-side .folder-more { background: var(--hover); }
+.notes-side .folder-menu { max-width: 180px; }
+.notes-side .link, .notes-label-menu .link { margin: 0; }
+.notes-side-note { margin: 0 10px 12px; }
+.notes-side .notes-account { margin: auto 10px 0; padding-top: 16px; }
+
+.notes-list { flex: 0 0 300px; min-width: 0; border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+.notes-list .bar .search { min-width: 0; }
+.notes-list .bar .btn-line { flex: none; width: auto; padding: 0 10px; white-space: nowrap; }
+.notes-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 8px 8px; display: flex; flex-direction: column; gap: 2px; }
+.notes-empty { padding: 24px 12px; text-align: center; }
+.note-card { display: flex; flex-direction: column; gap: 3px; flex: none; width: 100%; text-align: left; padding: 10px 12px; border-radius: 10px; color: var(--text); }
+.note-card:hover { background: var(--hover); }
+.note-card.selected { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); box-shadow: inset 3px 0 0 var(--accent); }
+.note-card-top { display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--text-3); }
+.note-card-top b { flex: 1; min-width: 0; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-card-top svg { flex: none; }
+.note-card-preview { min-height: 17px; color: var(--text-3); font-size: 12px; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-card-foot { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-3); font-size: 11px; }
+.note-card-foot time { flex: none; }
+.note-card-labels { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.note-card-failed { color: var(--danger); font-weight: 600; }
+
+.notes-detail { flex: 1; min-width: 0; min-height: 0; display: flex; }
+.notes-pane { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.notes-pane .bar { gap: 4px; }
+.notes-pane .icon-btn { flex: none; }
+.notes-pane .icon-btn.on { background: var(--selected); color: var(--text); }
+.notes-status { flex: 1; min-width: 0; display: flex; gap: 10px; color: var(--text-3); font-size: 12px; white-space: nowrap; overflow: hidden; }
+.notes-status time { overflow: hidden; text-overflow: ellipsis; }
+.notes-back { display: none; }
+.notes-label-menu { right: 14px; top: 52px; max-height: 60vh; overflow-y: auto; outline: 0; }
+.notes-label-menu .label-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.notes-tools { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 2px; padding: 5px 14px; border-bottom: 1px solid var(--border); }
+.notes-linkbar, .notes-link { flex: none; border-top: 0; border-bottom: 1px solid var(--border); align-items: center; flex-wrap: wrap; }
+.notes-linkbar input { min-width: 0; height: 32px; }
+.notes-linkbar .error { margin: 0; flex-basis: 100%; }
+.notes-link { display: flex; gap: 8px; padding: 5px 18px; font-size: 12px; color: var(--text-2); }
+.notes-link-url { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); }
+.notes-link .link, .notes-link .error, .notes-alert .link, .notes-alert .error { margin: 0; }
+.notes-alert { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 0; padding: 8px 18px; border-bottom: 1px solid var(--border); background: var(--bg); color: var(--text-2); font-size: 12px; }
+.notes-alert > span { min-width: 0; overflow-wrap: anywhere; }
+.notes-alert .btn-line { width: auto; height: 30px; padding: 0 12px; }
+.notes-readonly { flex-wrap: nowrap; }
+.notes-readonly svg { flex: none; }
+
+.notes-editor { flex: 1; min-height: 0; overflow-y: auto; outline: 0; padding: 20px 28px 32px; font-size: 14px; line-height: 1.6; color: var(--text); overflow-wrap: anywhere; }
+.notes-editor:focus-visible { outline: 0; }
+.notes-editor p { margin: 0; }
+.notes-editor h1, .notes-editor h2, .notes-editor h3, .notes-editor h4, .notes-editor h5, .notes-editor h6 { margin: 14px 0 4px; font-size: 16px; font-weight: 600; line-height: 1.4; }
+/* Baris pertama adalah judul catatan. */
+.notes-editor > div:first-child, .notes-editor > p:first-child, .notes-editor > h1:first-child, .notes-editor > h2:first-child, .notes-editor > h3:first-child { margin: 0 0 8px; font-size: 20px; font-weight: 600; line-height: 1.35; letter-spacing: -0.01em; }
+.notes-editor ul, .notes-editor ol { margin: 4px 0; padding-left: 26px; }
+.notes-editor blockquote { margin: 4px 0; padding-left: 12px; border-left: 2px solid var(--border); color: var(--text-2); }
+.notes-editor pre { margin: 6px 0; padding: 10px; border-radius: 8px; background: var(--bg); white-space: pre-wrap; font: 12px/1.5 ui-monospace, monospace; }
+.notes-editor a { color: var(--accent); cursor: pointer; }
+.notes-editor img { max-width: 100%; height: auto; border-radius: 6px; }
+.notes-editor hr { border: 0; border-top: 1px solid var(--border); }
+.notes-editor table { border-collapse: collapse; max-width: 100%; }
+.notes-editor td, .notes-editor th { border: 1px solid var(--border); padding: 4px 8px; text-align: left; }
+.notes-editor ul.checklist { list-style: none; padding-left: 0; }
+.notes-editor ul.checklist > li { position: relative; padding-left: 26px; }
+/* Lebar 26px sama dengan daerah klik di Notes.tsx. */
+.notes-editor ul.checklist > li::before { content: ""; position: absolute; left: 2px; top: 0.25em; width: 16px; height: 16px; border: 1.5px solid var(--text-3); border-radius: 5px; cursor: pointer; }
+.notes-editor ul.checklist > li[data-checked="true"]::before { background: var(--accent); border-color: var(--accent); }
+.notes-editor ul.checklist > li[data-checked="true"]::after { content: ""; position: absolute; left: 7.5px; top: calc(0.25em + 2.5px); width: 5px; height: 9px; border: solid var(--on-accent); border-width: 0 2px 2px 0; transform: rotate(45deg); pointer-events: none; }
+.notes-editor ul.checklist > li[data-checked="true"] { color: var(--text-3); text-decoration: line-through; }
+.notes-editor[contenteditable="false"] ul.checklist > li::before { cursor: default; }
+.notes-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.notes-files { flex: none; display: flex; flex-wrap: wrap; gap: 8px; max-height: 148px; overflow-y: auto; padding: 10px 18px; border-top: 1px solid var(--border); }
+.notes-files .attachment { max-width: 100%; min-width: 0; }
+.notes-files .attachment-main { min-width: 0; }
+.notes-files .attachment-main svg { flex: none; color: var(--text-2); }
+.notes-files .attachment-main span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notes-files .attachment-main:disabled { opacity: 0.5; cursor: default; }
+
+:root[data-density="compact"] .note-card { padding-top: 6px; padding-bottom: 6px; }
+:root[data-density="compact"] .note-card-preview { display: none; }
+
+@media (max-width: 1080px) {
+  .notes-side { flex-basis: 168px; }
+  .notes-list { flex-basis: 260px; }
+}
+/* Sempit: daftar dan editor bergantian. */
+@media (max-width: 860px) {
+  .notes-list { flex: 1; border-right: 0; }
+  .notes:not(.reading) .notes-detail, .notes.reading .notes-list { display: none; }
+  .notes-back { display: grid; }
+}
+@media (max-width: 600px) {
+  .notes.reading .notes-side { display: none; }
+  .notes-side { flex-basis: 140px; padding: 12px 6px; }
+}
+
+/* Sidebar email yang diciutkan menyembunyikan teks .nav-item; di Catatan teksnya tetap tampil. */
+.app .notes .nav-item span { display: inline; }
+.app .notes .section { display: flex; margin-top: 16px; }

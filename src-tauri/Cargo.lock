@@ -2714,7 +2714,7 @@ dependencies = [
 
 [[package]]
 name = "lettra"
-version = "0.1.0-beta.10"
+version = "0.1.0-beta.11"
 dependencies = [
  "ammonia",
  "async-imap",
@@ -2722,11 +2722,14 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "compressed-rtf",
+ "encoding_rs",
  "futures-util",
  "hickory-resolver",
+ "iana-time-zone",
  "keyring",
  "lettre",
  "mail-parser",
+ "notify-rust",
  "outlook-pst",
  "quick-xml",
  "rand 0.9.5",

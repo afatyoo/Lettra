@@ -3,8 +3,8 @@ import type { Backend, Folder, PstFolder, PstProgress, PstResult } from "../data
 import { translateRust } from "../locales/errors";
 import { t } from "../i18n";
 
-const importable = (f: PstFolder) => f.mail || f.kind === "contacts" || f.kind === "calendar";
-const KIND_NOTE: Record<string, string> = { contacts: "kontak", calendar: "kalender" };
+const importable = (f: PstFolder) => f.mail || f.kind === "contacts" || f.kind === "calendar" || f.kind === "tasks" || f.kind === "notes";
+const KIND_NOTE: Record<string, string> = { contacts: "kontak", calendar: "kalender", tasks: "tugas", notes: "catatan" };
 
 /** Impor email dari berkas Outlook .pst ke akun yang sedang aktif. */
 export function PstImport({ backend }: { backend: Backend }) {
@@ -88,7 +88,7 @@ export function PstImport({ backend }: { backend: Backend }) {
               <span className="pst-count">{f.count}</span>
             </label>
           ))}
-          {folders.length > mail.length && <p className="note">{t("Tugas, catatan, dan jurnal belum ikut diimpor. Kontak masuk ke buku alamat, acara ke kalender utama.")}</p>}
+          {folders.length > mail.length && <p className="note">{t("Jurnal belum ikut diimpor. Kontak masuk ke buku alamat, acara ke kalender utama, tugas ke Tugas, catatan ke Catatan.")}</p>}
         </fieldset>
       )}
 
@@ -138,8 +138,10 @@ export function PstImport({ backend }: { backend: Backend }) {
           {result.failed > 0 && " " + t("{n} gagal.", { n: result.failed })}
           {(result.contacts ?? 0) > 0 && " " + t("{n} kontak masuk.", { n: result.contacts ?? 0 })}
           {(result.events ?? 0) > 0 && " " + t("{n} acara masuk.", { n: result.events ?? 0 })}
+          {(result.tasks ?? 0) > 0 && " " + t("{n} tugas masuk.", { n: result.tasks ?? 0 })}
+          {(result.notes ?? 0) > 0 && " " + t("{n} catatan masuk.", { n: result.notes ?? 0 })}
           {(result.duplicates ?? 0) > 0 && " " + t("{n} sudah ada, dilewati.", { n: result.duplicates ?? 0 })}
-          {result.skipped > 0 && " " + t("{n} item bukan email dilewati.", { n: result.skipped })}
+          {result.skipped > 0 && " " + t("{n} item jenis lain dilewati.", { n: result.skipped })}
           {result.error && <><br />{translateRust(result.error)}</>}
         </p>
       )}

@@ -1,0 +1,98 @@
+/* Tugas. Warna, jarak, dan bentuk mengikuti Email dan Kontak di styles.css. */
+.tasks { grid-column: 2 / -1; display: flex; min-width: 0; min-height: 0; }
+.tasks-nav { width: 208px; flex: none; border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 14px 12px; overflow-y: auto; }
+/* Sidebar email yang diciutkan tidak boleh ikut menyembunyikan teks di sini. */
+.app .tasks .nav-item span { display: inline; }
+.app .tasks .section { display: flex; margin-top: 16px; }
+.tasks-nav .nav-item { flex: none; }
+.tasks-nav .folder-row { flex: none; }
+.tasks-nav .folder-row .nav-item .count { margin-right: 4px; }
+.tasks-nav .folder-menu { width: 184px; right: 0; }
+.tasks-nav .folder-menu .note { margin: 0; }
+.tasks-nav .folder-edit .link { margin: 0; }
+.tasks-nav .error { margin: 4px 6px; }
+.tasks .tasks-note { margin: auto 8px 0; padding-top: 16px; }
+
+.tasks-list { flex: 0 1 380px; min-width: 260px; border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+.tasks-list .list-scroll { min-height: 0; }
+.tasks-list .bar .search svg { flex: none; }
+.tasks .task-error { display: flex; align-items: center; gap: 10px; margin: 8px 14px 0; }
+.tasks .task-error span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.tasks .task-error .link { margin: 0; flex: none; }
+.tasks .task-error button { color: var(--accent); }
+.task-row { display: flex; align-items: flex-start; gap: 10px; padding: 0 10px; border-radius: 10px; border-bottom: 1px solid var(--border); }
+.task-row:hover { background: var(--hover); }
+.task-row.selected { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); border-color: transparent; box-shadow: inset 3px 0 0 var(--accent); }
+.tasks input[type="checkbox"] { width: 16px; height: 16px; margin: 0; flex: none; accent-color: var(--accent); cursor: pointer; }
+.task-row > input[type="checkbox"] { margin-top: 11px; }
+.task-open { flex: 1; min-width: 0; text-align: left; padding: 10px 0; display: flex; flex-direction: column; gap: 3px; color: var(--text); }
+.task-title { width: 100%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-row.done .task-title, .task-sub.done input:not([type="checkbox"]) { color: var(--text-3); text-decoration: line-through; }
+.task-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--text-3); }
+.task-meta > span { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.task-meta .late { color: var(--danger); }
+.task-list-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-flag { flex: none; margin-top: 12px; }
+.task-flag.high { color: var(--danger); }
+.task-flag.low { color: var(--text-3); }
+.task-done-head { display: flex; align-items: center; gap: 6px; width: 100%; padding: 14px 10px 8px; font-size: 12px; font-weight: 600; color: var(--text-3); }
+.task-done-head:hover { color: var(--text); }
+:root[data-density="compact"] .task-open { padding: 6px 0; gap: 1px; }
+:root[data-density="compact"] .task-row > input[type="checkbox"] { margin-top: 7px; }
+:root[data-density="compact"] .task-flag { margin-top: 8px; }
+
+.task-detail { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+.task-detail .bar { gap: 10px; }
+.task-detail .bar .note { margin: 0; }
+.task-state { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-3); }
+.task-state .error { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-state .link { margin: 0; flex: none; }
+.tasks .task-back { display: none; }
+.task-detail-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 28px 40px; }
+.task-form { max-width: 560px; display: flex; flex-direction: column; gap: 18px; }
+.task-head { display: flex; align-items: center; gap: 12px; }
+.task-head input[type="text"] { flex: 1; min-width: 0; font-size: 18px; font-weight: 600; height: 38px; }
+.task-form input[type="text"], .task-form input[type="date"], .task-form input[type="time"], .task-form select, .task-form textarea {
+  font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; height: 36px; padding: 0 10px; outline: none; min-width: 0; width: 100%;
+}
+.task-form .task-head input[type="text"] { font-size: 18px; font-weight: 600; height: 40px; }
+.task-form textarea { height: auto; min-height: 96px; padding: 8px 10px; line-height: 1.5; resize: vertical; }
+.task-form input[type="text"]:focus, .task-form input[type="date"]:focus, .task-form input[type="time"]:focus, .task-form select:focus, .task-form textarea:focus {
+  border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.task-form select:disabled, .task-form input:disabled { opacity: 0.5; }
+.task-form .note { margin: 0; }
+.task-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.task-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.task-field > label, .task-sub-head { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-3); }
+.task-subs { display: flex; flex-direction: column; gap: 6px; }
+.task-sub-head { display: flex; justify-content: space-between; }
+.task-sub { display: flex; align-items: center; gap: 6px; border-radius: 8px; }
+.task-sub.over { box-shadow: 0 -2px 0 var(--accent); }
+.task-sub.over-end { box-shadow: 0 2px 0 var(--accent); }
+.task-sub.dragging { opacity: 0.5; }
+.task-sub .icon-btn { flex: none; }
+.task-sub .icon-btn:disabled { opacity: 0.35; cursor: default; background: none; }
+.task-sub .link { margin: 0; flex: none; }
+.task-sub .link.danger { color: var(--danger); }
+.task-grip { color: var(--text-3); display: grid; cursor: grab; flex: none; }
+.task-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-top: 16px; border-top: 1px solid var(--border); }
+.task-foot .btn-line { width: auto; height: 34px; padding: 0 14px; display: inline-flex; align-items: center; gap: 6px; }
+.task-foot .note { flex: 1 0 100%; }
+
+/* Lebar sempit: detail menggantikan daftar, seperti panel baca yang dimatikan. */
+@media (max-width: 960px) {
+  .tasks-nav { width: 180px; }
+  .tasks-list { flex: 1; border-right: 0; }
+  .tasks:not(.open) .task-detail, .tasks.open .tasks-list { display: none; }
+  .tasks .task-back { display: grid; flex: none; }
+}
+@media (max-width: 620px) {
+  .tasks { flex-direction: column; }
+  .tasks-nav { width: 100%; max-height: 40%; border-right: 0; border-bottom: 1px solid var(--border); padding: 8px 12px; }
+  .tasks-smart { display: grid; grid-template-columns: 1fr 1fr; }
+  .tasks.open .tasks-nav { display: none; }
+  .tasks-list { min-width: 0; }
+  .task-detail-scroll { padding: 16px 16px 32px; }
+  .task-grid { grid-template-columns: minmax(0, 1fr); }
+}

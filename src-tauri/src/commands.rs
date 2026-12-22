@@ -21,7 +21,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
 #[derive(Default)]
@@ -105,7 +104,7 @@ fn is_current(app: &AppHandle, email: &str) -> bool {
     lock(&app.state::<AppState>().current).as_deref() == Some(email)
 }
 
-fn account_count(app: &AppHandle) -> usize {
+pub(crate) fn account_count(app: &AppHandle) -> usize {
     lock(&app.state::<AppState>().accounts).len()
 }
 
@@ -204,6 +203,10 @@ pub(crate) async fn refresh(app: &AppHandle, a: &Active) {
         let contact_problem = contacts::sync(&s, &a.db).await.err().map(|e| e.to_string());
         let calendar_problem = calendar::sync(&s, &a.db).await.err().map(|e| e.to_string());
         let identity_problem = identity::sync(&s, &a.db).await.err().map(|e| e.to_string());
+        let identity_problem = match (identity_problem, crate::pim_sync::refresh(a).await) {
+            (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+            (a, b) => a.or(b),
+        };
         Ok::<_, Error>((problems, fresh, contact_problem, calendar_problem, identity_problem))
     }
     .await;
@@ -238,7 +241,8 @@ async fn refresh_mail(app: &AppHandle, a: &Active) {
         let conf = a.mail().cloned().ok_or_else(|| Error::Rejected("Bukan akun IMAP".into()))?;
         let password = a.password()?;
         if a.is_ews() {
-            let (problems, fresh, more) = crate::ews::refresh(&a.db, &conf, &password).await?;
+            let (mut problems, fresh, more) = crate::ews::refresh(&a.db, &conf, &password).await?;
+            problems.extend(crate::pim_sync::refresh(a).await);
             if more {
                 let state = app.state::<AppState>();
                 let found = lock(&state.accounts).iter().find(|x| x.account.email == a.account.email).cloned();
@@ -261,8 +265,11 @@ async fn refresh_mail(app: &AppHandle, a: &Active) {
             return Ok((problems, fresh));
         }
         let mut s = a.imap().await?;
-        let problems = crate::imap::flush(&mut s, &a.db, &conf, &password).await?;
+        let mut problems = crate::imap::flush(&mut s, &a.db, &conf, &password).await?;
         let fresh = crate::imap::sync(&mut s, &a.db).await?;
+        // Kembalikan koneksinya dulu: langkah berikut meminjam dari kumpulan yang sama.
+        drop(s);
+        problems.extend(crate::pim_sync::refresh(a).await);
         Ok::<_, Error>((problems, fresh))
     }
     .await;
@@ -298,6 +305,7 @@ fn notify(app: &AppHandle, a: &Active, fresh: &[Email]) {
                 sparse.push(m.id);
             }
         }
+        sparse.extend(crate::pim_folder::hidden(&db));
         (inbox, sparse)
     };
     let fresh_json: Vec<Value> = fresh
@@ -315,7 +323,7 @@ fn notify(app: &AppHandle, a: &Active, fresh: &[Email]) {
         n => ("Lettra".to_string(), format!("{n} email baru")),
     };
     let title = if account_count(app) > 1 { format!("{} · {title}", a.account.email) } else { title };
-    let _ = app.notification().builder().title(title).body(body).show();
+    crate::desktop::notify(app, &title, &body);
     let record = json!({ "id": first_id, "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true) });
     let _ = a.db.lock().unwrap_or_else(|p| p.into_inner()).set_meta("lastNotifiedEmail", &record.to_string());
 }
@@ -379,6 +387,7 @@ fn start_account(app: &AppHandle, state: &AppState, a: Arc<Active>) {
     let email = a.account.email.clone();
     stop_account(state, &email);
     lock(&state.accounts).push(a.clone());
+    let _ = crate::pim_sync::clear_errors(&a);
     let tasks = vec![
         tauri::async_runtime::spawn(timer_loop(app.clone(), a.clone())),
         tauri::async_runtime::spawn(reminder_loop(app.clone(), a.clone())),
@@ -613,7 +622,10 @@ fn outbox_row(o: crate::store::Op) -> Option<Pending> {
 
 #[tauri::command]
 pub async fn sync_now(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    refresh(&app, &*active(&state)?).await;
+    let a = active(&state)?;
+    // Tugas dan catatan yang tadinya ditolak server dicoba lagi.
+    crate::pim_sync::clear_errors(&a)?;
+    refresh(&app, &a).await;
     Ok(())
 }
 
@@ -1535,6 +1547,7 @@ pub async fn search_advanced(app: AppHandle, state: State<'_, AppState>, filter:
         return Ok(db.recent(5000)?.into_iter().filter(|m| search::matches_local(&filter, m, &mailboxes)).take(300).collect());
     }
     let jmap_filter = search::build_filter(&filter, &mailboxes)?;
+    let jmap_filter = crate::pim_folder::exclude(jmap_filter, &crate::pim_folder::hidden(&a_db(&a)));
     let s = a.session().await?;
     let r = s.call("Email/query", json!({ "filter": jmap_filter, "limit": 300 })).await?;
     let ids = bulk_ids(&r["ids"]);
@@ -1621,7 +1634,7 @@ pub fn sync_minutes(a: &Active) -> u64 {
         .unwrap_or(5)
 }
 
-fn setting_on(a: &Active, key: &str, default: bool) -> bool {
+pub(crate) fn setting_on(a: &Active, key: &str, default: bool) -> bool {
     let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
     match db.meta(key).ok().flatten() {
         Some(v) => v != "off",
@@ -1792,6 +1805,13 @@ pub fn event_save(app: AppHandle, state: State<'_, AppState>, input: EventInput)
         input.organizer_email = a.account.email.clone();
     }
     calendar::validate(&input)?;
+    // Cache Exchange dari versi lama belum memuat peserta; menyimpan daftar baru akan menimpa yang ada.
+    if let Some(old) = input.id.as_deref().filter(|i| a.is_ews() && !i.is_empty() && !i.starts_with("local-")) {
+        let loaded = a.db.lock().unwrap_or_else(|p| p.into_inner()).event(old)?.is_none_or(|e| e.attendees_loaded == Some(true));
+        if !loaded && calendar::attendees_changed(&input) {
+            return Err("Peserta acara belum dimuat dari Exchange. Sinkronkan dulu, lalu ubah lagi".into());
+        }
+    }
     let id = queue_save(&a, "event_save", serde_json::to_value(&input).map_err(|e| e.to_string())?)?;
     let event = a.db.lock().unwrap_or_else(|p| p.into_inner()).event(&id)?.ok_or("Acara tidak ditemukan")?;
     let _ = app.emit("changed", ());
@@ -1852,6 +1872,7 @@ pub async fn import_ics_data(app: AppHandle, state: State<'_, AppState>, data_ba
 
 /// Satu putaran pemeriksaan pengingat untuk satu akun, dari cache saja.
 fn check_reminders(app: &AppHandle, a: &Active, last_check: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) {
+    crate::task_alerts::check(app, a, last_check, now);
     let (events, fired_raw) = {
         let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
         (db.events().unwrap_or_default(), db.meta(reminders::FIRED_KEY).ok().flatten())
@@ -1882,7 +1903,7 @@ fn check_reminders(app: &AppHandle, a: &Active, last_check: chrono::DateTime<chr
     let banyak = account_count(app) > 1;
     for d in due {
         let title = if banyak { format!("{} · {}", a.account.email, d.title) } else { d.title.clone() };
-        let _ = app.notification().builder().title(title).body(reminders::body(&d)).show();
+        crate::desktop::notify(app, &title, &reminders::body(&d));
     }
 }
 
@@ -1905,6 +1926,8 @@ pub struct Capabilities {
     calendars: bool,
     vacation: bool,
     sieve: bool,
+    /// Tugas dan catatan hanya ada di komputer ini (POP3).
+    pim_local: bool,
 }
 
 fn cached_caps(a: &Active) -> Option<Capabilities> {
@@ -1916,6 +1939,7 @@ fn cached_caps(a: &Active) -> Option<Capabilities> {
         calendars: v["calendars"].as_bool().unwrap_or(false),
         vacation: v["vacation"].as_bool().unwrap_or(false),
         sieve: v["sieve"].as_bool().unwrap_or(false),
+        pim_local: a.is_pop3(),
     })
 }
 
@@ -1924,7 +1948,7 @@ fn cached_caps(a: &Active) -> Option<Capabilities> {
 pub async fn capabilities(state: State<'_, AppState>) -> Result<Capabilities, String> {
     let a = active(&state)?;
     if a.is_ews() {
-        return Ok(Capabilities { contacts: true, calendars: true, vacation: true, sieve: false });
+        return Ok(Capabilities { contacts: true, calendars: true, vacation: true, sieve: false, pim_local: false });
     }
     let caps = match a.session().await {
         Ok(s) => Capabilities {
@@ -1932,8 +1956,9 @@ pub async fn capabilities(state: State<'_, AppState>) -> Result<Capabilities, St
             calendars: s.supports(jmap::CALENDARS),
             vacation: s.supports(jmap::VACATION),
             sieve: s.supports(jmap::SIEVE),
+            pim_local: false,
         },
-        Err(_) => return Ok(cached_caps(&a).unwrap_or(Capabilities { contacts: false, calendars: false, vacation: false, sieve: false })),
+        Err(_) => return Ok(cached_caps(&a).unwrap_or(Capabilities { contacts: false, calendars: false, vacation: false, sieve: false, pim_local: a.is_pop3() })),
     };
     let raw = json!({
         "contacts": caps.contacts,
@@ -2030,6 +2055,97 @@ pub fn contact_delete(app: AppHandle, state: State<'_, AppState>, id: String) ->
     queue_delete(&a, "contact_save", "contact_delete", &id)?;
     let _ = app.emit("changed", ());
     kick(&app, a);
+    Ok(())
+}
+
+/// Akun yang disebut namanya. Simpan otomatis bisa datang tepat saat pengguna pindah akun,
+/// jadi tugas dan catatan tidak boleh memakai "akun yang sedang dipilih".
+pub(crate) fn named(state: &AppState, email: &str) -> Result<Arc<Active>, String> {
+    lock(&state.accounts).iter().find(|a| a.account.email == email).cloned().ok_or_else(|| "Belum masuk".into())
+}
+
+/// Setelah tugas atau catatan berubah di penyimpanan lokal: perbarui tampilan, lalu kirim.
+pub(crate) fn pim_changed(app: &AppHandle, a: Arc<Active>) {
+    let _ = app.emit("changed", ());
+    if !a.is_pop3() {
+        kick(app, a);
+    }
+}
+
+#[tauri::command]
+pub async fn tasks_list(state: State<'_, AppState>, account: String) -> Result<Vec<crate::tasks::Task>, String> {
+    crate::pim_sync::tasks(&*named(&state, &account)?)
+}
+
+#[tauri::command]
+pub async fn task_save(app: AppHandle, state: State<'_, AppState>, account: String, input: crate::tasks::Task) -> Result<crate::tasks::Task, String> {
+    let a = named(&state, &account)?;
+    let saved = crate::pim_sync::task_save(&a, input)?;
+    pim_changed(&app, a);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn task_delete(app: AppHandle, state: State<'_, AppState>, account: String, uid: String) -> Result<(), String> {
+    let a = named(&state, &account)?;
+    crate::pim_sync::task_delete(&a, &uid)?;
+    pim_changed(&app, a);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn task_toggle(app: AppHandle, state: State<'_, AppState>, account: String, uid: String, done: bool) -> Result<(), String> {
+    let a = named(&state, &account)?;
+    crate::pim_sync::task_toggle(&a, &uid, done)?;
+    pim_changed(&app, a);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn task_lists_rename(app: AppHandle, state: State<'_, AppState>, account: String, from: String, to: String) -> Result<(), String> {
+    let a = named(&state, &account)?;
+    crate::pim_sync::task_lists_rename(&a, &from, &to)?;
+    pim_changed(&app, a);
+    Ok(())
+}
+
+/// Email asal sebuah tugas, dicari menurut Message-ID: cache dulu, lalu server.
+#[tauri::command]
+pub async fn email_open_by_message_id(state: State<'_, AppState>, account: String, message_id: String) -> Result<Email, String> {
+    crate::find_mail::find(&*named(&state, &account)?, &message_id).await
+}
+
+#[tauri::command]
+pub async fn notes_list(state: State<'_, AppState>, account: String) -> Result<Vec<crate::notes::Note>, String> {
+    crate::pim_sync::notes(&*named(&state, &account)?)
+}
+
+#[tauri::command]
+pub async fn note_get(state: State<'_, AppState>, account: String, uid: String) -> Result<crate::notes::Note, String> {
+    crate::pim_sync::note(&*named(&state, &account)?, &uid)
+}
+
+#[tauri::command]
+pub async fn note_save(app: AppHandle, state: State<'_, AppState>, account: String, input: crate::notes::NoteInput) -> Result<crate::notes::Note, String> {
+    let a = named(&state, &account)?;
+    let saved = crate::pim_sync::note_save(&a, input)?;
+    pim_changed(&app, a);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn note_delete(app: AppHandle, state: State<'_, AppState>, account: String, uid: String) -> Result<(), String> {
+    let a = named(&state, &account)?;
+    crate::pim_sync::note_delete(&a, &uid)?;
+    pim_changed(&app, a);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn note_labels_rename(app: AppHandle, state: State<'_, AppState>, account: String, from: String, to: String) -> Result<(), String> {
+    let a = named(&state, &account)?;
+    crate::pim_sync::note_labels_rename(&a, &from, &to)?;
+    pim_changed(&app, a);
     Ok(())
 }
 
@@ -2152,6 +2268,8 @@ pub struct PstResult {
     pub duplicates: usize,
     pub contacts: usize,
     pub events: usize,
+    pub tasks: usize,
+    pub notes: usize,
 }
 
 /// Pilih berkas .pst lewat dialog sistem. Jalurnya tidak pernah lewat base64.
@@ -2175,8 +2293,8 @@ pub fn pst_cancel() {
     PST_CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// Buat satu folder di bawah `parent` (atau di akar) untuk impor PST.
-async fn pst_create(a: &Active, parent: Option<&str>, name: &str) -> Result<String, Error> {
+/// Buat satu folder di bawah `parent` (atau di akar) untuk impor PST, Tugas, dan Catatan.
+pub(crate) async fn pst_create(a: &Active, parent: Option<&str>, name: &str) -> Result<String, Error> {
     let name = if parent.is_some() { folders::validate_subfolder_name(name) } else { folders::validate_folder_name(name) }.map_err(Error::Rejected)?;
     if a.is_ews() {
         return crate::ews::create_child(&a.ews()?, parent, &name).await;
@@ -2330,6 +2448,160 @@ pub fn pst_event_input(e: &crate::pst::PstEvent, calendar_id: &str, organizer: &
     Some(input)
 }
 
+/// Selisih waktu lokal Outlook terhadap UTC: tengah malam StartDate + menit mulai, dikurangi waktu UTC acara.
+fn local_offset(start: chrono::DateTime<chrono::Utc>, recur: &crate::pst_recur::Recur) -> chrono::Duration {
+    use chrono::{Datelike, Timelike};
+    if recur.start_date.year() >= 1900 {
+        let local = recur.start_date.and_hms_opt(0, 0, 0).unwrap_or_default() + chrono::Duration::minutes(recur.start_offset as i64);
+        return local - start.naive_utc();
+    }
+    // Cadangan kalau StartDate tidak masuk akal: tebak dari jam UTC.
+    let utc_minutes = (start.time().num_seconds_from_midnight() / 60) as i64;
+    let mut diff = recur.start_offset as i64 - utc_minutes;
+    if diff > 14 * 60 {
+        diff -= 24 * 60
+    }
+    if diff < -12 * 60 {
+        diff += 24 * 60
+    }
+    chrono::Duration::minutes(diff)
+}
+
+/// Zona untuk menulis seri berulang.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SeriesZone {
+    /// Waktu dinding lokal dalam zona ini.
+    Local(String),
+    /// Tidak ada zona yang cocok: tetap UTC.
+    Utc,
+}
+
+/// Pilih zona yang offsetnya pada saat `at` sama dengan `offset`: zona mesin kalau cocok, lalu Etc/GMT untuk jam bulat.
+pub fn series_zone(offset: chrono::Duration, machine: Option<chrono_tz::Tz>, at: chrono::DateTime<chrono::Utc>) -> SeriesZone {
+    use chrono::{Offset, TimeZone};
+    if let Some(tz) = machine {
+        let o = tz.offset_from_utc_datetime(&at.naive_utc()).fix().local_minus_utc() as i64;
+        if o == offset.num_seconds() {
+            return SeriesZone::Local(tz.name().to_string());
+        }
+    }
+    let secs = offset.num_seconds();
+    if secs % 3600 == 0 {
+        let h = secs / 3600;
+        if h == 0 {
+            return SeriesZone::Local("UTC".into());
+        }
+        if (-12..=14).contains(&h) {
+            return SeriesZone::Local(format!("Etc/GMT{}{}", if h > 0 { "-" } else { "+" }, h.abs()));
+        }
+    }
+    SeriesZone::Utc
+}
+
+fn machine_zone() -> Option<chrono_tz::Tz> {
+    iana_time_zone::get_timezone().ok()?.parse().ok()
+}
+
+const DAY_CODES: [&str; 7] = ["su", "mo", "tu", "we", "th", "fr", "sa"];
+
+fn shift_day(code: &str, by: i64) -> String {
+    match DAY_CODES.iter().position(|c| *c == code) {
+        Some(i) => DAY_CODES[(i as i64 + by).rem_euclid(7) as usize].to_string(),
+        None => code.to_string(),
+    }
+}
+
+fn pst_series_zone(e: &crate::pst::PstEvent, machine: Option<chrono_tz::Tz>) -> Option<(chrono::Duration, SeriesZone)> {
+    let recur = e.recur.as_ref()?;
+    let start = e.start?;
+    let offset = local_offset(start, recur);
+    Some((offset, series_zone(offset, machine, start)))
+}
+
+/// True kalau seri berulang tidak bisa ditulis tanpa kehilangan pola (zona tak cocok, bukan harian atau mingguan).
+pub fn pst_recur_degraded(e: &crate::pst::PstEvent) -> bool {
+    recur_degraded_in(e, machine_zone())
+}
+
+fn recur_degraded_in(e: &crate::pst::PstEvent, machine: Option<chrono_tz::Tz>) -> bool {
+    let Some(recur) = &e.recur else { return false };
+    !e.all_day && matches!(pst_series_zone(e, machine), Some((_, SeriesZone::Utc))) && !matches!(recur.rule.frequency.as_str(), "daily" | "weekly")
+}
+
+/// Acara PST ke daftar form acara: satu seri (dengan aturan dan pengecualian) plus kejadian yang dipindah.
+pub fn pst_event_inputs(e: &crate::pst::PstEvent, calendar_id: &str, organizer: &str) -> Vec<EventInput> {
+    pst_event_inputs_in(e, calendar_id, organizer, machine_zone())
+}
+
+fn pst_event_inputs_in(e: &crate::pst::PstEvent, calendar_id: &str, organizer: &str, machine: Option<chrono_tz::Tz>) -> Vec<EventInput> {
+    use chrono::TimeZone;
+    let Some(mut series) = pst_event_input(e, calendar_id, organizer) else { return vec![] };
+    let Some(recur) = &e.recur else { return vec![series] };
+    let start = e.start.expect("pst_event_input memeriksa start");
+    let offset = local_offset(start, recur);
+    let local_start = start.naive_utc() + offset;
+    let mut rule = recur.rule.clone();
+    if e.all_day {
+        // Acara seharian ditulis sebagai tanggal lokal tanpa zona.
+        series.excluded = recur.deleted.iter().map(|d| format!("{}T00:00:00", d.format("%Y-%m-%d"))).collect();
+    } else {
+        let local_time = local_start.time();
+        match series_zone(offset, machine, start) {
+            SeriesZone::Local(z) => {
+                // Aturan dihitung di zona lokal, jadi hari dan tanggal akhir tetap seperti di Outlook.
+                series.start = recurrence::format_local(local_start);
+                series.time_zone = Some(z);
+                series.excluded = recur.deleted.iter().map(|d| recurrence::format_local(d.and_time(local_time))).collect();
+            }
+            SeriesZone::Utc => {
+                series.excluded = recur.deleted.iter().map(|d| recurrence::format_local(d.and_time(local_time) - offset)).collect();
+                if recur_degraded_in(e, machine) {
+                    // Bulanan atau tahunan tanpa zona yang cocok: jadi satu kejadian.
+                    series.excluded.clear();
+                    return vec![series];
+                }
+                // Mingguan: geser hari ke hari UTC.
+                let delta = (local_start.date() - start.naive_utc().date()).num_days();
+                rule.by_day = rule.by_day.iter().map(|d| shift_day(d, -delta)).collect();
+            }
+        }
+    }
+    series.rules = Some(vec![rule]);
+    let mut out = vec![series];
+    for m in &recur.modified {
+        let single = crate::pst::PstEvent {
+            title: m.subject.clone().unwrap_or_else(|| e.title.clone()),
+            location: m.location.clone().unwrap_or_else(|| e.location.clone()),
+            description: e.description.clone(),
+            start: Some(chrono::Utc.from_utc_datetime(&(m.start - offset))),
+            end: Some(chrono::Utc.from_utc_datetime(&(m.end - offset))),
+            all_day: e.all_day,
+            recur: None,
+            recur_unreadable: false,
+        };
+        let Some(mut input) = pst_event_input(&single, calendar_id, organizer) else { continue };
+        if e.all_day {
+            // Pakai tanggal lokal dari blob langsung, bukan lewat konversi UTC.
+            let days = (m.end.date() - m.start.date()).num_days().max(1);
+            input.start = format!("{}T00:00:00", m.start.date().format("%Y-%m-%d"));
+            input.duration = format!("P{days}D");
+        }
+        out.push(input);
+    }
+    out
+}
+
+/// Kunci pembanding acara saat impor: judul dan saat mulainya dalam UTC, sehingga 09.00 WIB sama dengan
+/// 02.00 UTC. Acara seharian dibandingkan tanggalnya.
+fn event_key(title: &str, start: &str, zone: Option<&str>, all_day: bool) -> (String, String) {
+    let when = match recurrence::parse_local(start) {
+        Some(t) if all_day => t.format("%Y-%m-%d").to_string(),
+        Some(t) => recurrence::local_to_utc(zone.and_then(|z| z.trim().parse().ok()), t).to_rfc3339(),
+        None => start.to_string(),
+    };
+    (title.trim().to_lowercase(), when)
+}
+
 /// Impor kontak atau acara dari satu folder PST lewat antrean biasa (JMAP dan Exchange).
 /// Mengembalikan (masuk, dilewati karena sudah ada, gagal, galat pertama).
 async fn pst_import_pim(a: &Arc<Active>, path: &str, f: &crate::pst::PstFolder) -> (usize, usize, usize, Option<String>) {
@@ -2401,36 +2673,107 @@ async fn pst_import_pim(a: &Arc<Active>, path: &str, f: &crate::pst::PstFolder) 
             let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
             let cals = db.calendars().unwrap_or_default();
             let cal = cals.iter().find(|c| c.is_default && c.can_write).or_else(|| cals.iter().find(|c| c.can_write)).map(|c| c.id.clone());
-            let seen: std::collections::HashSet<(String, String)> = db.events().unwrap_or_default().into_iter().map(|e| (e.title.trim().to_lowercase(), e.start.clone())).collect();
+            let seen: std::collections::HashSet<(String, String)> = db.events().unwrap_or_default().iter().map(|e| event_key(&e.title, &e.start, e.time_zone.as_deref(), e.all_day)).collect();
             (cal, seen)
         };
+        if a.is_ews() {
+            // Cache Exchange hanya 90 hari ke belakang sampai setahun ke depan. Tanpa daftar lengkap, impor
+            // ulang menggandakan acara, jadi lebih baik berhenti.
+            let found = match a.ews() {
+                Ok(ews) => crate::ews_pim::existing_events(&ews).await,
+                Err(e) => Err(e),
+            };
+            match found {
+                Ok(l) => seen.extend(l.iter().map(|e| event_key(&e.title, &e.start, e.time_zone.as_deref(), e.all_day))),
+                Err(e) => return (0, 0, failed + list.len(), Some(e.to_string())),
+            }
+        }
         let Some(calendar) = calendar else {
             return (0, 0, failed + list.len(), Some("Tidak ada kalender yang bisa ditulisi".into()));
         };
         for e in &list {
-            let Some(input) = pst_event_input(e, &calendar, &a.account.email) else {
+            let inputs = pst_event_inputs(e, &calendar, &a.account.email);
+            if inputs.is_empty() {
                 failed += 1;
                 first.get_or_insert("Waktu acara tidak terbaca".into());
                 continue;
-            };
-            let key = (input.title.trim().to_lowercase(), input.start.clone());
-            if seen.contains(&key) {
-                dup += 1;
-                continue;
             }
-            match queue_save(a, "event_save", serde_json::to_value(&input).unwrap_or_default()) {
-                Ok(_) => {
-                    ok += 1;
-                    seen.insert(key);
+            if e.recur_unreadable || pst_recur_degraded(e) {
+                first.get_or_insert("Pengulangan acara tidak terbaca, diimpor sebagai satu kejadian".into());
+            }
+            for input in inputs {
+                let key = event_key(&input.title, &input.start, input.time_zone.as_deref(), input.all_day);
+                if seen.contains(&key) {
+                    dup += 1;
+                    continue;
                 }
-                Err(e) => {
-                    failed += 1;
-                    first.get_or_insert(e);
+                match queue_save(a, "event_save", serde_json::to_value(&input).unwrap_or_default()) {
+                    Ok(_) => {
+                        ok += 1;
+                        seen.insert(key);
+                    }
+                    Err(e) => {
+                        failed += 1;
+                        first.get_or_insert(e);
+                    }
                 }
             }
         }
     }
     (ok, dup, failed, first)
+}
+
+/// Impor tugas atau catatan tempel dari satu folder PST ke penyimpanan lokal sekaligus (juga POP3).
+/// `done` = kemajuan sebelum folder ini. Mengembalikan (hasil, item jenis lain, batal).
+async fn pst_import_items(app: &AppHandle, a: &Arc<Active>, path: &str, f: &crate::pst::PstFolder, done: usize, total: usize) -> (crate::pim_sync::Imported, usize, bool) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let tasks = f.kind == "tasks";
+    let (p, id, app2, name) = (path.to_string(), f.id.clone(), app.clone(), f.name.clone());
+    let go = move |n: usize| {
+        if n.is_multiple_of(50) && n > 0 {
+            let _ = app2.emit("pst-progress", PstProgress { done: done + n, failed: 0, total, folder: name.clone() });
+        }
+        !PST_CANCEL.load(SeqCst)
+    };
+    let a2 = a.clone();
+    let work = tauri::async_runtime::spawn_blocking(move || -> Result<(crate::pim_sync::Imported, usize, bool), String> {
+        let now = chrono::Utc::now();
+        let (mut r, skipped) = if tasks {
+            let read = crate::pst::read_tasks(std::path::Path::new(&p), &id, go)?;
+            if read.cancelled {
+                return Ok((Default::default(), 0, true));
+            }
+            let zone = machine_zone();
+            let conv: Vec<_> = read.items.iter().map(|t| crate::pst_items::task_from(t, zone, now)).collect();
+            let lost = conv.iter().filter(|c| c.recur_lost).count();
+            let mut r = crate::pim_sync::import_tasks(&a2, conv.into_iter().map(|c| c.task).collect())?;
+            if lost > 0 {
+                r.error.get_or_insert("Pengulangan tugas tidak terbaca, diimpor tanpa pengulangan".into());
+            }
+            r.failed += read.failed;
+            (r, read.skipped)
+        } else {
+            let read = crate::pst::read_notes(std::path::Path::new(&p), &id, go)?;
+            if read.cancelled {
+                return Ok((Default::default(), 0, true));
+            }
+            let total = read.items.len();
+            let list: Vec<_> = read.items.iter().filter_map(|n| crate::pst_items::note_from(n, now)).collect();
+            let empty = total - list.len();
+            let mut r = crate::pim_sync::import_notes(&a2, list)?;
+            r.failed += read.failed;
+            (r, read.skipped + empty)
+        };
+        if r.failed > 0 && r.error.is_none() {
+            r.error = Some(format!("{} item tidak bisa dibaca dari berkas PST", r.failed));
+        }
+        Ok((r, skipped, false))
+    });
+    match work.await {
+        Ok(Ok(x)) => x,
+        Ok(Err(e)) => (crate::pim_sync::Imported { failed: f.count as usize, error: Some(e), ..Default::default() }, 0, false),
+        Err(e) => (crate::pim_sync::Imported { failed: f.count as usize, error: Some(e.to_string()), ..Default::default() }, 0, false),
+    }
 }
 
 /// Nama folder induk impor: nama berkas plus waktu, supaya impor ulang tidak tercampur.
@@ -2514,30 +2857,51 @@ async fn pst_upload(a: &Active, folder: &str, list: &[crate::pst::PstMail]) -> (
 #[tauri::command]
 pub async fn pst_import(app: AppHandle, state: State<'_, AppState>, path: String, folders: Vec<String>, target: Option<String>, new_name: Option<String>) -> Result<PstResult, String> {
     let a = active(&state)?;
-    if a.is_pop3() {
-        return Err("Impor PST tidak tersedia untuk akun POP3".into());
-    }
     PST_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
     let p = path.clone();
     let all = tauri::async_runtime::spawn_blocking(move || crate::pst::scan(std::path::Path::new(&p))).await.map_err(|e| e.to_string())??;
-    let (pim, chosen): (Vec<_>, Vec<_>) = all.into_iter().filter(|f| folders.contains(&f.id) && (f.mail || f.kind == "contacts" || f.kind == "calendar")).partition(|f| !f.mail);
+    let local = |f: &crate::pst::PstFolder| f.kind == "tasks" || f.kind == "notes";
+    let (pim, chosen): (Vec<_>, Vec<_>) = all.into_iter().filter(|f| folders.contains(&f.id) && (f.mail || f.kind == "contacts" || f.kind == "calendar" || local(f))).partition(|f| !f.mail);
+    // POP3 tidak punya folder server, tetapi tugas dan catatan tersimpan lokal.
+    if a.is_pop3() && (!chosen.is_empty() || pim.iter().any(|f| !local(f))) {
+        return Err("Impor PST tidak tersedia untuk akun POP3".into());
+    }
     let total: usize = chosen.iter().chain(pim.iter()).map(|f| f.count as usize).sum();
-    let mut out = PstResult { imported: 0, failed: 0, skipped: 0, cancelled: false, error: None, folder: None, duplicates: 0, contacts: 0, events: 0 };
-    // Kontak dan acara masuk ke buku alamat dan kalender utama, bukan ke folder email.
+    let mut out = PstResult { imported: 0, failed: 0, skipped: 0, cancelled: false, error: None, folder: None, duplicates: 0, contacts: 0, events: 0, tasks: 0, notes: 0 };
+    let progress = |o: &PstResult| o.contacts + o.events + o.tasks + o.notes + o.duplicates + o.failed + o.skipped;
+    // Kontak, acara, tugas, dan catatan masuk ke tempatnya masing-masing, bukan ke folder email.
     for f in &pim {
-        let (ok, dup, failed, err) = pst_import_pim(&a, &path, f).await;
-        if f.kind == "contacts" { out.contacts += ok } else { out.events += ok }
-        out.duplicates += dup;
-        out.failed += failed;
+        if PST_CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
+            out.cancelled = true;
+            break;
+        }
+        let err = if local(f) {
+            let (r, skipped, cancelled) = pst_import_items(&app, &a, &path, f, progress(&out), total).await;
+            if f.kind == "tasks" { out.tasks += r.saved } else { out.notes += r.saved }
+            out.duplicates += r.duplicates;
+            out.failed += r.failed;
+            out.skipped += skipped;
+            out.cancelled |= cancelled;
+            r.error
+        } else {
+            let (ok, dup, failed, err) = pst_import_pim(&a, &path, f).await;
+            if f.kind == "contacts" { out.contacts += ok } else { out.events += ok }
+            out.duplicates += dup;
+            out.failed += failed;
+            err
+        };
         if let Some(e) = err {
             out.error.get_or_insert(format!("{}: {e}", f.name));
         }
-        let _ = app.emit("pst-progress", PstProgress { done: out.contacts + out.events + out.duplicates + out.failed, failed: out.failed, total, folder: f.name.clone() });
+        let _ = app.emit("pst-progress", PstProgress { done: progress(&out), failed: out.failed, total, folder: f.name.clone() });
+        if out.cancelled {
+            break;
+        }
     }
-    if !pim.is_empty() {
+    if !pim.is_empty() && !a.is_pop3() {
         kick(&app, a.clone());
     }
-    if chosen.is_empty() {
+    if chosen.is_empty() || out.cancelled {
         let _ = app.emit("changed", ());
         return Ok(out);
     }
@@ -2629,7 +2993,7 @@ pub async fn pst_import(app: AppHandle, state: State<'_, AppState>, path: String
             if let Some(e) = err {
                 out.error.get_or_insert(e);
             }
-            let _ = app.emit("pst-progress", PstProgress { done: out.imported + out.failed + out.duplicates + out.contacts + out.events, failed: out.failed, total, folder: f.name.clone() });
+            let _ = app.emit("pst-progress", PstProgress { done: out.imported + out.failed + out.duplicates + out.contacts + out.events + out.tasks + out.notes + out.skipped, failed: out.failed, total, folder: f.name.clone() });
         }
         if PST_CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
             out.cancelled = true;
@@ -2682,6 +3046,140 @@ pub async fn pst_import(app: AppHandle, state: State<'_, AppState>, path: String
 #[cfg(test)]
 mod pst_tests {
     use chrono::TimeZone;
+
+    #[test]
+    fn kunci_impor_sama_untuk_saat_yang_sama() {
+        let k = |s, z, d| super::event_key(" Rapat ", s, z, d);
+        assert_eq!(k("2026-12-14T09:00:00", Some("Asia/Jakarta"), false), k("2026-12-14T02:00:00", Some("UTC"), false));
+        assert_ne!(k("2026-12-14T09:00:00", Some("Asia/Jakarta"), false), k("2026-12-14T09:00:00", Some("UTC"), false));
+        assert_eq!(k("2026-12-24T00:00:00", None, true), k("2026-12-24T00:00:00", Some("Asia/Jakarta"), true));
+    }
+
+    fn weekly_mo() -> crate::calendar::Rule {
+        crate::calendar::Rule { frequency: "weekly".into(), interval: 1, count: Some(5), until: None, by_day: vec!["mo".into()], nth: None }
+    }
+
+    #[test]
+    fn recurring_pst_event_becomes_rule_and_exceptions() {
+        use chrono::{NaiveDate, TimeZone, Utc};
+        let recur = crate::pst_recur::Recur {
+            rule: weekly_mo(),
+            deleted: vec![NaiveDate::from_ymd_opt(2026, 1, 12).unwrap(), NaiveDate::from_ymd_opt(2026, 1, 19).unwrap()],
+            modified: vec![crate::pst_recur::Modified {
+                start: NaiveDate::from_ymd_opt(2026, 1, 19).unwrap().and_hms_opt(14, 0, 0).unwrap(),
+                end: NaiveDate::from_ymd_opt(2026, 1, 19).unwrap().and_hms_opt(15, 0, 0).unwrap(),
+                original: NaiveDate::from_ymd_opt(2026, 1, 19).unwrap(),
+                subject: Some("Moved".into()),
+                location: None,
+            }],
+            start_offset: 9 * 60,
+            start_date: NaiveDate::from_ymd_opt(2026, 1, 5).unwrap(),
+        };
+        // Seri mulai Senin 5 Jan 2026 09:00 lokal, tersimpan di PST sebagai 02:00 UTC (UTC+7).
+        let e = crate::pst::PstEvent {
+            title: "Standup".into(),
+            start: Some(Utc.with_ymd_and_hms(2026, 1, 5, 2, 0, 0).unwrap()),
+            end: Some(Utc.with_ymd_and_hms(2026, 1, 5, 3, 0, 0).unwrap()),
+            recur: Some(recur),
+            ..Default::default()
+        };
+        let list = super::pst_event_inputs_in(&e, "cal", "me@x", None);
+        assert_eq!(list.len(), 2, "series plus the moved occurrence");
+        let series = &list[0];
+        assert_eq!(series.rules.as_ref().unwrap()[0].by_day, vec!["mo"]);
+        assert_eq!((series.start.as_str(), series.time_zone.as_deref()), ("2026-01-05T09:00:00", Some("Etc/GMT-7")));
+        assert_eq!(series.excluded, vec!["2026-01-12T09:00:00", "2026-01-19T09:00:00"]);
+        let moved = &list[1];
+        assert_eq!(moved.title, "Moved");
+        assert_eq!(moved.start, "2026-01-19T07:00:00");
+        assert_eq!(moved.duration, "PT60M");
+        assert!(moved.rules.is_none());
+    }
+
+    fn local_monday_6am_utc7() -> crate::pst::PstEvent {
+        use chrono::{NaiveDate, TimeZone, Utc};
+        let recur = crate::pst_recur::Recur {
+            rule: weekly_mo(),
+            deleted: vec![NaiveDate::from_ymd_opt(2026, 1, 12).unwrap()],
+            modified: vec![],
+            start_offset: 6 * 60,
+            start_date: NaiveDate::from_ymd_opt(2026, 1, 5).unwrap(),
+        };
+        // Senin 06:00 lokal (UTC+7) = Minggu 23:00 UTC.
+        crate::pst::PstEvent {
+            title: "Pagi".into(),
+            start: Some(Utc.with_ymd_and_hms(2026, 1, 4, 23, 0, 0).unwrap()),
+            end: Some(Utc.with_ymd_and_hms(2026, 1, 5, 0, 0, 0).unwrap()),
+            recur: Some(recur),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn series_written_in_local_zone_keeps_weekday() {
+        let e = local_monday_6am_utc7();
+        for (machine, zone) in [(None, "Etc/GMT-7"), (Some(chrono_tz::Asia::Jakarta), "Asia/Jakarta")] {
+            let s = &super::pst_event_inputs_in(&e, "cal", "me@x", machine)[0];
+            assert_eq!(s.time_zone.as_deref(), Some(zone));
+            assert_eq!(s.start, "2026-01-05T06:00:00");
+            assert_eq!(s.rules.as_ref().unwrap()[0].by_day, vec!["mo"]);
+            assert_eq!(s.excluded, vec!["2026-01-12T06:00:00"]);
+        }
+        // Zona mesin yang offsetnya beda tidak dipakai.
+        let at = e.start.unwrap();
+        assert_eq!(super::series_zone(chrono::Duration::hours(7), Some(chrono_tz::Europe::Paris), at), super::SeriesZone::Local("Etc/GMT-7".into()));
+        assert_eq!(super::series_zone(chrono::Duration::hours(-5), None, at), super::SeriesZone::Local("Etc/GMT+5".into()));
+        assert_eq!(super::series_zone(chrono::Duration::zero(), None, at), super::SeriesZone::Local("UTC".into()));
+    }
+
+    #[test]
+    fn half_hour_zone_without_machine_match_shifts_weekday_to_utc() {
+        use chrono::{NaiveDate, TimeZone, Utc};
+        let mut e = local_monday_6am_utc7();
+        // Senin 04:00 lokal di UTC+5:30 = Minggu 22:30 UTC.
+        e.start = Some(Utc.with_ymd_and_hms(2026, 1, 4, 22, 30, 0).unwrap());
+        e.end = Some(Utc.with_ymd_and_hms(2026, 1, 4, 23, 30, 0).unwrap());
+        let r = e.recur.as_mut().unwrap();
+        r.start_offset = 4 * 60;
+        r.start_date = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+        let list = super::pst_event_inputs_in(&e, "cal", "me@x", None);
+        let s = &list[0];
+        assert_eq!(s.time_zone.as_deref(), Some("UTC"));
+        assert_eq!(s.start, "2026-01-04T22:30:00");
+        assert_eq!(s.rules.as_ref().unwrap()[0].by_day, vec!["su"]);
+        assert_eq!(s.excluded, vec!["2026-01-11T22:30:00"]);
+        // Bulanan tanpa zona cocok jadi satu kejadian.
+        e.recur.as_mut().unwrap().rule.frequency = "monthly".into();
+        assert!(super::recur_degraded_in(&e, None));
+        let list = super::pst_event_inputs_in(&e, "cal", "me@x", None);
+        assert_eq!(list.len(), 1);
+        assert!(list[0].rules.is_none());
+    }
+
+    #[test]
+    fn recurring_all_day_pst_event_excludes_local_dates() {
+        use chrono::{NaiveDate, TimeZone, Utc};
+        let recur = crate::pst_recur::Recur {
+            rule: weekly_mo(),
+            deleted: vec![NaiveDate::from_ymd_opt(2026, 1, 12).unwrap()],
+            modified: vec![],
+            start_offset: 0,
+            start_date: NaiveDate::from_ymd_opt(2026, 1, 5).unwrap(),
+        };
+        let start = Utc.with_ymd_and_hms(2026, 1, 5, 12, 0, 0).unwrap();
+        let e = crate::pst::PstEvent {
+            title: "Libur".into(),
+            start: Some(start),
+            end: Some(start + chrono::Duration::days(1)),
+            all_day: true,
+            recur: Some(recur),
+            ..Default::default()
+        };
+        let list = super::pst_event_inputs(&e, "cal", "me@x");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].excluded, vec!["2026-01-12T00:00:00"]);
+        assert!(list[0].rules.is_some());
+    }
 
     #[test]
     fn contact_and_event_conversion() {

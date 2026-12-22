@@ -215,7 +215,8 @@ pub async fn older(s: &Session, store: &Db, mailbox_id: &str) -> Result<usize, E
 }
 
 pub async fn search(s: &Session, store: &Db, query: &str) -> Result<Vec<Email>, Error> {
-    let q = s.call("Email/query", json!({ "filter": { "text": query }, "sort": [{ "property": "receivedAt", "isAscending": false }], "limit": 100 })).await?;
+    let filter = crate::pim_folder::exclude(json!({ "text": query }), &crate::pim_folder::hidden(&db(store)));
+    let q = s.call("Email/query", json!({ "filter": filter, "sort": [{ "property": "receivedAt", "isAscending": false }], "limit": 100 })).await?;
     let found = ids(&q["ids"]);
     let emails = get_emails(s, &found).await?;
     let mut st = db(store);

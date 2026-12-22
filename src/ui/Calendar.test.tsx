@@ -182,6 +182,50 @@ describe("Calendar", () => {
     expect((screen.getByLabelText("Pengingat") as HTMLSelectElement).value).toBe("10");
   });
 
+  describe("peserta dan pengingat acara lama", () => {
+    const rapat = (extra: Partial<CalendarEvent> = {}) => ({
+      id: "ev-Rapat satu", calendarId: "cal1", title: "Rapat satu", description: "", location: "", start: "2026-12-03T09:00:00", timeZone: "Asia/Jakarta",
+      duration: "PT1H", allDay: false, rules: [], excluded: [], overrides: null, attendeesLoaded: true,
+      participants: [{ id: "a1", name: "", email: "sari@contoh.test", role: "attendee", status: "accepted" }, { id: "a2", name: "", email: "tono@contoh.test", role: "optional", status: "" }],
+      alerts: [{ id: "r", offsetSeconds: -1200, absolute: null }], ...extra,
+    }) as CalendarEvent;
+    const buka = async (ev: CalendarEvent) => {
+      const b = setup([occurrence("Rapat satu", new Date(), 9)], { getEvent: vi.fn(async () => ev) });
+      fireEvent.click((await screen.findAllByText("Rapat satu"))[0]);
+      fireEvent.click(await screen.findByRole("button", { name: "Ubah" }));
+      await screen.findByLabelText("Peserta");
+      return b;
+    };
+    const simpan = async (b: Backend) => {
+      fireEvent.click(screen.getByRole("button", { name: "Simpan" }));
+      await waitFor(() => expect(b.saveEvent).toHaveBeenCalled());
+      return (b.saveEvent as ReturnType<typeof vi.fn>).mock.calls[0][0] as EventInput;
+    };
+
+    it("pengingat khusus tampil dan tidak dikirim bila tidak diubah", async () => {
+      const b = await buka(rapat());
+      expect(screen.getByRole("option", { name: "20 menit sebelumnya" })).toBeTruthy();
+      expect(await simpan(b)).toMatchObject({ alertChanged: false, alertMinutes: null });
+    });
+
+    it("mengirim peserta asal bersama perubahannya", async () => {
+      const b = await buka(rapat());
+      fireEvent.change(screen.getByLabelText("Peserta"), { target: { value: "sari@contoh.test" } });
+      fireEvent.change(screen.getByLabelText("Pengingat"), { target: { value: "30" } });
+      expect(await simpan(b)).toMatchObject({
+        attendees: ["sari@contoh.test"], alertChanged: true, alertMinutes: 30,
+        attendeesBefore: [{ email: "sari@contoh.test", optional: false }, { email: "tono@contoh.test", optional: true }],
+      });
+    });
+
+    it("peserta yang belum dimuat tidak bisa diubah", async () => {
+      const b = await buka(rapat({ participants: [], attendeesLoaded: false }));
+      expect((screen.getByLabelText("Peserta") as HTMLInputElement).disabled).toBe(true);
+      expect(screen.getByText(/Peserta belum berhasil dimuat/)).toBeTruthy();
+      expect((await simpan(b)).attendeesBefore).toBeUndefined();
+    });
+  });
+
   it("buat acara dari email membuka form terisi", async () => {
     setup([], {}, { seq: 1, draft: { title: "Maintenance server", description: "Isi email" } });
     expect(await screen.findByRole("dialog", { name: "Acara baru" })).toBeTruthy();
@@ -206,7 +250,137 @@ describe("Calendar", () => {
     expect(await screen.findByText("3 acara diimpor.")).toBeTruthy();
   });
 
+  describe("mengubah seri", () => {
+    const seri = (extra: Partial<CalendarEvent> = {}) => ({
+      id: "ev-Seri", calendarId: "cal1", title: "Seri", description: "", location: "", start: "2026-01-30T09:00:00", timeZone: "America/New_York",
+      duration: "PT1H", allDay: false, rules: [{ frequency: "monthly", interval: 1, count: null, until: null, byDay: ["fr"], nth: -1 }],
+      excluded: ["2026-02-27T09:00:00"], overrides: { "2026-02-27T09:00:00": { excluded: true } }, ...extra,
+    }) as CalendarEvent;
+    const terkirim = (b: Backend) => (b.saveEvent as ReturnType<typeof vi.fn>).mock.calls[0][0] as EventInput;
+    async function buka(ev: CalendarEvent) {
+      const backend = setup([{ ...occurrence("Seri", new Date(), 9), recurring: true }], { getEvent: vi.fn(async () => ev) });
+      fireEvent.click((await screen.findAllByText("Seri"))[0]);
+      fireEvent.click(screen.getByRole("button", { name: "Ubah" }));
+      await screen.findByRole("dialog", { name: "Ubah acara" });
+      return backend;
+    }
+    const simpan = async (b: Backend) => {
+      fireEvent.click(screen.getByRole("button", { name: "Simpan" }));
+      await waitFor(() => expect(b.saveEvent).toHaveBeenCalledTimes(1));
+      return terkirim(b);
+    };
+
+    it("ganti judul saja: awal seri, aturan, dan pengecualian tetap", async () => {
+      const b = await buka(seri());
+      const pilihan = screen.getByLabelText("Ulangi") as HTMLSelectElement;
+      expect(pilihan.selectedOptions[0].textContent).toBe("Khusus: Jumat terakhir setiap bulan");
+      fireEvent.change(screen.getByLabelText("Judul"), { target: { value: "Judul baru" } });
+      const kirim = await simpan(b);
+      expect(kirim).toMatchObject({ title: "Judul baru", start: "2026-01-30T09:00:00", timeZone: "America/New_York", duration: "PT1H", recurrence: "keep", excluded: ["2026-02-27T09:00:00"] });
+      expect(kirim.rules).toEqual(seri().rules);
+      expect(kirim.overrides).toBeUndefined();
+    });
+
+    it("memilih opsi sederhana mengganti aturan", async () => {
+      const b = await buka(seri());
+      fireEvent.change(screen.getByLabelText("Ulangi"), { target: { value: "weekly" } });
+      fireEvent.change(screen.getByLabelText("Berapa kali"), { target: { value: "4" } });
+      const kirim = await simpan(b);
+      expect(kirim).toMatchObject({ repeat: "weekly", repeatCount: 4, recurrence: "replace", excluded: [] });
+      expect(kirim.rules).toBeUndefined();
+    });
+
+    it("kembali ke khusus memulihkan aturan dan jumlah asli", async () => {
+      const asli = [{ frequency: "weekly", interval: 2, count: 8, until: null, byDay: ["mo", "we"], nth: null }];
+      const b = await buka(seri({ rules: asli }));
+      fireEvent.change(screen.getByLabelText("Ulangi"), { target: { value: "daily" } });
+      fireEvent.change(screen.getByLabelText("Berapa kali"), { target: { value: "3" } });
+      fireEvent.change(screen.getByLabelText("Ulangi"), { target: { value: "custom" } });
+      expect((screen.getByLabelText("Berapa kali") as HTMLInputElement).value).toBe("8");
+      expect(await simpan(b)).toMatchObject({ recurrence: "keep", rules: asli });
+    });
+
+    it("jam mulai berubah menggeser kunci pengecualian", async () => {
+      const b = await buka(seri());
+      fireEvent.change(screen.getByLabelText("Jam mulai"), { target: { value: "08:00" } });
+      expect(await simpan(b)).toMatchObject({ start: "2026-01-30T08:00:00", recurrence: "keep", overrides: { "2026-02-27T08:00:00": { excluded: true } } });
+    });
+
+    it("kejadian seri Exchange tidak menawarkan pengulangan", async () => {
+      const b = await buka(seri({ rules: [], excluded: [], overrides: null, seriesPart: true }));
+      expect(screen.queryByLabelText("Ulangi")).toBeNull();
+      expect(screen.getByText("Acara ini bagian dari seri. Hanya kejadian ini yang diubah.")).toBeTruthy();
+      expect(await simpan(b)).toMatchObject({ repeat: "none", recurrence: "keep" });
+    });
+
+    it("menandai deskripsi dan zona yang diubah", async () => {
+      const b = await buka(seri({ description: "Lama", descriptionLoaded: true }));
+      fireEvent.change(screen.getByLabelText("Deskripsi"), { target: { value: "Baru" } });
+      expect(await simpan(b)).toMatchObject({ description: "Baru", descriptionChanged: true, descriptionLoaded: true, timeZoneChanged: false });
+    });
+
+    it("deskripsi yang belum dimuat tidak bisa diubah dan tidak ditandai", async () => {
+      const b = await buka(seri({ descriptionLoaded: false }));
+      expect((screen.getByLabelText("Deskripsi") as HTMLTextAreaElement).disabled).toBe(true);
+      expect(screen.getByText("Deskripsi belum berhasil dimuat, jadi belum bisa diubah.")).toBeTruthy();
+      expect(await simpan(b)).toMatchObject({ descriptionChanged: false, descriptionLoaded: false });
+    });
+
+    it("cache lama tanpa penanda: deskripsi tidak dianggap dimuat", async () => {
+      const b = await buka(seri());
+      expect((screen.getByLabelText("Deskripsi") as HTMLTextAreaElement).disabled).toBe(false);
+      expect(await simpan(b)).toMatchObject({ descriptionChanged: false, descriptionLoaded: false });
+    });
+
+    it("mengosongkan lokasi ditandai", async () => {
+      const b = await buka(seri({ location: "Ruang 1" }));
+      fireEvent.change(screen.getByLabelText("Lokasi"), { target: { value: "" } });
+      expect(await simpan(b)).toMatchObject({ location: "", locationChanged: true, descriptionChanged: false });
+    });
+
+    it("aturan dari aplikasi lain: tanggal tidak bisa dipindah", async () => {
+      const b = await buka(seri({ rulesPartial: true }));
+      fireEvent.change(screen.getByLabelText("Mulai"), { target: { value: "2026-02-02" } });
+      fireEvent.change(screen.getByLabelText("Selesai"), { target: { value: "2026-02-02" } });
+      fireEvent.click(screen.getByRole("button", { name: "Simpan" }));
+      expect((await screen.findByRole("alert")).textContent).toMatch(/tidak bisa dipindah/);
+      expect(b.saveEvent).not.toHaveBeenCalled();
+    });
+
+    it("rincian gagal dimuat: form tidak dibuka", async () => {
+      setup([occurrence("Seri", new Date(), 9)], { getEvent: vi.fn(async () => { throw "Acara tidak ditemukan"; }) });
+      fireEvent.click((await screen.findAllByText("Seri"))[0]);
+      fireEvent.click(screen.getByRole("button", { name: "Ubah" }));
+      expect((await screen.findByRole("alert")).textContent).toBe("Acara tidak ditemukan");
+      expect(screen.queryByRole("dialog", { name: "Ubah acara" })).toBeNull();
+    });
+  });
+
   it("splitAttendees", () => {
     expect(splitAttendees(" a@x.test, ;b@y.test\n")).toEqual(["a@x.test", "b@y.test"]);
+  });
+
+  it("tugas bertenggat tampil sebagai centang, bisa dicentang, dibuka, dan disaring", async () => {
+    const hari = toDateInput(new Date());
+    const tugas = [
+      { uid: "t1", title: "Kirim laporan", due: hari, status: "todo" },
+      { uid: "t2", title: "Sudah beres", due: `${hari}T08:00:00`, status: "done" },
+    ];
+    const toggleTask = vi.fn(async () => {});
+    const onOpenTask = vi.fn();
+    const backend = {
+      account: "a", live: true, labels: [], calendars: vi.fn(async () => kalender), calendarRange: vi.fn(async () => []),
+      subscribe: vi.fn(() => () => {}), tasks: vi.fn(async () => tugas), toggleTask,
+    } as unknown as Backend;
+    render(<Calendar backend={backend} onOpenTask={onOpenTask} />);
+    const kotak = await screen.findAllByRole("checkbox", { name: "Selesaikan Kirim laporan" });
+    expect(document.querySelector(".cal-task.done")?.textContent).toContain("Sudah beres");
+    fireEvent.click(kotak[0]);
+    expect(toggleTask).toHaveBeenCalledWith("t1", true);
+    fireEvent.click(screen.getAllByRole("button", { name: "Kirim laporan" })[0]);
+    expect(onOpenTask).toHaveBeenCalledWith("t1");
+    fireEvent.click(screen.getByRole("button", { name: "Tugas" }));
+    await waitFor(() => expect(document.querySelector(".cal-task")).toBeNull());
+    expect(localStorage.getItem("lettra.calendarTasks")).toBe("off");
   });
 });

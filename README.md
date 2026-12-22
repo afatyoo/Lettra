@@ -44,7 +44,7 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 
 ## Not done yet
 
-Signed installers and auto update: update by downloading each new beta from Releases. JMAP servers get the full feature set. IMAP and POP3 accounts (with SMTP on port 465 or 587) cover mail only: no contacts, calendar, rules or vacation reply. Exchange accounts have no filter rules yet, and Lettra labels stay on the device. PST import does not read old ANSI files (Outlook 97-2002), tasks or notes, and recurring events come in as a single occurrence. Microsoft 365 needs modern sign-in and is not supported. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
+Signed installers and auto update: update by downloading each new beta from Releases. JMAP servers get the full feature set. IMAP and POP3 accounts (with SMTP on port 465 or 587) cover mail, tasks and notes: no contacts, calendar, rules or vacation reply (POP3 keeps tasks and notes on this computer only). Exchange accounts have no filter rules yet, and Lettra labels stay on the device. Microsoft 365 needs modern sign-in and is not supported. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
 
 ## Running
 

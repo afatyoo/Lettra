@@ -1,6 +1,6 @@
 [package]
 name = "lettra"
-version = "0.1.0-beta.10"
+version = "0.1.0-beta.11"
 description = "Desktop email client built on JMAP"
 license = "MIT"
 authors = ["Afatyo"]
@@ -34,6 +34,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-uti
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 chrono = "0.4"
 chrono-tz = "0.10"
+iana-time-zone = "0.1"
+encoding_rs = "0.8"
 tauri-plugin-notification = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-window-state = "2"
@@ -66,3 +68,6 @@ strip = true
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+notify-rust = "4.19"

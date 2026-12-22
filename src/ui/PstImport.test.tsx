@@ -32,14 +32,14 @@ describe("PstImport", () => {
     fireEvent.click(screen.getByText("Pilih berkas .pst"));
     await screen.findByText("arsip.pst");
     expect(screen.queryByText("Contacts")).toBeNull();
-    expect(screen.getByText("Tugas, catatan, dan jurnal belum ikut diimpor. Kontak masuk ke buku alamat, acara ke kalender utama.")).toBeTruthy();
+    expect(screen.getByText("Jurnal belum ikut diimpor. Kontak masuk ke buku alamat, acara ke kalender utama, tugas ke Tugas, catatan ke Catatan.")).toBeTruthy();
     const kosong = screen.getByLabelText(/^Kosong/) as HTMLInputElement;
     expect(kosong.checked).toBe(false);
     fireEvent.click(screen.getByLabelText(/^Proyek/));
     fireEvent.click(screen.getByText("Impor 3 item"));
     await screen.findByText(/1 email diimpor\./);
     expect(backend.pstImport).toHaveBeenCalledWith("/x/arsip.pst", ["Inbox"], {}, expect.any(Function));
-    expect(screen.getByRole("status").textContent).toContain("1 item bukan email dilewati.");
+    expect(screen.getByRole("status").textContent).toContain("1 item jenis lain dilewati.");
   });
 
   it("imports into an existing folder or a named new folder", async () => {
@@ -55,6 +55,29 @@ describe("PstImport", () => {
     fireEvent.click(screen.getByText("Impor 5 item"));
     await screen.findByRole("status");
     expect(backend.pstImport).toHaveBeenCalledWith("/x/arsip.pst", ["Inbox", "Inbox/Proyek"], { target: "arsip" }, expect.any(Function));
+  });
+
+  it("lists Tasks and Notes folders with their kind and shows their counts", async () => {
+    const backend = setup({
+      pstScan: vi.fn(async () => [
+        { id: "Tasks", name: "Tasks", depth: 0, count: 4, role: null, mail: false, kind: "tasks" },
+        { id: "Notes", name: "Notes", depth: 0, count: 2, role: null, mail: false, kind: "notes" },
+        { id: "Journal", name: "Journal", depth: 0, count: 1, role: null, mail: false, kind: "other" },
+      ] as PstFolder[]),
+      pstImport: vi.fn(async () => ({ imported: 0, failed: 1, skipped: 1, cancelled: false, error: null, tasks: 3, notes: 1, duplicates: 1 })),
+    });
+    fireEvent.click(screen.getByText("Pilih berkas .pst"));
+    await screen.findByText("arsip.pst");
+    expect(screen.getByText("(tugas)")).toBeTruthy();
+    expect(screen.getByText("(catatan)")).toBeTruthy();
+    expect(screen.queryByText("Journal")).toBeNull();
+    expect(screen.queryByText("Simpan di")).toBeNull();
+    fireEvent.click(screen.getByText("Impor 6 item"));
+    const status = await screen.findByRole("status");
+    expect(backend.pstImport).toHaveBeenCalledWith("/x/arsip.pst", ["Tasks", "Notes"], {}, expect.any(Function));
+    expect(status.textContent).toContain("3 tugas masuk.");
+    expect(status.textContent).toContain("1 catatan masuk.");
+    expect(status.textContent).toContain("1 gagal.");
   });
 
   it("does nothing when the picker is cancelled", async () => {
