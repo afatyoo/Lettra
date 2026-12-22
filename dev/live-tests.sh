@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Jalankan tes ke server sungguhan (pim_live_tests.rs) di Stalwart sekali pakai.
+# Server dibuat kosong, disiapkan lewat API, lalu dibuang lagi. Data dan server uji lain tidak tersentuh.
+# Butuh docker, python3, openssl. Argumen diteruskan ke cargo test, misalnya: dev/live-tests.sh pim_live_imap
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+IMAGE="${LETTRA_LIVE_IMAGE:-stalwartlabs/stalwart@sha256:387e8b7a1ff8b51356c67b7f9df2e4832d6f9015ed17237324a5d0207619028a}" # v1.3.2
+NAME="lettra-live-$$"
+HTTP="${LETTRA_LIVE_HTTP_PORT:-18080}"
+IMAPS="${LETTRA_LIVE_IMAPS_PORT:-11993}"
+ADMIN_PASS="$(openssl rand -hex 16)"
+export LETTRA_LIVE_USER="uji@lettra.test" LETTRA_LIVE_GUEST="tamu@lettra.test" LETTRA_LIVE_PASS="$(openssl rand -hex 16)"
+export LETTRA_LIVE_HTTP_PORT="$HTTP" LETTRA_LIVE_IMAPS_PORT="$IMAPS"
+
+# Kompilasi dulu, supaya batas waktu di bawah hanya menghitung tesnya.
+cargo test --manifest-path src-tauri/Cargo.toml --lib --no-run
+
+finish() {
+  code=$?
+  if [ "$code" -ne 0 ]; then
+    echo "--- log server" >&2
+    docker logs "$NAME" 2>&1 | grep -E "WARN|ERROR" | tail -30 >&2 || true
+  fi
+  docker rm -f -v "$NAME" >/dev/null 2>&1 || true
+  exit "$code"
+}
+trap finish EXIT
+
+docker run -d --name "$NAME" --init -e STALWART_RECOVERY_ADMIN="admin:$ADMIN_PASS" \
+  -p "127.0.0.1:$HTTP:8080" -p "127.0.0.1:$IMAPS:993" "$IMAGE" >/dev/null
+
+setup() { ADMIN_PASS="$ADMIN_PASS" python3 dev/live_setup.py "http://127.0.0.1:$HTTP" "$1"; }
+setup bootstrap
+docker restart -t 5 "$NAME" >/dev/null
+setup account
+
+# Sertifikat server buatan sendiri, dipercaya lewat pin. Port IMAP bisa siap sedikit setelah HTTP.
+for _ in $(seq 1 30); do
+  LETTRA_LIVE_CERT="$( (openssl s_client -connect "127.0.0.1:$IMAPS" </dev/null 2>/dev/null | openssl x509 -outform DER 2>/dev/null | base64 | tr -d '\n') || true)"
+  [ -n "$LETTRA_LIVE_CERT" ] && break
+  sleep 1
+done
+[ -n "$LETTRA_LIVE_CERT" ] || { echo "IMAP tidak siap" >&2; exit 1; }
+export LETTRA_LIVE_CERT
+
+# Satu per satu: semua tes memakai akun yang sama. Tes yang macet dihentikan setelah 3 menit.
+FILTER="${1:-pim_live}"
+python3 - "$FILTER" <<'PY'
+import subprocess, sys
+cmd = ["cargo", "test", "--manifest-path", "src-tauri/Cargo.toml", "--lib", sys.argv[1], "--", "--ignored", "--test-threads=1"]
+try:
+    p = subprocess.run(cmd, timeout=180, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+except subprocess.TimeoutExpired as e:
+    out = e.stdout or b""
+    print(out if isinstance(out, str) else out.decode(errors="replace"))
+    sys.exit("Tes macet lebih dari 3 menit")
+print(p.stdout)
+# Nama tes yang berubah tidak boleh membuat pemeriksaan ini lolos tanpa menjalankan apa pun.
+if p.returncode == 0 and "test result: ok. 0 passed" in p.stdout:
+    sys.exit("Tidak ada tes yang berjalan")
+sys.exit(p.returncode)
+PY

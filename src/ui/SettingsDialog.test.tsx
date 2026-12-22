@@ -129,6 +129,14 @@ describe("SettingsDialog", () => {
     expect(backend.openNotificationSettings).toHaveBeenCalled();
   });
 
+  it("tombol notifikasi mati di mode contoh, dengan keterangan", () => {
+    setup({ live: false });
+    fireEvent.click(screen.getByRole("tab", { name: "Notifikasi" }));
+    expect((screen.getByRole("button", { name: /Buka pengaturan notifikasi/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("Tidak tersedia di mode contoh.")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("Tentang menampilkan versi, lisensi, dan tautan repo", async () => {
     const { backend } = setup();
     fireEvent.click(screen.getByRole("tab", { name: "Tentang" }));

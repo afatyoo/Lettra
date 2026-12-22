@@ -532,7 +532,7 @@ async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
         }
         "event_delete" => {
             let account = s.account_for(crate::jmap::CALENDARS).unwrap_or(&s.account_id).to_string();
-            crate::calendar::delete(s, store, &account, id).await
+            crate::calendar::delete(s, store, &account, id, op.payload["notify"].as_bool().unwrap_or(false)).await
         }
         other => Err(Error::Rejected(format!("Aksi tidak dikenal: {other}"))),
     }

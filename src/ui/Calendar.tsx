@@ -63,7 +63,7 @@ type FormState = {
   /** Satu kejadian dari seri Exchange: pengulangannya tidak bisa diubah dari sini. */
   seriesPart: boolean;
   /** Isi asli saat form dibuka; null untuk acara baru. `loaded` null: cache lama, tidak diketahui. */
-  original: { description: string; location: string; timeZone: string; loaded: boolean | null; alert: string; attendees: { email: string; optional: boolean }[] | null; attendeesMissing: boolean } | null;
+  original: { description: string; location: string; timeZone: string; loaded: boolean | null; alert: string; attendees: { email: string; optional: boolean }[] | null; attendeesMissing: boolean; when: string } | null;
 };
 
 const REPEAT_OPTIONS: { value: string; text: string }[] = [
@@ -125,6 +125,17 @@ function alertValue(ev: CalendarEvent | null): string {
 }
 
 /** Waktu mulai isian. Detik asli dipertahankan bila mulai tidak diubah. */
+/** Kapan acara berlangsung, untuk tahu apakah peserta perlu diberi tahu. */
+function whenOf(f: Pick<FormState, "allDay" | "startDate" | "startTime" | "endDate" | "endTime" | "timeZone" | "repeat" | "repeatCount">): string {
+  const time = f.allDay ? [] : [f.startTime, f.endTime, f.timeZone.trim()];
+  return JSON.stringify([f.allDay, f.startDate, f.endDate, ...time, f.repeat, f.repeatCount]);
+}
+
+/** Peserta acara lama akan dikirimi perubahan bila disimpan sekarang. */
+function tellsPeople(f: FormState): boolean {
+  return !!f.original && f.canEditAttendees && f.attendees.trim() !== "" && (whenOf(f) !== f.original.when || f.location !== f.original.location);
+}
+
 function mulaiForm(form: FormState): string {
   const menit = `${form.startDate}T${form.allDay ? "00:00" : form.startTime}`;
   return form.series?.start.slice(0, 16) === menit ? form.series.start : `${menit}:00`;
@@ -329,26 +340,29 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
     const people = (ev.participants ?? []).filter((p) => p.role !== "owner");
     // Exchange: peserta yang belum dimuat tidak boleh diubah, supaya yang ada tidak tertimpa.
     const own = ev.attendeesLoaded !== false && (!ev.organizerEmail || ev.organizerEmail.toLowerCase() === backend.account.toLowerCase());
-    setForm({
-      id: occurrence.eventId,
-      title: occurrence.title,
+    const when = {
       allDay: occurrence.allDay,
       startDate: start.slice(0, 10),
       startTime: start.slice(11, 16),
       endDate: end.slice(0, 10),
       endTime: end.slice(11, 16),
-      location: ev.location ?? "",
-      description: ev.description ?? "",
+      timeZone,
       repeat: repeatChoice(series),
       repeatCount: repeatCountText(series),
+    };
+    setForm({
+      ...when,
+      id: occurrence.eventId,
+      title: occurrence.title,
+      location: ev.location ?? "",
+      description: ev.description ?? "",
       calendarId: occurrence.calendarId,
-      timeZone,
       attendees: people.map((p) => p.email).join(", "),
       canEditAttendees: own,
       alert: alertValue(ev),
       series,
       seriesPart: ev.seriesPart ?? false,
-      original: { description: ev.description ?? "", location: ev.location ?? "", timeZone, loaded: ev.descriptionLoaded ?? null, alert: alertValue(ev), attendees: own ? people.map((p) => ({ email: p.email, optional: p.role === "optional" })) : null, attendeesMissing: ev.attendeesLoaded === false },
+      original: { description: ev.description ?? "", location: ev.location ?? "", timeZone, loaded: ev.descriptionLoaded ?? null, alert: alertValue(ev), attendees: own ? people.map((p) => ({ email: p.email, optional: p.role === "optional" })) : null, attendeesMissing: ev.attendeesLoaded === false, when: whenOf(when) },
     });
     setDetail(null);
     setError("");
@@ -387,6 +401,7 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
       ...(form.original && {
         descriptionChanged: form.description !== form.original.description,
         locationChanged: form.location !== form.original.location,
+        timeChanged: whenOf(form) !== form.original.when,
         descriptionLoaded: form.original.loaded === true,
         timeZoneChanged: form.timeZone.trim() !== form.original.timeZone,
         alertChanged: form.alert !== form.original.alert,
@@ -414,7 +429,7 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
     setBusy(true);
     setError("");
     try {
-      await backend.deleteEvent(occurrence.eventId);
+      await backend.deleteEvent(occurrence.eventId, batal);
       setDetail(null);
       setConfirm(false);
       load();
@@ -455,6 +470,10 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
   }
 
   const peserta = (detailEvent?.participants ?? []).filter((p) => p.email);
+  // Menghapus rapat buatan sendiri membatalkannya untuk peserta. Rapat yang sudah lewat tidak perlu dibatalkan.
+  const batal = !!detail && peserta.some((p) => p.role !== "owner")
+    && (detailEvent?.organizerEmail ?? "").toLowerCase() === backend.account.toLowerCase()
+    && (detail.recurring || new Date(detail.endUtc).getTime() > Date.now());
 
   return (
     <section className="calendar" aria-label={t("Kalender")}>
@@ -560,7 +579,7 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
               <button className="btn-line" disabled={busy} onClick={() => void ubah(detail)}>{t("Ubah")}</button>
               {confirm ? (
                 <>
-                  <span className="note">{t("Yakin hapus?")}</span>
+                  <span className="note">{batal ? t("Hapus dan kirim pembatalan ke peserta?") : t("Yakin hapus?")}</span>
                   <button className="btn-line danger" disabled={busy} onClick={() => void hapus(detail)}>{t("Ya, hapus")}</button>
                   <button className="btn-line" onClick={() => setConfirm(false)}>{t("Batal")}</button>
                 </>
@@ -637,7 +656,7 @@ export function Calendar({ backend, request = null, onOpenTask }: { backend: Bac
                 })}
               </datalist>
             </div>
-            <p className="note cal-hint">{form.canEditAttendees ? t("Server yang akan mengirim undangan.") : form.original?.attendeesMissing ? t("Peserta belum berhasil dimuat, jadi belum bisa diubah.") : t("Peserta diatur oleh penyelenggara.")}</p>
+            <p className="note cal-hint">{tellsPeople(form) ? t("Semua peserta akan dikirimi perubahan jam atau tempat ini.") : form.canEditAttendees ? t("Server yang akan mengirim undangan.") : form.original?.attendeesMissing ? t("Peserta belum berhasil dimuat, jadi belum bisa diubah.") : t("Peserta diatur oleh penyelenggara.")}</p>
             <div className="field">
               <label htmlFor="ev-desc">{t("Deskripsi")}</label>
               <textarea id="ev-desc" rows={3} value={form.description} disabled={form.original?.loaded === false}

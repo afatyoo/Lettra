@@ -1,4 +1,5 @@
-//! Tugas dan catatan ke server email sungguhan. Hanya untuk server uji lokal (dev/docker-compose.yml):
+//! Tugas, catatan, kalender, dan sinkron IMAP ke server email sungguhan. Cara termudah: dev/live-tests.sh, yang membuat
+//! server sekali pakai (sama dengan CI). Ke server uji lokal yang sudah ada (dev/docker-compose.yml):
 //! LETTRA_LIVE_USER=.. LETTRA_LIVE_PASS=.. LETTRA_LIVE_CERT=<DER base64, untuk IMAP> cargo test --lib pim_live -- --ignored --test-threads=1
 use crate::account::{for_test, Account, Active};
 use crate::mailconf::{MailConf, Protocol, Security, ServerConf};
@@ -12,8 +13,16 @@ fn var(k: &str) -> String {
     std::env::var(k).unwrap_or_else(|_| panic!("{k} belum diisi"))
 }
 
+fn port(k: &str, default: u16) -> u16 {
+    std::env::var(k).ok().map_or(default, |v| v.parse().expect("port"))
+}
+
+fn http() -> String {
+    format!("http://127.0.0.1:{}", port("LETTRA_LIVE_HTTP_PORT", 8080))
+}
+
 fn jmap(dir: &std::path::Path) -> Arc<Active> {
-    let account = Account { email: var("LETTRA_LIVE_USER"), server: "http://127.0.0.1:8080".parse().unwrap(), mail: None };
+    let account = Account { email: var("LETTRA_LIVE_USER"), server: http().parse().unwrap(), mail: None };
     for_test(dir, account, &var("LETTRA_LIVE_PASS"))
 }
 
@@ -21,16 +30,16 @@ fn imap(dir: &std::path::Path) -> Arc<Active> {
     // Server uji memakai sertifikat buatan sendiri: dipercaya lewat pin, seperti pilihan pengguna di aplikasi.
     let pin = std::env::var("LETTRA_LIVE_CERT").ok();
     let server = |port| ServerConf { host: "127.0.0.1".into(), port, security: Security::Tls, username: var("LETTRA_LIVE_USER"), pinned_cert: pin.clone() };
-    let mail = MailConf { protocol: Protocol::Imap, incoming: server(1993), smtp: server(1465), pop_delete: false, ews_url: None };
-    let account = Account { email: var("LETTRA_LIVE_USER"), server: "http://127.0.0.1:8080".parse().unwrap(), mail: Some(mail) };
+    let mail = MailConf { protocol: Protocol::Imap, incoming: server(port("LETTRA_LIVE_IMAPS_PORT", 1993)), smtp: server(1465), pop_delete: false, ews_url: None };
+    let account = Account { email: var("LETTRA_LIVE_USER"), server: http().parse().unwrap(), mail: Some(mail) };
     for_test(dir, account, &var("LETTRA_LIVE_PASS"))
 }
 
 /// Exchange. Stalwart juga melayani EWS setelah `Exchange.enable` dinyalakan.
 fn ews(dir: &std::path::Path) -> Arc<Active> {
-    let server = ServerConf { host: "127.0.0.1".into(), port: 8080, security: Security::None, username: var("LETTRA_LIVE_USER"), pinned_cert: None };
-    let mail = MailConf { protocol: Protocol::Ews, incoming: server.clone(), smtp: server, pop_delete: false, ews_url: Some("http://127.0.0.1:8080/EWS/Exchange.asmx".into()) };
-    let account = Account { email: var("LETTRA_LIVE_USER"), server: "http://127.0.0.1:8080".parse().unwrap(), mail: Some(mail) };
+    let server = ServerConf { host: "127.0.0.1".into(), port: port("LETTRA_LIVE_HTTP_PORT", 8080), security: Security::None, username: var("LETTRA_LIVE_USER"), pinned_cert: None };
+    let mail = MailConf { protocol: Protocol::Ews, incoming: server.clone(), smtp: server, pop_delete: false, ews_url: Some(format!("{}/EWS/Exchange.asmx", http())) };
+    let account = Account { email: var("LETTRA_LIVE_USER"), server: http().parse().unwrap(), mail: Some(mail) };
     for_test(dir, account, &var("LETTRA_LIVE_PASS"))
 }
 
@@ -298,4 +307,204 @@ async fn pim_live_kalender() {
     assert!(e3.alerts.is_empty());
     a.db.lock().unwrap().push_op("event_delete", &serde_json::json!({ "id": e.id })).unwrap();
     flush().await;
+}
+
+/// Sinkron email IMAP berulang saat isi folder berubah. Di beta.6 sampai beta.10 sinkron kedua macet
+/// selamanya, jadi jalannya di thread sendiri: kunci yang macet menahan thread dan batas waktu tokio tidak pernah tiba.
+#[test]
+#[ignore = "butuh server uji lokal"]
+fn pim_live_imap_folder_berubah() {
+    let (done, wait) = std::sync::mpsc::channel();
+    let work = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(folder_berubah());
+        let _ = done.send(());
+    });
+    match wait.recv_timeout(std::time::Duration::from_secs(30)) {
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("sinkron IMAP macet"),
+        _ => work.join().unwrap(),
+    }
+}
+
+async fn folder_berubah() {
+    use crate::store::Op;
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, other) = (imap(da.path()), imap(db.path()));
+    let folder = format!("Uji-sinkron-{}", chrono::Utc::now().timestamp_millis());
+    let mut o = other.imap().await.unwrap();
+    crate::imap::create_child(&mut o, None, &folder).await.unwrap();
+    let mail = |n: u32| format!("From: Budi <budi@lettra.test>\r\nTo: uji@lettra.test\r\nSubject: Email {n}\r\nMessage-ID: <{n}.{folder}@lettra.test>\r\nDate: Tue, 22 Dec 2026 09:00:00 +0700\r\n\r\nIsi {n}\r\n").into_bytes();
+    let sync = || async {
+        let mut s = a.imap().await.unwrap();
+        crate::imap::sync(&mut s, &a.db).await.unwrap()
+    };
+    let subjects = || {
+        let mut v: Vec<(String, bool)> = a.db.lock().unwrap().emails_in(&folder, 100).unwrap().into_iter().map(|m| (m.subject, m.unread)).collect();
+        v.sort();
+        v
+    };
+    let row = |n: u32, unread| (format!("Email {n}"), unread);
+
+    o.append(&folder, None, None, mail(1)).await.unwrap();
+    sync().await;
+    assert_eq!(subjects(), [row(1, true)]);
+
+    // Email masuk setelah sinkron pertama: dilaporkan sebagai email baru.
+    o.append(&folder, None, None, mail(2)).await.unwrap();
+    let fresh = sync().await;
+    assert_eq!(fresh.iter().map(|m| m.subject.as_str()).collect::<Vec<_>>(), ["Email 2"]);
+    assert_eq!(subjects(), [row(1, true), row(2, true)]);
+
+    // Dibaca, lalu dihapus dari perangkat lain.
+    let id = a.db.lock().unwrap().emails_in(&folder, 100).unwrap().into_iter().find(|m| m.subject == "Email 1").unwrap().id;
+    let caps = crate::imap::caps(&mut o).await;
+    let op = |kind: &str| Op { id: 0, kind: kind.into(), payload: serde_json::json!({ "id": id, "value": true }), error: None };
+    crate::imap::execute(&mut o, &caps, &op("seen")).await.unwrap();
+    assert!(sync().await.is_empty(), "perubahan flag bukan email baru");
+    assert_eq!(subjects(), [row(1, false), row(2, true)]);
+    crate::imap::execute(&mut o, &caps, &op("destroy")).await.unwrap();
+    sync().await;
+    assert_eq!(subjects(), [row(2, true)]);
+
+    // Folder dihapus di server: email lokalnya ikut hilang.
+    crate::imap::folder_op(&mut o, &other.db, "delete", &folder, "").await.unwrap();
+    sync().await;
+    assert!(subjects().is_empty());
+}
+
+/// Isi kotak masuk peserta: subjek tiap email, terlama dulu.
+async fn guest_mail(g: &Active) -> Vec<String> {
+    let s = g.session().await.unwrap();
+    let ids = s.call("Email/query", serde_json::json!({ "sort": [{ "property": "receivedAt", "isAscending": true }] })).await.unwrap()["ids"].clone();
+    let r = s.call("Email/get", serde_json::json!({ "ids": ids, "properties": ["subject"] })).await.unwrap();
+    r["list"].as_array().unwrap().iter().map(|m| m["subject"].as_str().unwrap_or_default().to_string()).collect()
+}
+
+/// Undangan yang benar-benar sampai ke peserta. Judul acara selalu diawali `tag`.
+struct Guest {
+    account: Arc<Active>,
+    tag: String,
+    _dir: tempfile::TempDir,
+}
+
+impl Guest {
+    fn new(kind: &str) -> Guest {
+        let dir = tempfile::tempdir().unwrap();
+        let account = Account { email: var("LETTRA_LIVE_GUEST"), server: http().parse().unwrap(), mail: None };
+        let tag = format!("{kind}{}", chrono::Utc::now().timestamp_millis());
+        Guest { account: for_test(dir.path(), account, &var("LETTRA_LIVE_PASS")), tag, _dir: dir }
+    }
+
+    /// Tunggu sampai ada `n` email, lalu sebentar lagi untuk menangkap kiriman yang tidak seharusnya ada.
+    async fn expect(&self, n: usize, last: &str, step: &str) {
+        let mut got: Vec<String>;
+        for i in 0..40 {
+            got = guest_mail(&self.account).await.into_iter().filter(|m| m.contains(&self.tag)).collect::<Vec<_>>();
+            if got.len() >= n {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            assert!(i < 39, "{step}: baru {got:?}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+        got = guest_mail(&self.account).await.into_iter().filter(|m| m.contains(&self.tag)).collect();
+        assert_eq!(got.len(), n, "{step}: {got:?}");
+        assert!(got[n - 1].starts_with(last), "{step}: {got:?}");
+    }
+
+    fn input(&self, extra: serde_json::Value) -> crate::calendar::EventInput {
+        let day = (chrono::Utc::now() + chrono::Duration::days(7)).format("%Y-%m-%d");
+        let mut v = serde_json::json!({ "calendarId": "x", "title": self.tag, "start": format!("{day}T09:00:00"), "timeZone": "Asia/Jakarta", "duration": "PT1H", "allDay": false, "repeat": "none", "attendees": [var("LETTRA_LIVE_GUEST")], "organizerEmail": var("LETTRA_LIVE_USER") });
+        if extra.get("id").is_some() {
+            v["attendeesBefore"] = serde_json::json!([{ "email": var("LETTRA_LIVE_GUEST") }]);
+            v["alertChanged"] = false.into();
+        }
+        if extra["timeChanged"] == true {
+            v["start"] = format!("{day}T13:00:00").into();
+        }
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(v).unwrap()
+    }
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_undangan_ews() {
+    let g = Guest::new("EWS");
+    let dir = tempfile::tempdir().unwrap();
+    let a = ews(dir.path());
+    let save = |extra: serde_json::Value| {
+        let input = g.input(extra);
+        let a = a.clone();
+        async move {
+            a.db.lock().unwrap().push_op("event_save", &serde_json::to_value(&input).unwrap()).unwrap();
+            let (problems, _, _) = crate::ews::refresh(&a.db, a.mail().unwrap(), &a.password().unwrap()).await.unwrap();
+            assert!(problems.is_empty(), "{problems:?}");
+        }
+    };
+    save(serde_json::json!({})).await;
+    g.expect(1, "Invitation", "acara baru").await;
+    a.db.lock().unwrap().set_meta("ews.pim.dirty", "1").unwrap();
+    crate::ews::refresh(&a.db, a.mail().unwrap(), &a.password().unwrap()).await.unwrap();
+    let id = a.db.lock().unwrap().events().unwrap().into_iter().find(|e| e.title == g.tag).unwrap().id;
+    save(serde_json::json!({ "id": id, "title": format!("{} judul", g.tag) })).await;
+    g.expect(1, "Invitation", "judul saja").await;
+    save(serde_json::json!({ "id": id, "timeChanged": true })).await;
+    g.expect(2, "Updated", "jam").await;
+    save(serde_json::json!({ "id": id, "timeChanged": true, "location": "Ruang 3", "locationChanged": true })).await;
+    g.expect(3, "Updated", "tempat").await;
+    let id = a.db.lock().unwrap().events().unwrap().into_iter().find(|e| e.title == g.tag).unwrap().id;
+    a.db.lock().unwrap().push_op("event_delete", &serde_json::json!({ "id": id, "notify": true })).unwrap();
+    let (problems, _, _) = crate::ews::refresh(&a.db, a.mail().unwrap(), &a.password().unwrap()).await.unwrap();
+    assert!(problems.is_empty(), "{problems:?}");
+    g.expect(4, "Cancelled", "rapat dihapus").await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_undangan_jmap() {
+    let g = Guest::new("JMAP");
+    let dir = tempfile::tempdir().unwrap();
+    let a = jmap(dir.path());
+    let s = a.session().await.unwrap();
+    let r = s.call("Calendar/get", serde_json::json!({})).await.unwrap();
+    let (account, calendar) = (r["accountId"].as_str().unwrap().to_string(), r["list"][0]["id"].clone());
+    let save = |extra: serde_json::Value| {
+        let mut input = g.input(extra);
+        input.calendar_id = calendar.as_str().unwrap().into();
+        let (s, a, account) = (&s, &a, &account);
+        async move { crate::calendar::save(s, &a.db, account, &input).await.unwrap() }
+    };
+    let id = save(serde_json::json!({})).await.id;
+    g.expect(1, "Invitation", "acara baru").await;
+    save(serde_json::json!({ "id": id, "title": format!("{} judul", g.tag) })).await;
+    g.expect(1, "Invitation", "judul saja").await;
+    save(serde_json::json!({ "id": id, "timeChanged": true })).await;
+    g.expect(2, "Updated", "jam").await;
+    save(serde_json::json!({ "id": id, "timeChanged": true, "location": "Ruang 3", "locationChanged": true })).await;
+    g.expect(3, "Updated", "tempat").await;
+    save(serde_json::json!({ "id": id, "timeChanged": true, "location": "Ruang 3", "attendees": [] })).await;
+    g.expect(4, "Cancelled", "peserta dibuang").await;
+
+    // Rapat dihapus: dengan dan tanpa pembatalan.
+    for (kind, tell) in [("HAPUS", true), ("DIAM", false)] {
+        let g = Guest::new(kind);
+        let mut input = g.input(serde_json::json!({}));
+        input.calendar_id = calendar.as_str().unwrap().into();
+        let id = crate::calendar::save(&s, &a.db, &account, &input).await.unwrap().id;
+        g.expect(1, "Invitation", "acara baru").await;
+        crate::calendar::delete(&s, &a.db, &account, &id, tell).await.unwrap();
+        g.expect(if tell { 2 } else { 1 }, if tell { "Cancelled" } else { "Invitation" }, kind).await;
+    }
+
+    // Acara buatan beta.11 ke bawah: pesertanya belum pernah diundang, baru tahu saat jamnya berubah.
+    let old = Guest::new("LAMA");
+    let mail = |e: String| serde_json::json!({ "imip": format!("mailto:{e}") });
+    let ev = serde_json::json!({ "@type": "Event", "uid": format!("{}@lettra", old.tag), "title": old.tag, "calendarIds": { calendar.as_str().unwrap(): true }, "start": "2027-01-05T09:00:00", "timeZone": "Asia/Jakarta", "duration": "PT1H", "replyTo": mail(var("LETTRA_LIVE_USER")), "participants": {
+        "p1": { "@type": "Participant", "email": var("LETTRA_LIVE_USER"), "roles": { "owner": true, "attendee": true }, "sendTo": mail(var("LETTRA_LIVE_USER")), "participationStatus": "accepted" },
+        "p2": { "@type": "Participant", "email": var("LETTRA_LIVE_GUEST"), "roles": { "attendee": true }, "sendTo": mail(var("LETTRA_LIVE_GUEST")), "participationStatus": "needs-action" } } });
+    let r = s.call("CalendarEvent/set", serde_json::json!({ "accountId": account, "create": { "e": ev } })).await.unwrap();
+    let mut input = old.input(serde_json::json!({ "id": r["created"]["e"]["id"], "timeChanged": true }));
+    input.calendar_id = calendar.as_str().unwrap().into();
+    crate::calendar::save(&s, &a.db, &account, &input).await.unwrap();
+    old.expect(1, "", "acara lama").await;
 }

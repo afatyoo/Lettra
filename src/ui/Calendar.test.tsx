@@ -117,7 +117,7 @@ describe("Calendar", () => {
     fireEvent.click(screen.getByRole("button", { name: /Hapus$/ }));
     expect(backend.deleteEvent).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Ya, hapus" }));
-    await waitFor(() => expect(backend.deleteEvent).toHaveBeenCalledWith("ev-Rapat satu"));
+    await waitFor(() => expect(backend.deleteEvent).toHaveBeenCalledWith("ev-Rapat satu", false));
   });
 
   it("peserta dan pengingat ikut dikirim", async () => {
@@ -216,6 +216,43 @@ describe("Calendar", () => {
         attendees: ["sari@contoh.test"], alertChanged: true, alertMinutes: 30,
         attendeesBefore: [{ email: "sari@contoh.test", optional: false }, { email: "tono@contoh.test", optional: true }],
       });
+    });
+
+    it("memberi tahu peserta hanya saat jam atau tempat berubah", async () => {
+      const b = await buka(rapat());
+      const info = () => screen.queryByText("Semua peserta akan dikirimi perubahan jam atau tempat ini.");
+      fireEvent.change(screen.getByLabelText("Judul"), { target: { value: "Judul lain" } });
+      expect(info()).toBeNull();
+      fireEvent.change(screen.getByLabelText("Lokasi"), { target: { value: "Ruang 9" } });
+      expect(info()).toBeTruthy();
+      expect(await simpan(b)).toMatchObject({ timeChanged: false, locationChanged: true });
+    });
+
+    it("jam yang berubah ditandai", async () => {
+      const b = await buka(rapat());
+      fireEvent.change(screen.getByLabelText("Jam selesai"), { target: { value: "23:59" } });
+      expect(await simpan(b)).toMatchObject({ timeChanged: true, locationChanged: false });
+    });
+
+    it.each([
+      ["rapat sendiri yang akan datang", 1, "ACCOUNT", true],
+      ["rapat sendiri yang sudah lewat", -1, "ACCOUNT", false],
+      ["rapat milik orang lain", 1, "lain@contoh.test", false],
+    ])("hapus %s: pembatalan sesuai", async (_nama, hari, organizer, kirim) => {
+      const now = new Date();
+      vi.useFakeTimers({ now: new Date(now.getFullYear(), now.getMonth(), 15, 12), toFake: ["Date"] });
+      try {
+        const b = setup([occurrence("Rapat satu", new Date(now.getFullYear(), now.getMonth(), 15 + hari), 9)], {});
+        (b.getEvent as unknown) = vi.fn(async () => rapat({ organizerEmail: organizer === "ACCOUNT" ? b.account : organizer }));
+        fireEvent.click((await screen.findAllByText("Rapat satu"))[0]);
+        await screen.findByText("sari@contoh.test");
+        fireEvent.click(screen.getByRole("button", { name: /Hapus$/ }));
+        expect(!!screen.queryByText("Hapus dan kirim pembatalan ke peserta?")).toBe(kirim);
+        fireEvent.click(screen.getByRole("button", { name: "Ya, hapus" }));
+        await waitFor(() => expect(b.deleteEvent).toHaveBeenCalledWith("ev-Rapat satu", kirim));
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("peserta yang belum dimuat tidak bisa diubah", async () => {
