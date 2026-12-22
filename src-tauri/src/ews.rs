@@ -512,7 +512,7 @@ pub async fn folders(ews: &Ews) -> Result<Vec<crate::store::Mailbox>, Error> {
 
 // ---------- email ----------
 
-const ITEM_PROPS: &str = concat!(
+pub(crate) const ITEM_PROPS: &str = concat!(
     r#"<t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="item:DateTimeReceived"/>"#,
     r#"<t:FieldURI FieldURI="item:Size"/><t:FieldURI FieldURI="item:HasAttachments"/>"#,
     r#"<t:FieldURI FieldURI="item:ConversationId"/><t:FieldURI FieldURI="message:From"/>"#,
@@ -670,7 +670,10 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
 
 /// Folder, lalu email tiap folder. `more` = ada folder yang belum selesai.
 pub async fn sync(ews: &Ews, store: &crate::sync::Db) -> Result<(Vec<crate::store::Email>, bool), Error> {
-    let boxes = folders(ews).await?;
+    let mut boxes = folders(ews).await?;
+    // Folder Tugas dan Catatan tidak disinkron sebagai email.
+    let hide = crate::pim_folder::hidden(&db(store));
+    boxes.retain(|b| !hide.contains(&b.id));
     let old = db(store).mailboxes()?;
     let mut fresh = Vec::new();
     let mut more = false;
@@ -916,18 +919,31 @@ pub async fn create_child(ews: &Ews, parent: Option<&str>, name: &str) -> Result
     root.find("FolderId").and_then(|n| n.attr("Id")).map(str::to_string).ok_or_else(|| Error::Rejected("Server tidak mengembalikan folder baru".into()))
 }
 
+/// Elemen Message dari MIME untuk disimpan sebagai email yang sudah terkirim (bukan draft).
+fn import_item(raw: &[u8], seen: bool, flagged: bool) -> String {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut item = format!(r#"<t:Message><t:MimeContent CharacterSet="UTF-8">{}</t:MimeContent><t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0x0E07" PropertyType="Integer"/><t:Value>{}</t:Value></t:ExtendedProperty>"#, STANDARD.encode(raw), if seen { 1 } else { 0 });
+    if flagged {
+        item.push_str(r#"<t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0x1090" PropertyType="Integer"/><t:Value>2</t:Value></t:ExtendedProperty>"#);
+    }
+    item.push_str("</t:Message>");
+    item
+}
+
+fn import_body(folder: &str, items: &str) -> String {
+    format!(r#"<m:CreateItem MessageDisposition="SaveOnly"><m:SavedItemFolderId><t:FolderId Id="{}"/></m:SavedItemFolderId><m:Items>{items}</m:Items></m:CreateItem>"#, esc(folder))
+}
+
+/// Simpan satu pesan (sudah dibaca) ke folder. Mengembalikan id itemnya.
+pub async fn import_one(ews: &Ews, folder: &str, raw: &[u8]) -> Result<String, Error> {
+    let root = ews.tree(&import_body(folder, &import_item(raw, true, false))).await?;
+    root.find("ItemId").and_then(|n| n.attr("Id")).map(str::to_string).ok_or_else(|| Error::Rejected("Server tidak mengembalikan id pesan".into()))
+}
+
 /// Simpan beberapa email impor sekaligus dalam satu CreateItem. Mengembalikan (berhasil, galat pertama).
 pub async fn import_batch(ews: &Ews, folder: &str, list: &[crate::pst::PstMail]) -> Result<(usize, Option<String>), Error> {
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    let mut items = String::new();
-    for m in list {
-        items.push_str(&format!(r#"<t:Message><t:MimeContent CharacterSet="UTF-8">{}</t:MimeContent><t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0x0E07" PropertyType="Integer"/><t:Value>{}</t:Value></t:ExtendedProperty>"#, STANDARD.encode(&m.raw), if m.seen { 1 } else { 0 }));
-        if m.flagged {
-            items.push_str(r#"<t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0x1090" PropertyType="Integer"/><t:Value>2</t:Value></t:ExtendedProperty>"#);
-        }
-        items.push_str("</t:Message>");
-    }
-    let body = format!(r#"<m:CreateItem MessageDisposition="SaveOnly"><m:SavedItemFolderId><t:FolderId Id="{}"/></m:SavedItemFolderId><m:Items>{items}</m:Items></m:CreateItem>"#, esc(folder));
+    let items: String = list.iter().map(|m| import_item(&m.raw, m.seen, m.flagged)).collect();
+    let body = import_body(folder, &items);
     let xml = ews.call(&body).await?;
     let ok = xml.matches(r#"ResponseClass="Success""#).count();
     let first = (ok < list.len()).then(|| first_text(&xml, "MessageText").unwrap_or_else(|| "Exchange menolak sebagian email".into()));

@@ -46,6 +46,9 @@ pub struct Rule {
     pub until: Option<String>,
     #[serde(default)]
     pub by_day: Vec<String>,
+    /// Kemunculan ke-n dari hari di by_day dalam bulan (1..4, -1 = terakhir). Hanya bulanan dan tahunan.
+    #[serde(default)]
+    pub nth: Option<i32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -67,6 +70,21 @@ pub struct Event {
     pub all_day: bool,
     #[serde(default)]
     pub rules: Vec<Rule>,
+    /// Aturan di server memuat bagian yang tidak disimpan di `rules`; jangan ditulis ulang dari sini.
+    #[serde(default)]
+    pub rules_partial: bool,
+    /// Apakah `description` benar-benar diambil dari server. None: cache dari versi lama, tidak diketahui.
+    #[serde(default)]
+    pub description_loaded: Option<bool>,
+    /// Versi item di Exchange, supaya deskripsi yang tidak berubah tidak diambil ulang.
+    #[serde(default)]
+    pub change_key: String,
+    /// Peserta sudah diambil dari Exchange. None: bukan Exchange, atau cache dari versi lama.
+    #[serde(default)]
+    pub attendees_loaded: Option<bool>,
+    /// Satu kejadian dari seri (Exchange memecah seri per kejadian), tanpa aturan sendiri.
+    #[serde(default)]
+    pub series_part: bool,
     #[serde(default)]
     pub excluded: Vec<String>,
     #[serde(default)]
@@ -86,7 +104,7 @@ pub struct Participant {
     #[serde(default)]
     pub name: String,
     pub email: String,
-    /// "owner" atau "attendee".
+    /// "owner", "attendee", atau "optional" (Exchange).
     pub role: String,
     /// needs-action, accepted, tentative, declined.
     pub status: String,
@@ -121,6 +139,26 @@ pub struct Occurrence {
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct Attendee {
+    pub email: String,
+    #[serde(default)]
+    pub optional: bool,
+}
+
+/// Nasib pengulangan saat acara lama disimpan.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum RecurrenceChange {
+    /// Tidak disentuh: aturan di server tetap apa adanya.
+    Keep,
+    /// `rules` dikirim, tetapi pengecualian dan perubahan per kejadian tetap.
+    Adjust,
+    /// Aturan baru; pengecualian dan perubahan per kejadian yang lama dibuang.
+    Replace,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct EventInput {
     #[serde(default)]
     pub id: Option<String>,
@@ -146,6 +184,34 @@ pub struct EventInput {
     pub organizer_email: String,
     #[serde(default)]
     pub alert_minutes: Option<u32>,
+    /// Hanya untuk acara lama. Some(false): pengingat di server tidak disentuh. None: antrean dari versi lama.
+    #[serde(default)]
+    pub alert_changed: Option<bool>,
+    /// Hanya untuk acara lama: peserta saat form dibuka, untuk tahu siapa yang ditambah atau dibuang.
+    #[serde(default)]
+    pub attendees_before: Option<Vec<Attendee>>,
+    /// Aturan lengkap (dari impor). Bila ada, menggantikan `repeat` dan `repeat_count`.
+    #[serde(default)]
+    pub rules: Option<Vec<Rule>>,
+    /// Kejadian yang dikecualikan, waktu lokal awal kejadian "YYYY-MM-DDTHH:MM:SS".
+    #[serde(default)]
+    pub excluded: Vec<String>,
+    /// Hanya untuk acara lama. Kosong pada acara baru dan antrean dari versi sebelumnya.
+    #[serde(default)]
+    pub recurrence: Option<RecurrenceChange>,
+    /// Pengganti `recurrenceOverrides` bila kuncinya bergeser karena jam mulai berubah (Keep dan Adjust).
+    #[serde(default)]
+    pub overrides: Option<Value>,
+    /// Hanya untuk acara lama: pengguna mengubah deskripsi atau zona waktu di form.
+    #[serde(default)]
+    pub description_changed: bool,
+    #[serde(default)]
+    pub time_zone_changed: bool,
+    #[serde(default)]
+    pub location_changed: bool,
+    /// Form dibuka dengan deskripsi yang sudah diambil dari server.
+    #[serde(default)]
+    pub description_loaded: bool,
 }
 
 const MAX_ATTENDEES: usize = 50;
@@ -257,6 +323,41 @@ pub fn parse_calendar(v: &Value) -> Calendar {
     }
 }
 
+/// Kejadian yang dikecualikan menurut `recurrenceOverrides`.
+fn excluded_of(overrides: &Value) -> Vec<String> {
+    overrides
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, val)| val["excluded"].as_bool() == Some(true))
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
+/// Apakah aturan memuat bagian yang tidak tertampung di `Rule`.
+fn is_partial(r: &Value, start: &str) -> bool {
+    use chrono::Datelike;
+    let date = parse_local(start);
+    // Satu nilai yang sama dengan tanggal mulai tidak menambah arti apa pun.
+    let same = |x: &Value, want: Option<u32>| match x.as_array().map(Vec::as_slice) {
+        Some([one]) => want.is_some() && one.as_i64().or_else(|| one.as_str()?.parse().ok()) == want.map(i64::from),
+        _ => false,
+    };
+    let days = r["byDay"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let nth = |d: &Value| d["nthOfPeriod"].as_i64();
+    let set = r["bySetPosition"].as_array().map(Vec::len).unwrap_or(0);
+    let mixed = set > 1 || (days.iter().any(|d| nth(d).is_some()) && (days.len() > 1 || set > 0)) || (set > 0 && days.is_empty());
+    mixed
+        || r.as_object().into_iter().flatten().any(|(k, x)| match k.as_str() {
+            "byMonthDay" => !same(x, date.map(|d| d.day())) || !days.is_empty(),
+            "byMonth" => r["frequency"] != "yearly" || !same(x, date.map(|d| d.month())),
+            "byYearDay" | "byWeekNo" | "byHour" | "byMinute" | "bySecond" => x.as_array().is_none_or(|a| !a.is_empty()),
+            "skip" => x != "omit",
+            "rscale" => !x.as_str().is_some_and(|c| c.eq_ignore_ascii_case("gregorian")),
+            _ => false,
+        })
+}
+
 pub fn parse_event(v: &Value) -> Event {
     let rules = v["recurrenceRules"]
         .as_array()
@@ -273,16 +374,14 @@ pub fn parse_event(v: &Value) -> Event {
                 .flatten()
                 .filter_map(|d| d["day"].as_str().map(|s| s.to_lowercase()))
                 .collect(),
+            nth: r["bySetPosition"][0].as_i64().or_else(|| r["byDay"][0]["nthOfPeriod"].as_i64()).map(|n| n as i32),
         })
         .collect();
     let overrides = v["recurrenceOverrides"].clone();
-    let excluded = overrides
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(_, val)| val["excluded"].as_bool() == Some(true))
-        .map(|(k, _)| k.clone())
-        .collect();
+    let excluded = excluded_of(&overrides);
+    let start = v["start"].as_str().unwrap_or_default();
+    let rules_partial = v["recurrenceRules"].as_array().into_iter().flatten().any(|r| is_partial(r, start))
+        || v["excludedRecurrenceRules"].as_array().is_some_and(|a| !a.is_empty());
     let location = v["locations"]
         .as_object()
         .and_then(|m| m.values().next())
@@ -303,6 +402,11 @@ pub fn parse_event(v: &Value) -> Event {
         duration: v["duration"].as_str().unwrap_or("PT1H").to_string(),
         all_day: v["showWithoutTime"].as_bool().unwrap_or(false),
         rules,
+        rules_partial,
+        description_loaded: Some(true),
+        attendees_loaded: None,
+        change_key: String::new(),
+        series_part: false,
         excluded,
         overrides,
         organizer_email: organizer_of(v, &participants),
@@ -322,6 +426,9 @@ fn normalize_start(start: &str) -> String {
 }
 
 fn rules_json(input: &EventInput) -> Value {
+    if let Some(rules) = &input.rules {
+        return Value::Array(rules.iter().map(rule_json).collect());
+    }
     if input.repeat == "none" || !REPEATS.contains(&input.repeat.as_str()) {
         return json!([]);
     }
@@ -332,6 +439,34 @@ fn rules_json(input: &EventInput) -> Value {
     json!([rule])
 }
 
+fn rule_json(r: &Rule) -> Value {
+    let mut v = json!({ "@type": "RecurrenceRule", "frequency": r.frequency, "interval": r.interval.max(1) });
+    if let Some(c) = r.count {
+        v["count"] = json!(c);
+    }
+    if let Some(u) = &r.until {
+        v["until"] = json!(u);
+    }
+    if !r.by_day.is_empty() {
+        v["byDay"] = Value::Array(
+            r.by_day
+                .iter()
+                .map(|d| {
+                    let mut day = json!({ "@type": "NDay", "day": d });
+                    if let (Some(n), true) = (r.nth, r.by_day.len() == 1) {
+                        day["nthOfPeriod"] = json!(n);
+                    }
+                    day
+                })
+                .collect(),
+        );
+        if let (Some(n), true) = (r.nth, r.by_day.len() > 1) {
+            v["bySetPosition"] = json!([n]);
+        }
+    }
+    v
+}
+
 fn base_fields(input: &EventInput) -> Value {
     let mut obj = serde_json::Map::new();
     obj.insert("calendarIds".into(), json!({ input.calendar_id.trim(): true }));
@@ -340,6 +475,10 @@ fn base_fields(input: &EventInput) -> Value {
     obj.insert("duration".into(), json!(input.duration.trim().to_uppercase()));
     obj.insert("showWithoutTime".into(), json!(input.all_day));
     obj.insert("recurrenceRules".into(), rules_json(input));
+    if !input.excluded.is_empty() {
+        let o: serde_json::Map<String, Value> = input.excluded.iter().map(|k| (k.clone(), json!({ "excluded": true }))).collect();
+        obj.insert("recurrenceOverrides".into(), Value::Object(o));
+    }
     if let Some(zone) = input.time_zone.as_deref().map(str::trim).filter(|z| !z.is_empty()) {
         obj.insert("timeZone".into(), json!(zone));
     }
@@ -401,17 +540,86 @@ pub fn local_event(input: &EventInput, id: &str, existing: Option<&Event>) -> Ev
     v["id"] = json!(id);
     let mut e = parse_event(&v);
     if let Some(old) = existing {
-        if input.attendees.iter().all(|a| a.trim().is_empty()) {
+        if !attendees_changed(input) {
             e.participants = old.participants.clone();
             e.organizer_email = old.organizer_email.clone();
+        }
+        for p in &mut e.participants {
+            if input.attendees_before.iter().flatten().any(|b| b.optional && b.email.trim().eq_ignore_ascii_case(&p.email)) {
+                p.role = "optional".into();
+            }
+        }
+        if input.alert_changed == Some(false) {
+            e.alerts = old.alerts.clone();
+        }
+        e.attendees_loaded = old.attendees_loaded;
+        e.series_part = old.series_part;
+        e.description_loaded = old.description_loaded;
+        if matches!(input.recurrence, Some(RecurrenceChange::Keep | RecurrenceChange::Adjust)) {
+            if input.recurrence == Some(RecurrenceChange::Keep) {
+                e.rules = old.rules.clone();
+                e.rules_partial = old.rules_partial;
+            }
+            e.overrides = input.overrides.clone().unwrap_or_else(|| old.overrides.clone());
+            e.excluded = if e.overrides.is_object() { excluded_of(&e.overrides) } else { input.excluded.clone() };
         }
     }
     e
 }
 
+/// Apakah daftar peserta di form berbeda dari saat form dibuka. Tanpa catatan itu (antrean versi lama),
+/// daftar kosong berarti tidak diubah.
+pub fn attendees_changed(input: &EventInput) -> bool {
+    let set = |l: Vec<String>| l.into_iter().map(|a| a.to_lowercase()).collect::<std::collections::BTreeSet<_>>();
+    let now = set(clean_attendees(&input.attendees));
+    match &input.attendees_before {
+        Some(b) => now != set(b.iter().map(|a| a.email.trim().to_string()).collect()),
+        None => !now.is_empty(),
+    }
+}
+
 /// Patch untuk `CalendarEvent/set update`. Tanpa `uid` dan tanpa identitas.
 pub fn build_patch(input: &EventInput) -> Value {
-    base_fields(input)
+    let mut patch = base_fields(input);
+    // Isian kosong tidak ikut di base_fields; yang sengaja dikosongkan harus dihapus di server.
+    if let Some(m) = patch.as_object_mut() {
+        if input.description_changed && input.description.trim().is_empty() {
+            m.insert("description".into(), json!(""));
+        }
+        if input.location_changed && input.location.trim().is_empty() {
+            m.insert("locations".into(), Value::Null);
+        }
+        if input.alert_changed == Some(false) {
+            m.remove("alerts");
+        }
+        // Menulis ulang peserta yang sama akan mengembalikan jawaban mereka ke "belum dijawab".
+        if input.attendees_before.is_some() {
+            if !attendees_changed(input) {
+                m.remove("participants");
+                m.remove("replyTo");
+            } else if clean_attendees(&input.attendees).is_empty() {
+                m.insert("participants".into(), Value::Null);
+                m.insert("replyTo".into(), Value::Null);
+            }
+        }
+    }
+    let (Some(change), Some(m)) = (input.recurrence, patch.as_object_mut()) else { return patch };
+    match change {
+        RecurrenceChange::Replace => {
+            // null menghapus pengecualian lama yang tidak cocok lagi dengan aturan baru.
+            m.entry("recurrenceOverrides").or_insert(Value::Null);
+        }
+        RecurrenceChange::Keep | RecurrenceChange::Adjust => {
+            if change == RecurrenceChange::Keep {
+                m.remove("recurrenceRules");
+            }
+            m.remove("recurrenceOverrides");
+            if let Some(o) = &input.overrides {
+                m.insert("recurrenceOverrides".into(), o.clone());
+            }
+        }
+    }
+    patch
 }
 
 /// Periksa isian sebelum dikirim ke server.
@@ -423,7 +631,9 @@ pub fn validate(input: &EventInput) -> Result<(), String> {
     if title.chars().count() > MAX_TITLE {
         return Err(format!("Judul paling banyak {MAX_TITLE} karakter"));
     }
-    if input.description.trim().chars().count() > MAX_DESCRIPTION {
+    // Deskripsi panjang dari aplikasi lain tidak menghalangi perubahan isian lain.
+    let same_description = input.id.as_deref().is_some_and(|i| !i.trim().is_empty()) && input.description_loaded && !input.description_changed;
+    if !same_description && input.description.trim().chars().count() > MAX_DESCRIPTION {
         return Err(format!("Deskripsi paling banyak {MAX_DESCRIPTION} karakter"));
     }
     if input.location.trim().chars().count() > MAX_LOCATION {
@@ -780,6 +990,32 @@ mod tests {
     }
 
     #[test]
+    fn nth_rule_round_trips_through_jmap_json() {
+        let mut input = input();
+        input.rules = Some(vec![Rule { frequency: "monthly".into(), interval: 1, count: None, until: None, by_day: vec!["fr".into()], nth: Some(-1) }]);
+        input.excluded = vec!["2026-02-27T09:00:00".into()];
+        let v = build_create(&input, "");
+        assert_eq!(v["recurrenceRules"][0]["byDay"][0], json!({ "@type": "NDay", "day": "fr", "nthOfPeriod": -1 }));
+        assert_eq!(v["recurrenceOverrides"]["2026-02-27T09:00:00"]["excluded"], json!(true));
+        let e = parse_event(&v);
+        assert_eq!(e.rules[0].nth, Some(-1));
+        assert_eq!(e.excluded, vec!["2026-02-27T09:00:00"]);
+    }
+
+    #[test]
+    fn multi_day_nth_uses_by_set_position() {
+        let mut input = input();
+        let days = ["mo", "tu", "we", "th", "fr"].map(String::from).to_vec();
+        input.rules = Some(vec![Rule { frequency: "monthly".into(), interval: 1, count: None, until: None, by_day: days, nth: Some(-1) }]);
+        let v = build_create(&input, "");
+        assert_eq!(v["recurrenceRules"][0]["bySetPosition"], json!([-1]));
+        assert!(v["recurrenceRules"][0]["byDay"][0].get("nthOfPeriod").is_none());
+        let e = parse_event(&v);
+        assert_eq!(e.rules[0].nth, Some(-1));
+        assert_eq!(e.rules[0].by_day.len(), 5);
+    }
+
+    #[test]
     fn build_create_memuat_bentuk_jscalendar() {
         let v = build_create(&input(), "u1@lettra");
         assert_eq!(v["@type"], "Event");
@@ -804,6 +1040,138 @@ mod tests {
         assert!(v.get("uid").is_none());
         assert_eq!(v["recurrenceRules"], json!([]));
         assert!(v.get("id").is_none());
+    }
+
+    fn seri() -> Event {
+        parse_event(&json!({
+            "id": "e1", "uid": "u1", "calendarIds": { "b": true }, "title": "Lama", "start": "2026-01-30T09:00:00", "duration": "PT1H",
+            "recurrenceRules": [{ "@type": "RecurrenceRule", "frequency": "monthly", "interval": 1, "byDay": [{ "@type": "NDay", "day": "fr", "nthOfPeriod": -1 }] }],
+            "recurrenceOverrides": { "2026-02-27T09:00:00": { "excluded": true }, "2026-03-27T09:00:00": { "title": "Pindah" } }
+        }))
+    }
+
+    /// Isian seperti yang dikirim form: dari JSON, bukan dari struct.
+    #[test]
+    fn peserta_dan_pengingat_yang_tidak_diubah_tidak_ditulis() {
+        let me = json!({ "organizerEmail": "me@x.test", "attendees": ["a@x.test"], "attendeesBefore": [{ "email": "A@x.test" }], "alertChanged": false });
+        let p = build_patch(&ubahan(me));
+        assert!(["participants", "replyTo", "alerts"].iter().all(|k| p.get(k).is_none()), "{p}");
+        let p = build_patch(&ubahan(json!({ "organizerEmail": "me@x.test", "attendees": [], "attendeesBefore": [{ "email": "a@x.test" }] })));
+        assert_eq!(p.get("participants"), Some(&Value::Null));
+        // Antrean versi lama: daftar kosong tidak menyentuh peserta.
+        assert!(build_patch(&ubahan(json!({ "attendees": [] }))).get("participants").is_none());
+    }
+
+    fn ubahan(extra: Value) -> EventInput {
+        let mut v = json!({
+            "id": "e1", "calendarId": "b", "title": "Baru", "start": "2026-01-30T09:00:00", "duration": "PT1H", "allDay": false,
+            "repeat": "monthly", "repeatCount": null, "recurrence": "keep", "excluded": ["2026-02-27T09:00:00"],
+            "rules": [{ "frequency": "monthly", "interval": 1, "count": null, "until": null, "byDay": ["fr"], "nth": -1 }]
+        });
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn pengulangan_yang_tidak_disentuh_tidak_dikirim_dan_tetap_di_cache() {
+        let i = ubahan(json!({}));
+        assert!(validate(&i).is_ok());
+        let p = build_patch(&i);
+        assert!(p.get("recurrenceRules").is_none() && p.get("recurrenceOverrides").is_none(), "{p}");
+        assert_eq!(p["title"], "Baru");
+        let old = seri();
+        let e = local_event(&i, "e1", Some(&old));
+        assert_eq!((&e.rules, &e.excluded, &e.overrides), (&old.rules, &old.excluded, &old.overrides));
+        assert_eq!(e.title, "Baru");
+    }
+
+    #[test]
+    fn jam_mulai_berubah_mengirim_kunci_yang_digeser() {
+        let o = json!({ "2026-02-27T11:00:00": { "excluded": true }, "2026-03-27T11:00:00": { "title": "Pindah" } });
+        let i = ubahan(json!({ "start": "2026-01-30T11:00:00", "excluded": ["2026-02-27T11:00:00"], "overrides": o }));
+        let p = build_patch(&i);
+        assert!(p.get("recurrenceRules").is_none());
+        assert_eq!(p["recurrenceOverrides"], o);
+        let e = local_event(&i, "e1", Some(&seri()));
+        assert_eq!((e.excluded, e.overrides), (vec!["2026-02-27T11:00:00".to_string()], o));
+    }
+
+    #[test]
+    fn aturan_disesuaikan_mempertahankan_pengecualian() {
+        let i = ubahan(json!({ "recurrence": "adjust", "rules": [{ "frequency": "monthly", "interval": 1, "count": 6, "byDay": ["fr"], "nth": -1 }] }));
+        let p = build_patch(&i);
+        assert_eq!(p["recurrenceRules"][0]["count"], 6);
+        assert!(p.get("recurrenceOverrides").is_none());
+        let e = local_event(&i, "e1", Some(&seri()));
+        assert_eq!((e.rules[0].count, e.rules[0].nth, e.overrides), (Some(6), Some(-1), seri().overrides));
+    }
+
+    #[test]
+    fn aturan_diganti_atau_dimatikan_membuang_pengecualian() {
+        for (repeat, rules) in [("weekly", 1), ("none", 0)] {
+            let i = ubahan(json!({ "recurrence": "replace", "repeat": repeat, "rules": null, "excluded": [] }));
+            let p = build_patch(&i);
+            assert_eq!(p["recurrenceRules"].as_array().unwrap().len(), rules);
+            assert!(p.get("recurrenceOverrides").is_some_and(Value::is_null), "{p}");
+            let e = local_event(&i, "e1", Some(&seri()));
+            assert_eq!((e.rules.len(), e.excluded.len(), e.overrides), (rules, 0, Value::Null));
+        }
+    }
+
+    #[test]
+    fn antrean_lama_tanpa_tanda_berperilaku_seperti_dulu() {
+        let mut v = serde_json::to_value(input()).unwrap();
+        v.as_object_mut().unwrap().remove("recurrence");
+        let i: EventInput = serde_json::from_value(v).unwrap();
+        assert_eq!(i.recurrence, None);
+        let p = build_patch(&i);
+        assert_eq!(p["recurrenceRules"][0]["frequency"], "weekly");
+        assert!(p.get("recurrenceOverrides").is_none());
+    }
+
+    #[test]
+    fn aturan_yang_tidak_tertampung_ditandai() {
+        let partial = |rule: Value| parse_event(&json!({ "id": "e", "start": "2026-01-15T09:00:00", "duration": "PT1H", "recurrenceRules": [rule] })).rules_partial;
+        assert!(!partial(json!({ "@type": "RecurrenceRule", "frequency": "weekly", "interval": 2, "firstDayOfWeek": "su", "byDay": [{ "day": "mo" }] })));
+        assert!(!partial(json!({ "frequency": "monthly", "byMonthDay": [15] })));
+        assert!(!partial(json!({ "frequency": "yearly", "byMonth": ["1"], "byMonthDay": [15] })));
+        assert!(!partial(json!({ "frequency": "monthly", "byDay": [{ "day": "mo" }, { "day": "tu" }], "bySetPosition": [1] })));
+        assert!(partial(json!({ "frequency": "monthly", "byMonthDay": [1, 15] })));
+        assert!(partial(json!({ "frequency": "monthly", "byMonthDay": [-1] })));
+        assert!(partial(json!({ "frequency": "daily", "byMonth": ["1"] })));
+        assert!(partial(json!({ "frequency": "monthly", "byDay": [{ "day": "mo", "nthOfPeriod": 1 }, { "day": "fr", "nthOfPeriod": 3 }] })));
+        assert!(partial(json!({ "frequency": "monthly", "byDay": [{ "day": "mo" }], "bySetPosition": [1, 3] })));
+        assert!(!seri().rules_partial);
+    }
+
+    #[test]
+    fn deskripsi_panjang_yang_tidak_diubah_tidak_ditolak() {
+        let mut i = ubahan(json!({ "description": "x".repeat(MAX_DESCRIPTION + 1), "descriptionLoaded": true }));
+        assert!(validate(&i).is_ok());
+        i.description_changed = true;
+        assert!(validate(&i).is_err());
+        i.description_changed = false;
+        i.id = None;
+        assert!(validate(&i).is_err());
+    }
+
+    #[test]
+    fn penanda_deskripsi_dan_seri_tetap_di_cache() {
+        let old = Event { description_loaded: Some(false), series_part: true, change_key: "CK".into(), ..seri() };
+        let e = local_event(&ubahan(json!({})), "e1", Some(&old));
+        // change_key dikosongkan: isi cache bukan lagi versi server.
+        assert_eq!((e.description_loaded, e.series_part, e.change_key.as_str()), (Some(false), true, ""));
+        assert_eq!(serde_json::from_value::<Event>(json!({ "id": "a", "calendarId": "b", "title": "", "start": "", "duration": "", "allDay": false })).unwrap().description_loaded, None);
+    }
+
+    #[test]
+    fn deskripsi_dan_lokasi_yang_dikosongkan_terhapus() {
+        let i = ubahan(json!({ "description": "", "location": " ", "descriptionChanged": true, "locationChanged": true }));
+        let p = build_patch(&i);
+        assert_eq!(p["description"], "");
+        assert!(p.get("locations").is_some_and(Value::is_null), "{p}");
+        let p = build_patch(&ubahan(json!({ "description": "", "location": "" })));
+        assert!(p.get("description").is_none() && p.get("locations").is_none());
     }
 
     #[test]

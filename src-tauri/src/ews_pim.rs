@@ -1,7 +1,7 @@
 //! Kontak dan kalender akun Exchange lewat EWS (Tahap D).
 //! Kalender dibaca dengan CalendarView (pengulangan sudah dipecah per kejadian oleh server),
 //! jendela 90 hari ke belakang sampai 365 hari ke depan.
-use crate::calendar::{Alert, Calendar, Event, EventInput, Participant};
+use crate::calendar::{Alert, Calendar, Event, EventInput, Participant, RecurrenceChange};
 use crate::contacts::{Contact, ContactInput, Labeled};
 use crate::ews::{esc, Ews, Node};
 use crate::jmap::Error;
@@ -176,11 +176,28 @@ fn duration_text(minutes: i64, all_day: bool) -> String {
     }
 }
 
-pub fn event_of(n: &Node, calendar: &str) -> Option<Event> {
-    let id = n.child("ItemId")?.attr("Id")?.to_string();
-    let start = to_local(&n.text_of("Start"))?;
-    let end = to_local(&n.text_of("End")).unwrap_or(start + Duration::hours(1));
+/// Waktu dinding dan zonanya untuk satu saat UTC. Zona selalu disertakan: tanpa zona, kalender
+/// menganggap waktunya UTC. Cadangannya UTC, juga untuk jam ganda saat DST berakhir.
+fn wall_time(utc: chrono::DateTime<Utc>, zone: Option<chrono_tz::Tz>) -> (NaiveDateTime, String) {
+    if let Some(tz) = zone {
+        let local = utc.with_timezone(&tz).naive_local();
+        if crate::recurrence::local_to_utc(Some(tz), local) == utc {
+            return (local, tz.name().to_string());
+        }
+    }
+    (utc.naive_utc(), "UTC".into())
+}
+
+pub fn event_of(n: &Node, calendar: &str, zone: Option<chrono_tz::Tz>) -> Option<Event> {
+    let item = n.child("ItemId")?;
+    let id = item.attr("Id")?.to_string();
+    let utc = |name: &str| chrono::DateTime::parse_from_rfc3339(&n.text_of(name)).ok().map(|t| t.with_timezone(&Utc));
+    let start_utc = utc("Start")?;
+    let end_utc = utc("End").unwrap_or(start_utc + Duration::hours(1));
+    let (start, time_zone) = wall_time(start_utc, zone);
     let all_day = n.text_of("IsAllDayEvent") == "true";
+    // Acara seharian dihitung per tanggal: hari pergantian DST tidak tepat 24 jam.
+    let minutes = if all_day { (wall_time(end_utc, zone).0 - start).num_minutes() } else { (end_utc - start_utc).num_minutes() };
     let organizer = n.child("Organizer").and_then(|o| o.find("EmailAddress")).map(|e| e.text.trim().to_string()).unwrap_or_default();
     let mut participants = Vec::new();
     if !organizer.is_empty() {
@@ -200,9 +217,13 @@ pub fn event_of(n: &Node, calendar: &str) -> Option<Event> {
         description: String::new(),
         location: n.text_of("Location"),
         start: crate::recurrence::format_local(start),
-        time_zone: None,
-        duration: duration_text((end - start).num_minutes(), all_day),
+        time_zone: Some(time_zone),
+        duration: duration_text(minutes, all_day),
         all_day,
+        description_loaded: Some(false),
+        attendees_loaded: Some(false),
+        change_key: item.attr("ChangeKey").unwrap_or_default().to_string(),
+        series_part: matches!(n.text_of("CalendarItemType").as_str(), "Occurrence" | "Exception"),
         organizer_email: organizer,
         participants,
         alerts,
@@ -210,13 +231,100 @@ pub fn event_of(n: &Node, calendar: &str) -> Option<Event> {
     })
 }
 
-async fn events(ews: &Ews) -> Result<(String, Vec<Event>), Error> {
+const BODY_CHUNK: usize = 100;
+
+fn bodies_xml<'a>(ids: impl Iterator<Item = &'a str>) -> String {
+    let ids: String = ids.map(|i| format!(r#"<t:ItemId Id="{}"/>"#, esc(i))).collect();
+    format!(r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:BodyType>Text</t:BodyType><t:AdditionalProperties><t:FieldURI FieldURI="item:Body"/><t:FieldURI FieldURI="calendar:RequiredAttendees"/><t:FieldURI FieldURI="calendar:OptionalAttendees"/></t:AdditionalProperties></m:ItemShape><m:ItemIds>{ids}</m:ItemIds></m:GetItem>"#)
+}
+
+/// Peserta acara. Penyelenggara tidak ikut, karena sudah dicatat sebagai pemilik.
+fn attendees_of(item: &Node) -> Vec<Participant> {
+    let mut out = Vec::new();
+    for (field, role) in [("RequiredAttendees", "attendee"), ("OptionalAttendees", "optional")] {
+        for a in item.child(field).into_iter().flat_map(|f| f.all("Attendee")) {
+            let text = |n: &str| a.find(n).map(|x| x.text.trim().to_string()).unwrap_or_default();
+            let (email, answer) = (text("EmailAddress"), a.text_of("ResponseType"));
+            if email.is_empty() || answer == "Organizer" {
+                continue;
+            }
+            let status = match answer.as_str() {
+                "Accept" => "accepted",
+                "Tentative" => "tentative",
+                "Decline" => "declined",
+                _ => "needs-action",
+            };
+            out.push(Participant { id: format!("a{}", out.len() + 1), name: text("Name"), email, role: role.into(), status: status.into() });
+        }
+    }
+    out
+}
+
+/// Isi dan peserta acara menurut urutan permintaan. None untuk item yang gagal dibaca.
+fn bodies_of(root: &Node, wanted: usize) -> Vec<Option<(String, Vec<Participant>)>> {
+    let mut messages = Vec::new();
+    root.find_all("GetItemResponseMessage", &mut messages);
+    if messages.len() != wanted {
+        return vec![None; wanted];
+    }
+    messages
+        .iter()
+        .map(|m| {
+            let item = m.find("CalendarItem").filter(|_| m.attr("ResponseClass") == Some("Success"))?;
+            Some((item.text_of("Body").replace("\r\n", "\n").trim().to_string(), attendees_of(item)))
+        })
+        .collect()
+}
+
+/// Pasang peserta di belakang pemilik.
+fn set_attendees(e: &mut Event, people: impl Iterator<Item = Participant>) {
+    let owner = e.organizer_email.to_lowercase();
+    e.participants.retain(|p| p.role == "owner");
+    e.participants.extend(people.filter(|p| p.role != "owner" && p.email.to_lowercase() != owner));
+    e.attendees_loaded = Some(true);
+}
+
+/// Pakai lagi deskripsi dan peserta dari cache bila versi itemnya sama.
+fn reuse_descriptions(list: &mut [Event], cached: &[Event]) {
+    let known: std::collections::HashMap<(&str, &str), &Event> = cached
+        .iter()
+        .filter(|e| e.description_loaded == Some(true) && e.attendees_loaded == Some(true) && !e.change_key.is_empty())
+        .map(|e| ((e.id.as_str(), e.change_key.as_str()), e))
+        .collect();
+    for e in list {
+        if let Some(old) = known.get(&(e.id.as_str(), e.change_key.as_str())) {
+            e.description = old.description.clone();
+            e.description_loaded = Some(true);
+            set_attendees(e, old.participants.iter().cloned());
+        }
+    }
+}
+
+/// FindItem tidak bisa mengembalikan Body, jadi deskripsi diambil lewat GetItem.
+/// Yang gagal tetap bertanda belum dimuat, dan tidak menggagalkan sinkron.
+async fn load_descriptions(ews: &Ews, list: &mut [Event]) {
+    let mut missing: Vec<&mut Event> = list.iter_mut().filter(|e| e.description_loaded != Some(true)).collect();
+    for chunk in missing.chunks_mut(BODY_CHUNK) {
+        // `call`, bukan `tree`: satu item yang baru dihapus tidak boleh membatalkan yang lain.
+        let Ok(xml) = ews.call(&bodies_xml(chunk.iter().map(|e| e.id.as_str()))).await else { return };
+        let bodies = bodies_of(&crate::ews::parse_tree(&xml), chunk.len());
+        for (e, body) in chunk.iter_mut().zip(bodies) {
+            if let Some((b, people)) = body {
+                e.description = b;
+                e.description_loaded = Some(true);
+                set_attendees(e, people.into_iter());
+            }
+        }
+    }
+}
+
+async fn events(ews: &Ews, cached: &[Event]) -> Result<(String, Vec<Event>), Error> {
     let r = ews.tree(r#"<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape></m:FolderShape><m:FolderIds><t:DistinguishedFolderId Id="calendar"/></m:FolderIds></m:GetFolder>"#).await?;
     let cal = r.find("FolderId").and_then(|f| f.attr("Id")).unwrap_or("calendar").to_string();
     let now = Utc::now();
     let fmt = |t: chrono::DateTime<Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let body = format!(
-        r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="calendar:Start"/><t:FieldURI FieldURI="calendar:End"/><t:FieldURI FieldURI="calendar:IsAllDayEvent"/><t:FieldURI FieldURI="calendar:Location"/><t:FieldURI FieldURI="calendar:Organizer"/><t:FieldURI FieldURI="calendar:UID"/><t:FieldURI FieldURI="item:ReminderIsSet"/><t:FieldURI FieldURI="item:ReminderMinutesBeforeStart"/></t:AdditionalProperties></m:ItemShape><m:CalendarView MaxEntriesReturned="2000" StartDate="{}" EndDate="{}"/><m:ParentFolderIds><t:FolderId Id="{}"/></m:ParentFolderIds></m:FindItem>"#,
+        r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="calendar:Start"/><t:FieldURI FieldURI="calendar:End"/><t:FieldURI FieldURI="calendar:IsAllDayEvent"/><t:FieldURI FieldURI="calendar:Location"/><t:FieldURI FieldURI="calendar:Organizer"/><t:FieldURI FieldURI="calendar:UID"/><t:FieldURI FieldURI="calendar:CalendarItemType"/><t:FieldURI FieldURI="item:ReminderIsSet"/><t:FieldURI FieldURI="item:ReminderMinutesBeforeStart"/></t:AdditionalProperties></m:ItemShape><m:CalendarView MaxEntriesReturned="2000" StartDate="{}" EndDate="{}"/><m:ParentFolderIds><t:FolderId Id="{}"/></m:ParentFolderIds></m:FindItem>"#,
         fmt(now - Duration::days(PAST_DAYS)),
         fmt(now + Duration::days(FUTURE_DAYS)),
         esc(&cal)
@@ -224,7 +332,32 @@ async fn events(ews: &Ews) -> Result<(String, Vec<Event>), Error> {
     let root = ews.tree(&body).await?;
     let mut nodes = Vec::new();
     root.find_all("CalendarItem", &mut nodes);
-    Ok((cal.clone(), nodes.iter().filter_map(|n| event_of(n, &cal)).collect()))
+    let zone = machine_zone().and_then(|z| z.parse().ok());
+    let mut list: Vec<Event> = nodes.iter().filter_map(|n| event_of(n, &cal, zone)).collect();
+    reuse_descriptions(&mut list, cached);
+    load_descriptions(ews, &mut list).await;
+    Ok((cal, list))
+}
+
+/// Judul, mulai, dan tanda seharian semua acara di kalender utama: acara tunggal dan induk seri, tanpa batas
+/// waktu. Dipakai impor supaya tidak menggandakan; cache hanya memuat jendela tanggal tertentu.
+pub async fn existing_events(ews: &Ews) -> Result<Vec<Event>, Error> {
+    let zone = machine_zone().and_then(|z| z.parse().ok());
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    loop {
+        let root = ews.tree(&format!(r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="calendar:Start"/><t:FieldURI FieldURI="calendar:End"/><t:FieldURI FieldURI="calendar:IsAllDayEvent"/></t:AdditionalProperties></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="500" Offset="{offset}" BasePoint="Beginning"/><m:ParentFolderIds><t:DistinguishedFolderId Id="calendar"/></m:ParentFolderIds></m:FindItem>"#)).await?;
+        let mut nodes = Vec::new();
+        root.find_all("CalendarItem", &mut nodes);
+        out.extend(nodes.iter().filter_map(|n| event_of(n, "", zone)));
+        let folder = root.find("RootFolder");
+        let last = folder.and_then(|f| f.attr("IncludesLastItemInRange")) != Some("false");
+        let next = folder.and_then(|f| f.attr("IndexedPagingOffset")).and_then(|v| v.parse().ok()).unwrap_or(offset + nodes.len());
+        if last || next <= offset {
+            return Ok(out);
+        }
+        offset = next;
+    }
 }
 
 /// Ambil ulang kontak dan kalender. Dilewati bila masih ada perubahan lokal yang menunggu dikirim.
@@ -239,7 +372,8 @@ pub async fn sync(ews: &Ews, store: &crate::sync::Db) -> Result<(), Error> {
         st.set_meta("defaultAddressBook", &book)?;
         st.replace_contacts(&list)?;
     }
-    if let Ok((cal, list)) = events(ews).await {
+    let cached = db(store).events()?;
+    if let Ok((cal, list)) = events(ews, &cached).await {
         let mut st = db(store);
         st.replace_calendars(&[Calendar { id: cal, name: "Kalender".into(), color: None, is_default: true, is_visible: true, can_write: true }])?;
         st.replace_events(&list)?;
@@ -263,6 +397,9 @@ const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "Jun
 
 fn recurrence(input: &EventInput, start: NaiveDateTime) -> String {
     use chrono::Datelike;
+    if let Some(rule) = input.rules.as_ref().and_then(|r| r.first()) {
+        return full_recurrence(rule, start);
+    }
     let pattern = match input.repeat.as_str() {
         "daily" => "<t:DailyRecurrence><t:Interval>1</t:Interval></t:DailyRecurrence>".to_string(),
         "weekly" => format!("<t:WeeklyRecurrence><t:Interval>1</t:Interval><t:DaysOfWeek>{}</t:DaysOfWeek></t:WeeklyRecurrence>", DAYS[start.weekday().num_days_from_monday() as usize]),
@@ -278,15 +415,134 @@ fn recurrence(input: &EventInput, start: NaiveDateTime) -> String {
     format!("<t:Recurrence>{pattern}{range}</t:Recurrence>")
 }
 
+fn day_name(code: &str) -> Option<&'static str> {
+    ["mo", "tu", "we", "th", "fr", "sa", "su"].iter().position(|c| *c == code).map(|i| DAYS[i])
+}
+
+/// DaysOfWeek untuk pola relatif (mis. "Jumat terakhir"). Bila `by_day` lebih dari satu,
+/// nth berarti posisi dalam himpunan: EWS hanya punya Day, Weekday, WeekendDay.
+/// `None` bila himpunannya tidak bisa dinyatakan EWS.
+fn exact_relative_days(by_day: &[String]) -> Option<String> {
+    if by_day.len() <= 1 {
+        return by_day.first().and_then(|d| day_name(d)).map(str::to_string);
+    }
+    let mut set: Vec<&str> = by_day.iter().map(String::as_str).collect();
+    set.sort_unstable();
+    set.dedup();
+    match set.as_slice() {
+        [one] => day_name(one).map(str::to_string),
+        ["fr", "mo", "th", "tu", "we"] => Some("Weekday".into()),
+        ["sa", "su"] => Some("WeekendDay".into()),
+        s if s.len() == 7 => Some("Day".into()),
+        _ => None,
+    }
+}
+
+/// Seperti di atas, tetapi himpunan lain jatuh ke hari pertama (lossy).
+fn relative_days(by_day: &[String]) -> String {
+    exact_relative_days(by_day).unwrap_or_else(|| by_day.iter().find_map(|d| day_name(d)).unwrap_or("Monday").to_string())
+}
+
+/// Apakah pola EWS hasil `full_recurrence` tidak persis sama dengan aturannya.
+fn is_lossy(rule: &crate::calendar::Rule, start: NaiveDateTime) -> bool {
+    use chrono::Datelike;
+    if !matches!(rule.frequency.as_str(), "monthly" | "yearly") {
+        return false;
+    }
+    match rule.nth {
+        Some(k) if !rule.by_day.is_empty() => !(matches!(k, 1..=4) || k == -1) || exact_relative_days(&rule.by_day).is_none(),
+        _ => start.day() > 28,
+    }
+}
+
+fn full_recurrence(rule: &crate::calendar::Rule, start: NaiveDateTime) -> String {
+    use chrono::Datelike;
+    let n = rule.interval.max(1);
+    let days = || rule.by_day.iter().filter_map(|d| day_name(d)).collect::<Vec<_>>().join(" ");
+    // nth di luar 1..=4 dan -1 tidak punya padanan (lihat is_lossy).
+    let index = |nth: i32| if (1..=4).contains(&nth) { ["First", "Second", "Third", "Fourth"][(nth - 1) as usize] } else { "Last" };
+    let pattern = match (rule.frequency.as_str(), rule.nth) {
+        ("daily", _) => format!("<t:DailyRecurrence><t:Interval>{n}</t:Interval></t:DailyRecurrence>"),
+        ("weekly", _) => {
+            let d = if rule.by_day.is_empty() { DAYS[start.weekday().num_days_from_monday() as usize].to_string() } else { days() };
+            format!("<t:WeeklyRecurrence><t:Interval>{n}</t:Interval><t:DaysOfWeek>{d}</t:DaysOfWeek></t:WeeklyRecurrence>")
+        }
+        ("monthly", Some(k)) if !rule.by_day.is_empty() => format!("<t:RelativeMonthlyRecurrence><t:Interval>{n}</t:Interval><t:DaysOfWeek>{}</t:DaysOfWeek><t:DayOfWeekIndex>{}</t:DayOfWeekIndex></t:RelativeMonthlyRecurrence>", relative_days(&rule.by_day), index(k)),
+        ("monthly", _) => format!("<t:AbsoluteMonthlyRecurrence><t:Interval>{n}</t:Interval><t:DayOfMonth>{}</t:DayOfMonth></t:AbsoluteMonthlyRecurrence>", start.day()),
+        ("yearly", Some(k)) if !rule.by_day.is_empty() => format!("<t:RelativeYearlyRecurrence><t:DaysOfWeek>{}</t:DaysOfWeek><t:DayOfWeekIndex>{}</t:DayOfWeekIndex><t:Month>{}</t:Month></t:RelativeYearlyRecurrence>", relative_days(&rule.by_day), index(k), MONTHS[start.month0() as usize]),
+        ("yearly", _) => format!("<t:AbsoluteYearlyRecurrence><t:DayOfMonth>{}</t:DayOfMonth><t:Month>{}</t:Month></t:AbsoluteYearlyRecurrence>", start.day(), MONTHS[start.month0() as usize]),
+        _ => return String::new(),
+    };
+    let date = start.format("%Y-%m-%d");
+    let range = match (rule.count, rule.until.as_deref()) {
+        (Some(c), _) => format!("<t:NumberedRecurrence><t:StartDate>{date}</t:StartDate><t:NumberOfOccurrences>{c}</t:NumberOfOccurrences></t:NumberedRecurrence>"),
+        (None, Some(u)) if crate::recurrence::parse_local(u).is_some() => {
+            let end = crate::recurrence::parse_local(u).map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default();
+            format!("<t:EndDateRecurrence><t:StartDate>{date}</t:StartDate><t:EndDate>{end}</t:EndDate></t:EndDateRecurrence>")
+        }
+        _ => format!("<t:NoEndRecurrence><t:StartDate>{date}</t:StartDate></t:NoEndRecurrence>"),
+    };
+    format!("<t:Recurrence>{pattern}{range}</t:Recurrence>")
+}
+
+/// Urutan (mulai dari 1) tiap kejadian yang dikecualikan di dalam deret; yang tidak ketemu dilewati.
+pub fn occurrence_indexes(input: &EventInput) -> Vec<usize> {
+    if input.excluded.is_empty() {
+        return Vec::new();
+    }
+    let Some(start) = crate::recurrence::parse_local(&input.start) else { return Vec::new() };
+    // Tanpa jaminan pola EWS sama persis, lebih baik tidak menghapus apa pun.
+    if input.rules.as_ref().is_some_and(|r| r.len() > 1 || r.first().is_some_and(|r| is_lossy(r, start))) {
+        return Vec::new();
+    }
+    let mut ev = crate::calendar::local_event(input, "x", None);
+    ev.excluded = Vec::new();
+    ev.rules.truncate(1);
+    let zone = input.time_zone.as_deref();
+    let from = utc_of(start - Duration::days(1), zone);
+    let to = utc_of(start + Duration::days(365 * 10), zone);
+    let all = crate::recurrence::expand(&ev, from, to);
+    input.excluded.iter().filter_map(|k| all.iter().position(|o| &o.local_start == k).map(|p| p + 1)).collect()
+}
+
 fn times(input: &EventInput) -> Result<(NaiveDateTime, String, String), Error> {
     let start = crate::recurrence::parse_local(&input.start).ok_or_else(|| Error::Rejected("Waktu mulai tidak valid".into()))?;
     let length = crate::recurrence::parse_duration(&input.duration).ok_or_else(|| Error::Rejected("Durasi tidak valid".into()))?;
     let zone = input.time_zone.as_deref();
     let fmt = |t: chrono::DateTime<Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    Ok((start, fmt(utc_of(start, zone)), fmt(utc_of(start + length, zone))))
+    let begin = utc_of(start, zone);
+    // Acara berjam: durasi adalah selang waktu sungguhan (seperti di sinkron), jadi tidak bergeser saat DST.
+    let end = if input.all_day { utc_of(start + length, zone) } else { begin + length };
+    Ok((start, fmt(begin), fmt(end)))
 }
 
 /// Isi `CalendarItem` baru, urutan elemen mengikuti skema EWS.
+/// Zona Windows untuk acara: zona acara itu sendiri, atau zona komputer bila acara tidak punya zona.
+/// Tanpa ini Exchange menghitung pengulangan dalam UTC, sehingga harinya bisa bergeser.
+fn windows_zone_for(input: &EventInput, machine: Option<&str>) -> Option<&'static str> {
+    let own = input.time_zone.as_deref().map(str::trim).filter(|z| !z.is_empty());
+    match own {
+        Some(z) => crate::windows_zones::windows_zone(z),
+        None => machine.and_then(crate::windows_zones::windows_zone),
+    }
+}
+
+fn machine_zone() -> Option<String> {
+    iana_time_zone::get_timezone().ok()
+}
+
+fn zone_xml(zone: &str) -> String {
+    format!(r#"<t:StartTimeZone Id="{0}"/><t:EndTimeZone Id="{0}"/>"#, esc(zone))
+}
+
+fn zone_updates(zone: Option<&str>) -> String {
+    let Some(z) = zone else { return String::new() };
+    let z = esc(z);
+    let mut u = set_field("calendar:StartTimeZone", &format!(r#"<t:StartTimeZone Id="{z}"/>"#));
+    u.push_str(&set_field("calendar:EndTimeZone", &format!(r#"<t:EndTimeZone Id="{z}"/>"#)));
+    u
+}
+
 pub fn event_xml(input: &EventInput) -> Result<String, Error> {
     let (start, s, e) = times(input)?;
     let mut x = format!("<t:CalendarItem><t:Subject>{}</t:Subject>", esc(input.title.trim()));
@@ -310,6 +566,9 @@ pub fn event_xml(input: &EventInput) -> Result<String, Error> {
         x.push_str("</t:RequiredAttendees>");
     }
     x.push_str(&recurrence(input, start));
+    if let Some(zone) = windows_zone_for(input, machine_zone().as_deref()) {
+        x.push_str(&zone_xml(zone));
+    }
     x.push_str("</t:CalendarItem>");
     Ok(x)
 }
@@ -322,6 +581,83 @@ fn has_attendees(input: &EventInput) -> bool {
     input.attendees.iter().any(|a| !a.trim().is_empty())
 }
 
+fn attendee_list<'a>(tag: &str, emails: impl Iterator<Item = &'a str>) -> String {
+    let list: String = emails.map(|a| format!("<t:Attendee><t:Mailbox><t:EmailAddress>{}</t:EmailAddress></t:Mailbox></t:Attendee>", esc(a))).collect();
+    format!("<t:{tag}>{list}</t:{tag}>")
+}
+
+/// Perubahan peserta. Exchange mengganti seluruh daftar sekaligus, jadi yang tetap harus ikut ditulis.
+fn attendee_updates(input: &EventInput) -> Result<String, Error> {
+    if !crate::calendar::attendees_changed(input) {
+        return Ok(String::new());
+    }
+    let before = input.attendees_before.as_deref().ok_or_else(|| Error::Rejected("Peserta acara belum dimuat dari Exchange. Sinkronkan dulu, lalu ubah lagi".into()))?;
+    let now: Vec<&str> = input.attendees.iter().map(|a| a.trim()).filter(|a| !a.is_empty()).collect();
+    let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    let kept = |b: &crate::calendar::Attendee| now.iter().any(|a| same(a, &b.email));
+    let mut u = String::new();
+    for (tag, optional) in [("RequiredAttendees", false), ("OptionalAttendees", true)] {
+        let uri = format!("calendar:{tag}");
+        let old = || before.iter().filter(|b| b.optional == optional);
+        // Peserta baru selalu wajib.
+        let new: Vec<&str> = if optional { Vec::new() } else { now.iter().copied().filter(|a| !before.iter().any(|b| same(a, &b.email))).collect() };
+        if new.is_empty() && old().all(kept) {
+            continue;
+        }
+        let all: Vec<&str> = old().filter(|b| kept(b)).map(|b| b.email.trim()).chain(new).collect();
+        if all.is_empty() {
+            u.push_str(&format!(r#"<t:DeleteItemField><t:FieldURI FieldURI="{uri}"/></t:DeleteItemField>"#));
+        } else {
+            u.push_str(&set_field(&uri, &attendee_list(tag, all.into_iter())));
+        }
+    }
+    Ok(u)
+}
+
+/// Pengulangan pada acara lama: hanya ditulis kalau pengguna mengubahnya.
+fn recurrence_update(input: &EventInput, start: NaiveDateTime) -> String {
+    if !matches!(input.recurrence, Some(RecurrenceChange::Adjust | RecurrenceChange::Replace)) {
+        return String::new();
+    }
+    let rule = recurrence(input, start);
+    if rule.is_empty() {
+        return r#"<t:DeleteItemField><t:FieldURI FieldURI="calendar:Recurrence"/></t:DeleteItemField>"#.into();
+    }
+    set_field("calendar:Recurrence", &rule)
+}
+
+/// Isi `Updates` untuk `UpdateItem` acara lama.
+fn event_updates(input: &EventInput) -> Result<String, Error> {
+    if input.description_changed && !input.description_loaded {
+        return Err(Error::Rejected("Deskripsi acara belum dimuat dari Exchange. Sinkronkan dulu, lalu ubah lagi".into()));
+    }
+    let (start, s, e) = times(input)?;
+    let recurrence = recurrence_update(input, start);
+    let mut u = set_field("item:Subject", &format!("<t:Subject>{}</t:Subject>", esc(input.title.trim())));
+    // Isi di server bisa berformat; hanya ditimpa kalau pengguna memang mengubahnya.
+    if input.description_changed {
+        u.push_str(&set_field("item:Body", &format!(r#"<t:Body BodyType="Text">{}</t:Body>"#, esc(input.description.trim()))));
+    }
+    u.push_str(&set_field("calendar:Start", &format!("<t:Start>{s}</t:Start>")));
+    u.push_str(&set_field("calendar:End", &format!("<t:End>{e}</t:End>")));
+    u.push_str(&set_field("calendar:IsAllDayEvent", &format!("<t:IsAllDayEvent>{}</t:IsAllDayEvent>", input.all_day)));
+    u.push_str(&set_field("calendar:Location", &format!("<t:Location>{}</t:Location>", esc(input.location.trim()))));
+    // Zona asli tidak dibaca saat sinkron. Ditulis hanya bila diubah, atau bila pengulangan baru bergantung padanya.
+    if input.time_zone_changed || !recurrence.is_empty() {
+        u.push_str(&zone_updates(windows_zone_for(input, machine_zone().as_deref())));
+    }
+    u.push_str(&recurrence);
+    // Antrean dari versi lama (None) tidak tahu apakah pengingatnya diubah.
+    if input.alert_changed == Some(true) {
+        u.push_str(&set_field("item:ReminderIsSet", &format!("<t:ReminderIsSet>{}</t:ReminderIsSet>", input.alert_minutes.is_some())));
+        if let Some(m) = input.alert_minutes {
+            u.push_str(&set_field("item:ReminderMinutesBeforeStart", &format!("<t:ReminderMinutesBeforeStart>{m}</t:ReminderMinutesBeforeStart>")));
+        }
+    }
+    u.push_str(&attendee_updates(input)?);
+    Ok(u)
+}
+
 async fn save_event(ews: &Ews, input: &EventInput) -> Result<(), Error> {
     let invites = if has_attendees(input) { "SendToAllAndSaveCopy" } else { "SendToNone" };
     match input.id.as_deref().filter(|i| !i.is_empty() && !i.starts_with("local-")) {
@@ -330,17 +666,24 @@ async fn save_event(ews: &Ews, input: &EventInput) -> Result<(), Error> {
                 r#"<m:CreateItem SendMeetingInvitations="{invites}"><m:SavedItemFolderId><t:DistinguishedFolderId Id="calendar"/></m:SavedItemFolderId><m:Items>{}</m:Items></m:CreateItem>"#,
                 event_xml(input)?
             );
-            ews.tree(&body).await.map(|_| ())
+            let root = ews.tree(&body).await?;
+            // Hapus kejadian yang dikecualikan; gagal di sini tidak menggagalkan simpan.
+            let indexes = occurrence_indexes(input);
+            if let Some(master) = root.find("ItemId").and_then(|n| n.attr("Id")).filter(|_| !indexes.is_empty()) {
+                for i in indexes {
+                    let del = format!(
+                        r#"<m:DeleteItem DeleteType="HardDelete" SendMeetingCancellations="SendToNone"><m:ItemIds><t:OccurrenceItemId RecurringMasterId="{}" InstanceIndex="{i}"/></m:ItemIds></m:DeleteItem>"#,
+                        esc(master)
+                    );
+                    let _ = ews.tree(&del).await;
+                }
+            }
+            Ok(())
         }
         Some(id) => {
-            let (_, s, e) = times(input)?;
-            let mut u = set_field("item:Subject", &format!("<t:Subject>{}</t:Subject>", esc(input.title.trim())));
-            u.push_str(&set_field("item:Body", &format!(r#"<t:Body BodyType="Text">{}</t:Body>"#, esc(input.description.trim()))));
-            u.push_str(&set_field("calendar:Start", &format!("<t:Start>{s}</t:Start>")));
-            u.push_str(&set_field("calendar:End", &format!("<t:End>{e}</t:End>")));
-            u.push_str(&set_field("calendar:IsAllDayEvent", &format!("<t:IsAllDayEvent>{}</t:IsAllDayEvent>", input.all_day)));
-            u.push_str(&set_field("calendar:Location", &format!("<t:Location>{}</t:Location>", esc(input.location.trim()))));
-            let changed = if has_attendees(input) { "SendToChangedAndSaveCopy" } else { "SendToNone" };
+            let u = event_updates(input)?;
+            // Hanya peserta yang ditambah atau dibuang yang dikirimi undangan atau pembatalan.
+            let changed = if crate::calendar::attendees_changed(input) { "SendToChangedAndSaveCopy" } else { "SendToNone" };
             let body = format!(
                 r#"<m:UpdateItem ConflictResolution="AlwaysOverwrite" SendMeetingInvitationsOrCancellations="{changed}"><m:ItemChanges><t:ItemChange><t:ItemId Id="{}"/><t:Updates>{u}</t:Updates></t:ItemChange></m:ItemChanges></m:UpdateItem>"#,
                 esc(id)
@@ -455,6 +798,300 @@ mod tests {
     use super::*;
     use crate::ews::parse_tree;
 
+    fn zoned(zone: Option<&str>, all_day: bool) -> EventInput {
+        serde_json::from_value(serde_json::json!({
+            "calendarId": "c", "title": "x", "start": "2026-01-05T06:00:00", "timeZone": zone,
+            "duration": if all_day { "P1D" } else { "PT1H" }, "allDay": all_day, "repeat": "weekly"
+        }))
+        .unwrap()
+    }
+
+    fn existing(extra: serde_json::Value) -> EventInput {
+        let mut v = serde_json::json!({ "id": "E1", "calendarId": "c", "title": "x", "start": "2026-01-05T06:00:00", "timeZone": "Asia/Jakarta", "duration": "PT1H", "allDay": false, "repeat": "none" });
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn reminder_is_written_only_when_changed() {
+        for v in [serde_json::json!({ "alertMinutes": 15 }), serde_json::json!({ "alertMinutes": null, "alertChanged": false })] {
+            assert!(!event_updates(&existing(v)).unwrap().contains("Reminder"));
+        }
+        let u = event_updates(&existing(serde_json::json!({ "alertMinutes": 30, "alertChanged": true }))).unwrap();
+        assert!(u.contains("<t:ReminderIsSet>true</t:ReminderIsSet>") && u.contains(r#"FieldURI="item:ReminderMinutesBeforeStart"/><t:CalendarItem><t:ReminderMinutesBeforeStart>30<"#), "{u}");
+        let u = event_updates(&existing(serde_json::json!({ "alertMinutes": null, "alertChanged": true }))).unwrap();
+        assert!(u.contains("<t:ReminderIsSet>false</t:ReminderIsSet>") && !u.contains("MinutesBeforeStart"), "{u}");
+    }
+
+    #[test]
+    fn attendee_changes_keep_everyone_else() {
+        let run = |now: &[&str]| attendee_updates(&existing(serde_json::json!({
+            "attendees": now, "attendeesBefore": [{ "email": "a@x.test" }, { "email": "b@x.test" }, { "email": "o@x.test", "optional": true }]
+        }))).unwrap();
+        // Urutan dan huruf besar bukan perubahan.
+        assert_eq!(run(&["O@x.test", "b@x.test", "a@x.test"]), "");
+        let u = run(&["a@x.test", "b@x.test", "o@x.test", "new@x.test"]);
+        assert!(["a@x.test", "b@x.test", "new@x.test"].iter().all(|a| u.contains(a)) && !u.contains("o@x.test") && !u.contains("Optional"), "{u}");
+        let u = run(&["a@x.test", "o@x.test"]);
+        assert!(u.contains("SetItemField") && u.contains("a@x.test") && !u.contains("b@x.test") && !u.contains("Optional"), "{u}");
+        let u = run(&["a@x.test", "b@x.test"]);
+        assert!(u == r#"<t:DeleteItemField><t:FieldURI FieldURI="calendar:OptionalAttendees"/></t:DeleteItemField>"#, "{u}");
+        assert_eq!(run(&[]).matches("DeleteItemField><t:FieldURI").count(), 2);
+        // Peserta belum dimuat dan formnya kosong: tidak ada yang dihapus.
+        assert_eq!(attendee_updates(&existing(serde_json::json!({}))).unwrap(), "");
+        // Tanpa daftar asal, menulis berarti menimpa peserta lain.
+        assert!(attendee_updates(&existing(serde_json::json!({ "attendees": ["a@x.test"] }))).is_err());
+    }
+
+    #[test]
+    fn attendees_are_read_with_their_answers() {
+        let x = r#"<R><GetItemResponseMessage ResponseClass="Success"><CalendarItem><Body>isi</Body><RequiredAttendees><Attendee><Mailbox><Name>Aku</Name><EmailAddress>me@x.test</EmailAddress></Mailbox><ResponseType>Organizer</ResponseType></Attendee><Attendee><Mailbox><Name>Budi</Name><EmailAddress>b@x.test</EmailAddress></Mailbox><ResponseType>Accept</ResponseType></Attendee></RequiredAttendees><OptionalAttendees><Attendee><Mailbox><EmailAddress>o@x.test</EmailAddress></Mailbox></Attendee></OptionalAttendees></CalendarItem></GetItemResponseMessage></R>"#;
+        let (_, people) = bodies_of(&parse_tree(x), 1).remove(0).unwrap();
+        let short: Vec<_> = people.iter().map(|p| (p.email.as_str(), p.role.as_str(), p.status.as_str())).collect();
+        assert_eq!(short, [("b@x.test", "attendee", "accepted"), ("o@x.test", "optional", "needs-action")]);
+        // Disimpan di cache, lalu dipakai lagi selama versinya sama.
+        let mut e = Event { id: "1".into(), change_key: "k".into(), organizer_email: "me@x.test".into(), description_loaded: Some(true), ..Default::default() };
+        set_attendees(&mut e, people.into_iter());
+        let mut fresh = vec![Event { id: "1".into(), change_key: "k".into(), organizer_email: "me@x.test".into(), ..Default::default() }];
+        reuse_descriptions(&mut fresh, &[e.clone()]);
+        assert_eq!(fresh[0].participants, e.participants);
+    }
+
+    #[test]
+    fn event_sends_windows_time_zone_after_recurrence() {
+        let x = event_xml(&zoned(Some("Asia/Jakarta"), false)).unwrap();
+        let tz = r#"<t:StartTimeZone Id="SE Asia Standard Time"/><t:EndTimeZone Id="SE Asia Standard Time"/>"#;
+        assert!(x.contains(tz), "{x}");
+        assert!(x.find("</t:Recurrence>").unwrap() < x.find("<t:StartTimeZone").unwrap(), "schema order: Recurrence before StartTimeZone");
+        // Senin 06.00 WIB tetap hari Senin di pola mingguan.
+        assert!(x.contains("<t:DaysOfWeek>Monday</t:DaysOfWeek>"), "{x}");
+    }
+
+    #[test]
+    fn unknown_zone_sends_no_time_zone() {
+        assert!(!event_xml(&zoned(Some("Mars/Olympus"), false)).unwrap().contains("TimeZone"));
+    }
+
+    #[test]
+    fn zone_for_event_falls_back_to_machine_zone() {
+        assert_eq!(windows_zone_for(&zoned(None, true), Some("Europe/Amsterdam")), Some("W. Europe Standard Time"));
+        assert_eq!(windows_zone_for(&zoned(Some("Asia/Jakarta"), false), Some("Europe/Amsterdam")), Some("SE Asia Standard Time"));
+        assert_eq!(windows_zone_for(&zoned(None, false), None), None);
+    }
+
+    #[test]
+    fn update_sets_time_zone_fields() {
+        let u = zone_updates(Some("SE Asia Standard Time"));
+        assert!(u.contains(r#"<t:FieldURI FieldURI="calendar:StartTimeZone"/><t:CalendarItem><t:StartTimeZone Id="SE Asia Standard Time"/></t:CalendarItem>"#), "{u}");
+        assert!(u.contains("calendar:EndTimeZone"));
+        assert_eq!(zone_updates(None), "");
+    }
+
+    fn rec_input(rule: crate::calendar::Rule) -> (EventInput, NaiveDateTime) {
+        let start = crate::recurrence::parse_local("2026-01-30T09:00:00").unwrap();
+        let mut input: EventInput = serde_json::from_value(serde_json::json!({
+            "calendarId": "c", "title": "x", "start": "2026-01-30T09:00:00", "duration": "PT1H", "allDay": false, "repeat": "none"
+        })).unwrap();
+        input.rules = Some(vec![rule]);
+        (input, start)
+    }
+
+    #[test]
+    fn ews_recurrence_from_full_rules() {
+        use crate::calendar::Rule;
+        let (mut input, start) = rec_input(Rule { frequency: "monthly".into(), interval: 1, count: Some(4), until: None, by_day: vec!["fr".into()], nth: Some(-1) });
+        let x = recurrence(&input, start);
+        assert!(x.contains("<t:RelativeMonthlyRecurrence><t:Interval>1</t:Interval><t:DaysOfWeek>Friday</t:DaysOfWeek><t:DayOfWeekIndex>Last</t:DayOfWeekIndex></t:RelativeMonthlyRecurrence>"), "{x}");
+        assert!(x.contains("<t:NumberOfOccurrences>4</t:NumberOfOccurrences>"));
+
+        input.rules = Some(vec![Rule { frequency: "weekly".into(), interval: 2, count: None, until: Some("2026-06-30T23:59:59".into()), by_day: vec!["mo".into(), "we".into()], nth: None }]);
+        let x = recurrence(&input, start);
+        assert!(x.contains("<t:WeeklyRecurrence><t:Interval>2</t:Interval><t:DaysOfWeek>Monday Wednesday</t:DaysOfWeek></t:WeeklyRecurrence>"), "{x}");
+        assert!(x.contains("<t:EndDateRecurrence><t:StartDate>2026-01-30</t:StartDate><t:EndDate>2026-06-30</t:EndDate></t:EndDateRecurrence>"));
+    }
+
+    #[test]
+    fn ews_recurrence_set_position_days() {
+        use crate::calendar::Rule;
+        let by = |d: &[&str]| d.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let rule = |d: &[&str]| Rule { frequency: "monthly".into(), interval: 1, count: None, until: None, by_day: by(d), nth: Some(-1) };
+        let (i, start) = rec_input(rule(&["mo", "tu", "we", "th", "fr"]));
+        let x = recurrence(&i, start);
+        assert!(x.contains("<t:DaysOfWeek>Weekday</t:DaysOfWeek><t:DayOfWeekIndex>Last</t:DayOfWeekIndex>"), "{x}");
+        let (i, start) = rec_input(rule(&["mo", "tu", "we", "th", "fr", "sa", "su"]));
+        let x = recurrence(&i, start);
+        assert!(x.contains("<t:DaysOfWeek>Day</t:DaysOfWeek><t:DayOfWeekIndex>Last</t:DayOfWeekIndex>"), "{x}");
+        let (i, start) = rec_input(rule(&["sa", "su"]));
+        assert!(recurrence(&i, start).contains("<t:DaysOfWeek>WeekendDay</t:DaysOfWeek>"));
+        // Himpunan lain: jatuh ke hari pertama.
+        let (i, start) = rec_input(rule(&["tu", "th"]));
+        assert!(recurrence(&i, start).contains("<t:DaysOfWeek>Tuesday</t:DaysOfWeek>"));
+    }
+
+    #[test]
+    fn excluded_occurrences_become_indexes() {
+        use crate::calendar::Rule;
+        let (mut input, _) = rec_input(Rule { frequency: "weekly".into(), interval: 1, count: Some(5), until: None, by_day: vec!["fr".into()], nth: None });
+        input.excluded = vec!["2026-02-06T09:00:00".into(), "2026-02-20T09:00:00".into(), "2026-03-01T09:00:00".into()];
+        assert_eq!(occurrence_indexes(&input), vec![2, 4]);
+    }
+
+    #[test]
+    fn lossy_rules_delete_nothing() {
+        use crate::calendar::Rule;
+        let mk = |freq: &str, d: &[&str], nth: Option<i32>, start: &str| {
+            let (mut i, _) = rec_input(Rule { frequency: freq.into(), interval: 1, count: Some(8), until: None, by_day: d.iter().map(|s| s.to_string()).collect(), nth });
+            i.start = start.into();
+            i.excluded = vec![start.into()];
+            i
+        };
+        // Dasar: sah, ada hasil.
+        assert_eq!(occurrence_indexes(&mk("monthly", &["fr"], Some(-1), "2026-01-30T09:00:00")), vec![1]);
+        // Himpunan hari yang tak bisa dinyatakan EWS.
+        assert!(occurrence_indexes(&mk("monthly", &["tu", "th"], Some(-1), "2026-01-30T09:00:00")).is_empty());
+        // nth di luar jangkauan.
+        assert!(occurrence_indexes(&mk("monthly", &["fr"], Some(5), "2026-01-30T09:00:00")).is_empty());
+        assert!(occurrence_indexes(&mk("yearly", &["fr"], Some(-2), "2026-01-30T09:00:00")).is_empty());
+        // Tanggal 29 sampai 31 tanpa nth.
+        assert!(occurrence_indexes(&mk("monthly", &[], None, "2026-01-31T09:00:00")).is_empty());
+        assert!(occurrence_indexes(&mk("yearly", &[], None, "2026-01-29T09:00:00")).is_empty());
+        // Lebih dari satu aturan.
+        let mut two = mk("weekly", &["fr"], None, "2026-01-30T09:00:00");
+        let first = two.rules.as_ref().unwrap()[0].clone();
+        two.rules = Some(vec![first.clone(), first]);
+        assert!(occurrence_indexes(&two).is_empty());
+    }
+
+    #[test]
+    fn update_touches_recurrence_only_when_changed() {
+        use crate::calendar::Rule;
+        let (mut input, _) = rec_input(Rule { frequency: "monthly".into(), interval: 1, count: None, until: None, by_day: vec!["fr".into()], nth: Some(-1) });
+        input.id = Some("E1".into());
+        for same in [None, Some(RecurrenceChange::Keep)] {
+            input.recurrence = same;
+            let u = event_updates(&input).unwrap();
+            assert!(u.contains("calendar:Start") && !u.contains("Recurrence"), "{u}");
+        }
+        input.recurrence = Some(RecurrenceChange::Adjust);
+        assert!(event_updates(&input).unwrap().contains(r#"<t:SetItemField><t:FieldURI FieldURI="calendar:Recurrence"/><t:CalendarItem><t:Recurrence><t:RelativeMonthlyRecurrence>"#));
+
+        input.recurrence = Some(RecurrenceChange::Replace);
+        input.rules = None;
+        input.repeat = "weekly".into();
+        assert!(event_updates(&input).unwrap().contains("<t:WeeklyRecurrence>"));
+        input.repeat = "none".into();
+        let u = event_updates(&input).unwrap();
+        assert!(u.ends_with(r#"<t:DeleteItemField><t:FieldURI FieldURI="calendar:Recurrence"/></t:DeleteItemField>"#), "{u}");
+    }
+
+    fn synced(start: &str, end: &str, all_day: bool, zone: Option<&str>) -> (Event, crate::calendar::Occurrence) {
+        let xml = format!(r#"<R><t:CalendarItem xmlns:t="t"><t:ItemId Id="E1" ChangeKey="CK1"/><t:Start>{start}</t:Start><t:End>{end}</t:End><t:IsAllDayEvent>{all_day}</t:IsAllDayEvent></t:CalendarItem></R>"#);
+        let e = event_of(parse_tree(&xml).find("CalendarItem").unwrap(), "K", zone.map(|z| z.parse().unwrap())).unwrap();
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        let o = crate::recurrence::expand_in(&e, at("2026-01-01T00:00:00Z"), at("2027-01-01T00:00:00Z"), zone.and_then(|z| z.parse().ok())).remove(0);
+        (e, o)
+    }
+
+    #[test]
+    fn synced_event_keeps_its_instant_on_the_grid() {
+        for (zone, start) in [(Some("Asia/Jakarta"), "2026-12-10T09:00:00"), (Some("America/New_York"), "2026-12-09T21:00:00"), (None, "2026-12-10T02:00:00")] {
+            let (e, o) = synced("2026-12-10T02:00:00Z", "2026-12-10T03:30:00Z", false, zone);
+            assert_eq!((e.start.as_str(), e.time_zone.as_deref()), (start, Some(zone.unwrap_or("UTC"))));
+            assert_eq!((o.start_utc.as_str(), o.end_utc.as_str()), ("2026-12-10T02:00:00Z", "2026-12-10T03:30:00Z"));
+        }
+        // Jam ganda saat DST berakhir: 05.30Z dan 06.30Z sama-sama 01.30 di New York.
+        for t in ["2026-11-01T05:30:00Z", "2026-11-01T06:30:00Z"] {
+            assert_eq!(synced(t, "2026-11-01T07:30:00Z", false, Some("America/New_York")).1.start_utc, t);
+        }
+    }
+
+    #[test]
+    fn synced_all_day_event_stays_on_its_local_date() {
+        let (e, o) = synced("2026-12-23T17:00:00Z", "2026-12-24T17:00:00Z", true, Some("Asia/Jakarta"));
+        assert_eq!((e.start.as_str(), e.duration.as_str(), o.start_utc.as_str()), ("2026-12-24T00:00:00", "P1D", "2026-12-23T17:00:00Z"));
+        let (e, o) = synced("2026-12-24T05:00:00Z", "2026-12-25T05:00:00Z", true, Some("America/New_York"));
+        assert_eq!((e.start.as_str(), e.duration.as_str(), o.start_utc.as_str()), ("2026-12-24T00:00:00", "P1D", "2026-12-24T05:00:00Z"));
+        // Hari DST berakhir panjangnya 25 jam, tetap satu hari.
+        assert_eq!(synced("2026-11-01T04:00:00Z", "2026-11-02T05:00:00Z", true, Some("America/New_York")).0.duration, "P1D");
+    }
+
+    #[test]
+    fn update_writes_body_and_zone_only_when_changed() {
+        let mut input = zoned(Some("Asia/Jakarta"), false);
+        input.id = Some("E1".into());
+        // Antrean lama tanpa penanda, deskripsi kosong: isi di server tidak boleh tersentuh.
+        let u = event_updates(&input).unwrap();
+        assert!(!u.contains("item:Body") && !u.contains("TimeZone"), "{u}");
+        input.time_zone_changed = true;
+        assert!(event_updates(&input).unwrap().contains("calendar:StartTimeZone"));
+        input.description = "Baru".into();
+        input.description_changed = true;
+        assert!(event_updates(&input).is_err(), "deskripsi belum dimuat");
+        input.description_loaded = true;
+        assert!(event_updates(&input).unwrap().contains(r#"<t:Body BodyType="Text">Baru</t:Body>"#));
+        // Dikosongkan dengan sengaja.
+        input.description.clear();
+        assert!(event_updates(&input).unwrap().contains(r#"<t:Body BodyType="Text"></t:Body>"#));
+        input.time_zone_changed = false;
+        input.recurrence = Some(RecurrenceChange::Replace);
+        assert!(event_updates(&input).unwrap().contains("calendar:StartTimeZone"), "pola baru memerlukan zona");
+    }
+
+    #[test]
+    fn end_across_dst_keeps_real_length() {
+        let mut i = zoned(Some("America/New_York"), false);
+        i.start = "2026-11-01T00:30:00".into();
+        i.duration = "PT2H".into();
+        let (_, s, e) = times(&i).unwrap();
+        assert_eq!((s.as_str(), e.as_str()), ("2026-11-01T04:30:00Z", "2026-11-01T06:30:00Z"));
+        let mut d = zoned(Some("America/New_York"), true);
+        d.start = "2026-11-01T00:00:00".into();
+        assert_eq!(times(&d).unwrap().2, "2026-11-02T05:00:00Z", "seharian tetap sampai tengah malam lokal");
+    }
+
+    #[test]
+    fn descriptions_read_per_item() {
+        let x = bodies_xml(["A&1", "B"].into_iter());
+        assert!(x.contains(r#"<t:BodyType>Text</t:BodyType><t:AdditionalProperties><t:FieldURI FieldURI="item:Body"/>"#) && x.contains(r#"Id="A&amp;1""#));
+        let xml = r#"<R xmlns:m="m" xmlns:t="t"><m:GetItemResponseMessage ResponseClass="Success"><m:Items><t:CalendarItem><t:ItemId Id="1"/><t:Body BodyType="Text">Bahas &amp; rilis</t:Body></t:CalendarItem></m:Items></m:GetItemResponseMessage><m:GetItemResponseMessage ResponseClass="Error"><m:ResponseCode>ErrorItemNotFound</m:ResponseCode><m:Items/></m:GetItemResponseMessage><m:GetItemResponseMessage ResponseClass="Success"><m:Items><t:CalendarItem><t:ItemId Id="3"/><t:Body BodyType="Text"/></t:CalendarItem></m:Items></m:GetItemResponseMessage></R>"#;
+        let root = parse_tree(xml);
+        assert_eq!(bodies_of(&root, 3), [Some(("Bahas & rilis".to_string(), vec![])), None, Some((String::new(), vec![]))]);
+        assert_eq!(bodies_of(&root, 2), [None, None], "jumlah jawaban tidak cocok");
+    }
+
+    #[test]
+    fn cached_description_reused_only_for_same_version() {
+        let cached = |loaded, key: &str| Event { id: "E1".into(), change_key: key.into(), description: "Isi".into(), description_loaded: loaded, attendees_loaded: Some(true), ..Default::default() };
+        let after = |c: Event| {
+            let mut list = vec![synced("2026-12-10T02:00:00Z", "2026-12-10T03:00:00Z", false, None).0];
+            reuse_descriptions(&mut list, &[c]);
+            (list[0].description.clone(), list[0].description_loaded)
+        };
+        assert_eq!(after(cached(Some(true), "CK1")), ("Isi".to_string(), Some(true)));
+        for c in [cached(Some(true), "CK0"), cached(Some(true), ""), cached(None, "CK1"), cached(Some(false), "CK1")] {
+            assert_eq!(after(c), (String::new(), Some(false)));
+        }
+        // Cache versi lama belum memuat peserta: ambil ulang.
+        assert_eq!(after(Event { attendees_loaded: None, ..cached(Some(true), "CK1") }), (String::new(), Some(false)));
+    }
+
+    #[test]
+    fn occurrence_of_series_is_marked() {
+        let read = |kind: &str| {
+            let xml = format!(r#"<R><t:CalendarItem xmlns:t="t"><t:ItemId Id="E1"/><t:Start>2026-12-10T02:00:00Z</t:Start><t:End>2026-12-10T03:00:00Z</t:End><t:CalendarItemType>{kind}</t:CalendarItemType></t:CalendarItem></R>"#);
+            event_of(parse_tree(&xml).find("CalendarItem").unwrap(), "K", None).unwrap().series_part
+        };
+        assert!(read("Occurrence") && read("Exception"));
+        assert!(!read("Single"));
+    }
+
+    #[test]
+    fn unparseable_until_means_no_end() {
+        use crate::calendar::Rule;
+        let (i, start) = rec_input(Rule { frequency: "daily".into(), interval: 1, count: None, until: Some("bukan tanggal".into()), by_day: vec![], nth: None });
+        assert!(recurrence(&i, start).contains("<t:NoEndRecurrence>"));
+    }
+
     #[test]
     fn kontak_dibaca_dan_ditulis() {
         let xml = r#"<R><t:Contact xmlns:t="t"><t:ItemId Id="C1"/><t:DisplayName>Budi &amp; Co</t:DisplayName><t:CompanyName>Contoh</t:CompanyName><t:EmailAddresses><t:Entry Key="EmailAddress2">b2@contoh.test</t:Entry><t:Entry Key="EmailAddress1">SMTP:b@contoh.test</t:Entry></t:EmailAddresses><t:PhoneNumbers><t:Entry Key="BusinessPhone">021</t:Entry><t:Entry Key="MobilePhone"></t:Entry></t:PhoneNumbers></t:Contact></R>"#;
@@ -474,7 +1111,7 @@ mod tests {
     #[test]
     fn acara_dibaca_dan_ditulis() {
         let xml = r#"<R><t:CalendarItem xmlns:t="t"><t:ItemId Id="E1"/><t:Subject>Rapat</t:Subject><t:Start>2026-12-10T02:00:00Z</t:Start><t:End>2026-12-10T03:30:00Z</t:End><t:IsAllDayEvent>false</t:IsAllDayEvent><t:ReminderIsSet>true</t:ReminderIsSet><t:ReminderMinutesBeforeStart>10</t:ReminderMinutesBeforeStart></t:CalendarItem></R>"#;
-        let e = event_of(parse_tree(xml).find("CalendarItem").unwrap(), "K").unwrap();
+        let e = event_of(parse_tree(xml).find("CalendarItem").unwrap(), "K", None).unwrap();
         assert_eq!(e.title, "Rapat");
         assert_eq!(e.duration, "PT1H30M");
         assert_eq!(e.alerts[0].offset_seconds, -600);

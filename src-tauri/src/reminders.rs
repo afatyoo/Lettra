@@ -1,4 +1,4 @@
-//! Pengingat acara: hitung pengingat yang jatuh tempo dari cache, tanpa jaringan.
+//! Pengingat acara dan tugas: hitung pengingat yang jatuh tempo dari cache, tanpa jaringan.
 
 use crate::calendar::{Alert, Occurrence};
 use chrono::{DateTime, Duration, Utc};
@@ -83,6 +83,87 @@ pub fn body(alert: &DueAlert) -> String {
     match utc(&alert.start_utc) {
         Some(t) => format!("{} {}", crate::lang::tr("Mulai", "Starts"), t.with_timezone(&chrono::Local).format("%H:%M")),
         None => crate::lang::tr("Segera dimulai", "Starting soon").into(),
+    }
+}
+
+
+/// Tugas yang ditunda dari notifikasi: kunci pengingat menjadi waktu munculnya lagi.
+pub const SNOOZE_KEY: &str = "taskSnooze";
+pub const SNOOZE_MINUTES: i64 = 10;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DueTask {
+    /// Kunci di daftar yang sudah dimunculkan. Memuat tenggat, jadi tenggat baru memasang ulang pengingat.
+    pub key: String,
+    /// Kunci tanpa tanda tunda, dipakai untuk menunda lagi.
+    pub base: String,
+    pub uid: String,
+    pub title: String,
+    pub due: String,
+    pub due_at: DateTime<Utc>,
+}
+
+/// Kunci pengingat satu tugas. Diawali "task|" supaya tidak pernah sama dengan kunci acara.
+pub fn task_key(t: &crate::tasks::Task) -> Option<String> {
+    Some(format!("task|{}|{}|{}", t.uid, t.due.as_deref()?, t.alert_minutes?))
+}
+
+/// Pengingat tugas yang waktunya jatuh di `(last_check, now]`: tenggat dikurangi menit pengingat,
+/// atau waktu tunda yang dipilih dari notifikasi. Tugas selesai dilewati.
+pub fn due_tasks(
+    tasks: &[crate::tasks::Task],
+    last_check: DateTime<Utc>,
+    now: DateTime<Utc>,
+    fired: &HashSet<String>,
+    snoozed: &HashMap<String, DateTime<Utc>>,
+) -> Vec<DueTask> {
+    let mut out = Vec::new();
+    for t in tasks.iter().filter(|t| t.status != "done") {
+        let (Some(base), Some(at), Some(alert)) = (task_key(t), crate::tasks::due_at(t), t.alert_minutes) else { continue };
+        let mut hits = vec![(at - Duration::minutes(alert as i64), base.clone())];
+        if let Some(until) = snoozed.get(&base) {
+            hits.push((*until, format!("{base}|{}", until.timestamp())));
+        }
+        for (when, key) in hits {
+            if when <= last_check || when > now || fired.contains(&key) {
+                continue;
+            }
+            out.push(DueTask { key, base: base.clone(), uid: t.uid.clone(), title: t.title.clone(), due: t.due.clone().unwrap_or_default(), due_at: at });
+        }
+    }
+    out
+}
+
+/// Buang tunda yang sudah lewat lama atau tugasnya sudah tidak ada.
+pub fn prune_snoozed(mut snoozed: HashMap<String, DateTime<Utc>>, now: DateTime<Utc>) -> HashMap<String, DateTime<Utc>> {
+    snoozed.retain(|_, until| *until > now - Duration::days(1));
+    snoozed
+}
+
+/// Isi notifikasi tugas: "Tenggat 16:00", atau dengan tanggal bila bukan hari ini.
+pub fn task_body(t: &DueTask, now: DateTime<Utc>) -> String {
+    task_body_in(t, now, &chrono::Local)
+}
+
+fn task_body_in<Z: chrono::TimeZone>(t: &DueTask, now: DateTime<Utc>, zone: &Z) -> String
+where
+    Z::Offset: std::fmt::Display,
+{
+    let label = crate::lang::tr("Tenggat", "Due");
+    let today = now.with_timezone(zone).date_naive();
+    if t.due.contains('T') {
+        let at = t.due_at.with_timezone(zone);
+        if at.date_naive() == today {
+            format!("{label} {}", at.format("%H:%M"))
+        } else {
+            format!("{label} {}", at.format("%d/%m %H:%M"))
+        }
+    } else {
+        match chrono::NaiveDate::parse_from_str(&t.due, "%Y-%m-%d") {
+            Ok(d) if d == today => format!("{label} {}", crate::lang::tr("hari ini", "today")),
+            Ok(d) => format!("{label} {}", d.format("%d/%m")),
+            Err(_) => label.to_string(),
+        }
     }
 }
 
@@ -191,5 +272,70 @@ mod tests {
         assert_eq!(baru.len(), 500);
         assert_eq!(baru[0], "1");
         assert_eq!(baru.last().unwrap(), "y");
+    }
+
+    fn tugas(uid: &str, due: &str, alert: Option<u32>) -> crate::tasks::Task {
+        crate::tasks::Task { uid: uid.into(), title: format!("Tugas {uid}"), due: Some(due.into()), time_zone: due.contains('T').then(|| "Asia/Jakarta".into()), alert_minutes: alert, status: "todo".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn pengingat_tugas_jatuh_di_jendela() {
+        // 10:00 WIB = 03:00Z, pengingat 15 menit sebelumnya = 02:45Z.
+        let t = [tugas("t1", "2026-12-03T10:00:00", Some(15)), tugas("t2", "2026-12-03T10:00:00", None)];
+        let due = due_tasks(&t, at("2026-12-03T02:44:00Z"), at("2026-12-03T02:45:30Z"), &HashSet::new(), &HashMap::new());
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].key, "task|t1|2026-12-03T10:00:00|15");
+        assert!(due_tasks(&t, at("2026-12-03T02:45:00Z"), at("2026-12-03T02:50:00Z"), &HashSet::new(), &HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn tugas_selesai_dan_yang_sudah_muncul_dilewati() {
+        let mut t = tugas("t1", "2026-12-03T10:00:00", Some(0));
+        let fired = HashSet::from(["task|t1|2026-12-03T10:00:00|0".to_string()]);
+        assert!(due_tasks(&[t.clone()], at("2026-12-03T02:59:00Z"), at("2026-12-03T03:00:00Z"), &fired, &HashMap::new()).is_empty());
+        t.status = "done".into();
+        assert!(due_tasks(&[t], at("2026-12-03T02:59:00Z"), at("2026-12-03T03:00:00Z"), &HashSet::new(), &HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn tenggat_baru_memasang_ulang_dan_kunci_acara_tidak_bentrok() {
+        let fired = HashSet::from(["task|t1|2026-12-03T10:00:00|0".to_string()]);
+        let t = tugas("t1", "2026-12-04T10:00:00", Some(0));
+        let due = due_tasks(&[t], at("2026-12-04T02:59:00Z"), at("2026-12-04T03:00:00Z"), &fired, &HashMap::new());
+        assert_eq!(due.len(), 1);
+        // Acara dengan id yang kebetulan sama dengan uid tugas tetap punya kunci sendiri.
+        let o = [occ("t1", "2026-12-04T03:00:00Z", "2026-12-04T10:00:00")];
+        let ev = due_alerts(&o, &map("t1", vec![offset("a1", 0)]), at("2026-12-04T02:59:00Z"), at("2026-12-04T03:00:00Z"), &fired);
+        assert_ne!(ev[0].key, due[0].key);
+    }
+
+    #[test]
+    fn tunda_memunculkan_lagi_sekali() {
+        let t = [tugas("t1", "2026-12-03T10:00:00", Some(0))];
+        let base = "task|t1|2026-12-03T10:00:00|0".to_string();
+        let snooze = HashMap::from([(base.clone(), at("2026-12-03T03:10:00Z"))]);
+        let fired = HashSet::from([base]);
+        let due = due_tasks(&t, at("2026-12-03T03:09:30Z"), at("2026-12-03T03:10:00Z"), &fired, &snooze);
+        assert_eq!(due.len(), 1);
+        assert!(due[0].key.ends_with(&at("2026-12-03T03:10:00Z").timestamp().to_string()));
+        let mut fired2 = fired.clone();
+        fired2.insert(due[0].key.clone());
+        assert!(due_tasks(&t, at("2026-12-03T03:09:30Z"), at("2026-12-03T03:10:00Z"), &fired2, &snooze).is_empty());
+        assert!(prune_snoozed(snooze, at("2026-12-05T00:00:00Z")).is_empty());
+    }
+
+    #[test]
+    fn isi_notifikasi_tugas() {
+        let _g = crate::lang::TEST_LOCK.lock().unwrap();
+        crate::lang::set("id");
+        let z = chrono::FixedOffset::east_opt(7 * 3600).unwrap();
+        let mk = |due: &str, at_: &str| DueTask { key: String::new(), base: String::new(), uid: "u".into(), title: "x".into(), due: due.into(), due_at: at(at_) };
+        let now = at("2026-12-03T01:00:00Z");
+        assert_eq!(task_body_in(&mk("2026-12-03T16:00:00", "2026-12-03T09:00:00Z"), now, &z), "Tenggat 16:00");
+        assert_eq!(task_body_in(&mk("2026-12-04T16:00:00", "2026-12-04T09:00:00Z"), now, &z), "Tenggat 04/12 16:00");
+        assert_eq!(task_body_in(&mk("2026-12-03", "2026-12-03T02:00:00Z"), now, &z), "Tenggat hari ini");
+        crate::lang::set("en");
+        assert_eq!(task_body_in(&mk("2026-12-05", "2026-12-05T02:00:00Z"), now, &z), "Due 05/12");
+        crate::lang::set("id");
     }
 }

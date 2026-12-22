@@ -95,6 +95,24 @@ pub struct Op {
     pub error: Option<String>,
 }
 
+/// Satu tugas atau catatan di penyimpanan lokal.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PimRow {
+    pub uid: String,
+    /// Id pesan di server; kosong bila belum pernah terkirim.
+    pub server_id: String,
+    /// Folder tempat `server_id` berada. Bila folder akun berganti, item dikirim ulang ke folder baru.
+    pub folder: String,
+    /// Salinan lama di server yang masih harus dihapus.
+    pub stale: Vec<String>,
+    pub updated: String,
+    pub data: String,
+    /// Nomor perubahan lokal yang belum terkirim; 0 berarti sama dengan server.
+    pub dirty: i64,
+    pub deleted: bool,
+    pub error: Option<String>,
+}
+
 /// Daftar migrasi. Nomor versi database (`PRAGMA user_version`) adalah jumlah langkah yang sudah dijalankan.
 ///
 /// Aturan menambah migrasi:
@@ -127,6 +145,12 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX IF NOT EXISTS emails_received ON emails(received_at);",
     // 7: email sekarang menyimpan ukuran; state sync dibuang supaya diambil ulang.
     "DELETE FROM meta WHERE key = 'emailState';",
+    // 8: tugas dan catatan. Baris dengan dirty > 0 belum sampai ke server, jadi tabel ini bukan sekadar cache.
+    "CREATE TABLE IF NOT EXISTS pim(kind TEXT NOT NULL, uid TEXT NOT NULL, server_id TEXT NOT NULL DEFAULT '', folder TEXT NOT NULL DEFAULT '', stale TEXT NOT NULL DEFAULT '[]',
+       updated TEXT NOT NULL, data TEXT NOT NULL, raw BLOB NOT NULL, dirty INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0,
+       error TEXT, PRIMARY KEY(kind, uid));",
+    // 9: cari isi email menurut Message-ID (Buka email dari tugas).
+    "CREATE INDEX IF NOT EXISTS bodies_message_id ON bodies(json_extract(data, '$.messageId'));",
 ];
 
 fn user_version(db: &Connection) -> Result<i64> {
@@ -153,6 +177,8 @@ fn migrate(db: &mut Connection, steps: &[&str]) -> Result<()> {
     }
     Ok(())
 }
+
+const DELETE_EMAIL: [&str; 3] = ["DELETE FROM emails WHERE id=?1", "DELETE FROM email_mailbox WHERE email_id=?1", "DELETE FROM bodies WHERE email_id=?1"];
 
 pub struct Store {
     db: Connection,
@@ -194,8 +220,11 @@ impl Store {
         tx.commit().map_err(e)
     }
 
+    /// Folder email, tanpa folder Tugas dan Catatan.
     pub fn mailboxes(&self) -> Result<Vec<Mailbox>> {
         let mut out: Vec<Mailbox> = self.rows("SELECT data FROM mailboxes", [])?;
+        let hide = crate::pim_folder::hidden(self);
+        out.retain(|m| !hide.contains(&m.id));
         out.sort_by(|a, b| {
             let key = |m: &Mailbox| if m.path.is_empty() { m.name.to_lowercase() } else { m.path.to_lowercase() };
             a.sort.cmp(&b.sort).then_with(|| key(a).cmp(&key(b)))
@@ -207,9 +236,23 @@ impl Store {
         Ok(self.mailboxes()?.into_iter().find(|m| m.role.as_deref() == Some(role)))
     }
 
+    /// Simpan email. Folder Tugas dan Catatan tidak ikut dicatat; pesan yang hanya ada di sana
+    /// bukan email, jadi dibuang dari cache.
     pub fn upsert_emails(&mut self, list: &[Email]) -> Result<()> {
+        let hide = crate::pim_folder::hidden(self);
         let tx = self.db.transaction().map_err(e)?;
         for m in list {
+            let mut visible = std::borrow::Cow::Borrowed(m);
+            if m.mailbox_ids.iter().any(|b| hide.contains(b)) {
+                visible.to_mut().mailbox_ids.retain(|b| !hide.contains(b));
+                if visible.mailbox_ids.is_empty() {
+                    for sql in DELETE_EMAIL {
+                        tx.execute(sql, [&m.id]).map_err(e)?;
+                    }
+                    continue;
+                }
+            }
+            let m = visible.as_ref();
             tx.execute(
                 "INSERT INTO emails VALUES(?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET received_at=?2, data=?3",
                 params![m.id, m.received_at, serde_json::to_string(m).map_err(e)?],
@@ -226,7 +269,7 @@ impl Store {
     pub fn delete_emails(&mut self, ids: &[String]) -> Result<()> {
         let tx = self.db.transaction().map_err(e)?;
         for id in ids {
-            for sql in ["DELETE FROM emails WHERE id=?1", "DELETE FROM email_mailbox WHERE email_id=?1", "DELETE FROM bodies WHERE email_id=?1"] {
+            for sql in DELETE_EMAIL {
                 tx.execute(sql, [id]).map_err(e)?;
             }
         }
@@ -469,6 +512,16 @@ impl Store {
         Ok(self.rows("SELECT data FROM bodies WHERE email_id=?1", [email_id])?.pop())
     }
 
+    /// Email di cache yang isinya punya Message-ID ini (tanpa kurung sudut). Sampah dan Junk dipilih terakhir.
+    pub fn email_by_message_id(&self, message_id: &str, avoid: &[String]) -> Result<Option<Email>> {
+        let found: Vec<Email> = self.rows(
+            "SELECT e.data FROM bodies b JOIN emails e ON e.id = b.email_id WHERE json_extract(b.data, '$.messageId') = ?1 ORDER BY e.received_at DESC LIMIT 20",
+            [message_id],
+        )?;
+        let pos = found.iter().position(|m| !m.mailbox_ids.iter().any(|b| avoid.contains(b))).unwrap_or(0);
+        Ok(found.into_iter().nth(pos))
+    }
+
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
         self.db.execute("INSERT OR REPLACE INTO meta VALUES(?1, ?2)", params![key, value]).map_err(e)?;
         Ok(())
@@ -481,6 +534,70 @@ impl Store {
     pub fn remove_meta(&self, key: &str) -> Result<()> {
         self.db.execute("DELETE FROM meta WHERE key=?1", [key]).map_err(e)?;
         Ok(())
+    }
+
+    fn pim_query(&self, filter: &str, args: &[&str]) -> Result<Vec<PimRow>> {
+        let sql = format!("SELECT uid, server_id, folder, stale, updated, data, dirty, deleted, error FROM pim WHERE {filter} ORDER BY uid");
+        let mut q = self.db.prepare(&sql).map_err(e)?;
+        let rows = q
+            .query_map(rusqlite::params_from_iter(args), |r| {
+                Ok(PimRow {
+                    uid: r.get(0)?,
+                    server_id: r.get(1)?,
+                    folder: r.get(2)?,
+                    stale: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default(),
+                    updated: r.get(4)?,
+                    data: r.get(5)?,
+                    dirty: r.get(6)?,
+                    deleted: r.get(7)?,
+                    error: r.get(8)?,
+                })
+            })
+            .map_err(e)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(e)
+    }
+
+    /// Semua baris satu jenis, tanpa isi pesannya (bisa besar).
+    pub fn pim_rows(&self, kind: &str) -> Result<Vec<PimRow>> {
+        self.pim_query("kind = ?1", &[kind])
+    }
+
+    pub fn pim_row(&self, kind: &str, uid: &str) -> Result<Option<PimRow>> {
+        Ok(self.pim_query("kind = ?1 AND uid = ?2", &[kind, uid])?.pop())
+    }
+
+    pub fn pim_raw(&self, kind: &str, uid: &str) -> Result<Option<Vec<u8>>> {
+        self.db
+            .query_row("SELECT raw FROM pim WHERE kind = ?1 AND uid = ?2", [kind, uid], |r| r.get(0))
+            .optional()
+            .map_err(e)
+    }
+
+    /// Simpan baris. `raw` kosong berarti isi pesan yang sudah ada dipertahankan.
+    pub fn pim_put(&self, kind: &str, row: &PimRow, raw: Option<&[u8]>) -> Result<()> {
+        let stale = serde_json::to_string(&row.stale).map_err(|x| x.to_string())?;
+        self.db
+            .execute(
+                "INSERT INTO pim(kind, uid, server_id, stale, updated, data, raw, dirty, deleted, error, folder)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, COALESCE(?7, x''), ?8, ?9, ?10, ?11)
+                 ON CONFLICT(kind, uid) DO UPDATE SET server_id = excluded.server_id, folder = excluded.folder, stale = excluded.stale, updated = excluded.updated,
+                   data = excluded.data, raw = COALESCE(?7, raw), dirty = excluded.dirty, deleted = excluded.deleted, error = excluded.error",
+                rusqlite::params![kind, row.uid, row.server_id, stale, row.updated, row.data, raw, row.dirty, row.deleted, row.error, row.folder],
+            )
+            .map(|_| ())
+            .map_err(e)
+    }
+
+    /// Jalankan `f` dalam satu transaksi; galat membatalkan semuanya.
+    pub fn pim_batch<T>(&self, f: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
+        let tx = self.db.unchecked_transaction().map_err(e)?;
+        let out = f(self)?;
+        tx.commit().map_err(e)?;
+        Ok(out)
+    }
+
+    pub fn pim_remove(&self, kind: &str, uid: &str) -> Result<()> {
+        self.db.execute("DELETE FROM pim WHERE kind = ?1 AND uid = ?2", [kind, uid]).map(|_| ()).map_err(e)
     }
 
     pub fn push_op(&self, kind: &str, payload: &Value) -> Result<i64> {
@@ -552,6 +669,19 @@ mod tests {
         assert_eq!(s.count_in("trash").unwrap(), 1);
         s.delete_emails(&["a".into(), "b".into()]).unwrap();
         assert_eq!(s.count_in("trash").unwrap(), 0);
+    }
+
+    #[test]
+    fn email_dicari_menurut_message_id() {
+        let mut s = Store::memory().unwrap();
+        s.upsert_emails(&[email("a", "2026-01-02T00:00:00Z", "trash"), email("b", "2026-01-01T00:00:00Z", "in"), email("c", "2026-01-01T00:00:00Z", "in")]).unwrap();
+        let body = |mid: &str| Body { message_id: mid.into(), ..Default::default() };
+        s.set_body("a", &body("x@y")).unwrap();
+        s.set_body("b", &body("x@y")).unwrap();
+        s.set_body("c", &body("lain@y")).unwrap();
+        assert_eq!(s.email_by_message_id("x@y", &["trash".into()]).unwrap().unwrap().id, "b");
+        assert_eq!(s.email_by_message_id("x@y", &[]).unwrap().unwrap().id, "a");
+        assert!(s.email_by_message_id("tidak@ada", &[]).unwrap().is_none());
     }
 
     #[test]

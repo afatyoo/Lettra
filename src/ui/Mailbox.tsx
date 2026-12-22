@@ -2,12 +2,14 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import {
   IconAddressBook, IconAlertOctagon, IconCalendar, IconArchive, IconBookmark, IconFileText, IconInbox, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
   IconAdjustmentsHorizontal, IconCheck, IconPaperclip, IconPencil, IconPlus, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
-  IconArrowLeft,
+  IconArrowLeft, IconSquareCheck, IconNotes,
 } from "@tabler/icons-react";
 import type { AccountInfo, Backend, Capabilities, Email, LabelDef, Opened, SavedSearch, Snapshot, Status, View } from "../data/backend";
 import { Composer, draftKey, emptyDraft, escapeHtml, type Draft } from "./Composer";
 import { Avatar, Reader } from "./Reader";
 import { Contacts } from "./Contacts";
+import { Tasks } from "./Tasks";
+import { Notes } from "./Notes";
 import { Calendar, type CalendarRequest } from "./Calendar";
 import { FolderRow } from "./FolderRow";
 import { Toast } from "./Toast";
@@ -27,7 +29,8 @@ import { groupLabel, longTime, shortTime } from "./format";
 import { LettraMark } from "./LettraMark";
 import { AccountSwitcher } from "./AccountSwitcher";
 import { t } from "../i18n";
-import { translateRust } from "../locales/errors";
+import { errorText, translateRust } from "../locales/errors";
+import { noteFromEmail, taskFromEmail } from "./emailPim";
 
 type ListPrefs = { threads: boolean; pane: "right" | "bottom" | "off"; sort: "date" | "from" | "subject" | "size"; dir: "desc" | "asc"; group: "date" | "none"; listW: number; listH: number };
 const DEFAULT_PREFS: ListPrefs = { threads: true, pane: "right", sort: "date", dir: "desc", group: "date", listW: 340, listH: 320 };
@@ -65,9 +68,20 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const [confirm, setConfirm] = useState<"destroy" | "destroyBulk" | "logout" | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [limit, setLimit] = useState(500);
-  const [section, setSection] = useState<"mail" | "contacts" | "calendar">("mail");
+  const [section, setSection] = useState<"mail" | "contacts" | "calendar" | "tasks" | "notes">("mail");
   // Permintaan dari email ke kalender: lompat ke tanggal, atau buka form acara terisi.
   const [calendarRequest, setCalendarRequest] = useState<CalendarRequest | null>(null);
+  // Tugas atau catatan yang dibuka saat pindah layar; dibuang begitu layarnya ditinggal.
+  const [taskUid, setTaskUid] = useState<string | null>(null);
+  const [noteUid, setNoteUid] = useState<string | null>(null);
+  // Email yang dibuka dari tugas, walau tidak ada di daftar folder yang termuat.
+  const [linked, setLinked] = useState<Email | null>(null);
+  const sectionRef = useRef(section);
+  sectionRef.current = section;
+  useEffect(() => {
+    if (section !== "tasks") setTaskUid(null);
+    if (section !== "notes") setNoteUid(null);
+  }, [section]);
   const [caps, setCaps] = useState<Capabilities | null>(null);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolder, setNewFolder] = useState("");
@@ -132,7 +146,9 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   }, [backend, limit]);
 
   useEffect(() => { reload(); }, [view, reload]);
-  useEffect(() => backend.subscribe(reload, setStatus), [backend, reload]);
+  // Naik tiap data berubah, supaya Tugas dan Catatan memuat ulang daftarnya.
+  const [pimTick, setPimTick] = useState(0);
+  useEffect(() => backend.subscribe(() => { reload(); setPimTick((n) => n + 1); }, setStatus), [backend, reload]);
   useEffect(() => {
     loadSignatures();
   }, [backend]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -157,6 +173,11 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
         }
         pendingOpen.current = target.id;
         go({ mailbox: rencana.mailbox });
+      },
+      onOpenTask: (target) => {
+        if (target.account !== backend.account) return;
+        setTaskUid(target.uid);
+        setSection("tasks");
       },
     });
   }, [backend, data.emails]);
@@ -218,7 +239,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
     return list.sort((a, b) => sign * cmp(a, b) || b[0].receivedAt.localeCompare(a[0].receivedAt));
   }, [emails, filter, prefs.threads, prefs.sort, prefs.dir]);
   const dateHeads = prefs.group === "date" && prefs.sort === "date";
-  const selected = emails.find((m) => m.id === selectedId) ?? null;
+  const selected = emails.find((m) => m.id === selectedId) ?? (linked && linked.id === selectedId ? linked : null);
   const [threadMails, setThreadMails] = useState<Email[]>([]);
   const threadId = selected?.threadId;
   useEffect(() => {
@@ -253,6 +274,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   function act(kind: Parameters<Backend["action"]>[0], m: Email, value?: boolean, mailbox?: string) {
     // Hasil pencarian tidak ikut dimuat ulang, jadi diperbarui di sini.
     setResults((r) => r && r.map((x) => x.id !== m.id ? x : kind === "flag" ? { ...x, flagged: !!value } : kind === "seen" ? { ...x, unread: !value } : x));
+    setLinked((x) => x && x.id === m.id ? (kind === "flag" ? { ...x, flagged: !!value } : kind === "seen" ? { ...x, unread: !value } : x) : x);
     backend.action(kind, m.id, value, mailbox).catch(fail);
   }
   function open(m: Email) {
@@ -260,6 +282,49 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
     setContent(null);
     setConfirm(null);
     if (m.unread) act("seen", m, true);
+  }
+  /** Isi email untuk tugas atau catatan: yang sudah terbuka, atau dimuat dulu. */
+  async function opened(m: Email): Promise<Opened> {
+    if (selected?.id === m.id && content) return content;
+    return backend.open(m.id, false);
+  }
+  async function makeTask(m: Email) {
+    try {
+      const o = await opened(m);
+      const saved = await backend.saveTask(taskFromEmail(m, o.messageId));
+      setTaskUid(saved.uid);
+      setSection("tasks");
+    } catch (e) {
+      setToast({ text: errorText(e) });
+    }
+  }
+  async function makeNote(m: Email) {
+    try {
+      const o = await opened(m);
+      const saved = await backend.saveNote(noteFromEmail(m, o.text || m.preview));
+      setNoteUid(saved.uid);
+      setSection("notes");
+    } catch (e) {
+      setToast({ text: errorText(e) });
+    }
+  }
+  /** "Buka email" dari tugas: cari menurut Message-ID, lalu tampilkan lewat jalur buka email biasa. */
+  async function openLinked(messageId: string) {
+    setToast({ text: t("Mencari email…") });
+    try {
+      const m = await backend.openByMessageId(messageId);
+      // Pengguna sudah pindah layar selama pencarian: jangan ditarik ke Email.
+      if (sectionRef.current !== "tasks") { setToast(null); return; }
+      setToast(null);
+      setLinked(m);
+      setSelection(clearSelection());
+      const plan = planOpenEmail(data.emails.map((x) => x.id), { id: m.id, mailboxId: m.mailboxIds[0] ?? "" });
+      if (plan.action === "switch" && plan.mailbox) go({ mailbox: plan.mailbox });
+      else { setSection("mail"); setQuery(""); }
+      open(m);
+    } catch (e) {
+      setToast({ text: errorText(e) });
+    }
   }
   function go(v: View) { setSection("mail"); setView(v); setQuery(""); setSelectedId(null); setNotice(""); }
 
@@ -385,6 +450,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
         return;
       }
       if (e.key === "Escape" && shortcutsOpen) { setShortcutsOpen(false); return; }
+      // Pintasan email tidak boleh menghapus atau memindahkan email dari layar lain.
+      if (section !== "mail") return;
       if (typing || mod || draft || menu || shortcutsOpen || folderMenu) return;
       if (e.key === "Escape") { setSelection(clearSelection()); setConfirm(null); if (prefs.pane === "off") setSelectedId(null); return; }
       if (k === "g") { pendingG.current = Date.now(); return; }
@@ -463,6 +530,10 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
           <button className={`rail-btn ${section === "contacts" ? "on" : ""}`} aria-current={section === "contacts" ? "page" : undefined} title={t("Kontak")} aria-label={t("Kontak")}
             onClick={() => { setSection("contacts"); setNotice(""); }}><IconAddressBook size={20} /></button>
         )}
+        <button className={`rail-btn ${section === "tasks" ? "on" : ""}`} aria-current={section === "tasks" ? "page" : undefined} title={t("Tugas")} aria-label={t("Tugas")}
+          onClick={() => { setSection("tasks"); setNotice(""); }}><IconSquareCheck size={20} /></button>
+        <button className={`rail-btn ${section === "notes" ? "on" : ""}`} aria-current={section === "notes" ? "page" : undefined} title={t("Catatan")} aria-label={t("Catatan")}
+          onClick={() => { setSection("notes"); setNotice(""); }}><IconNotes size={20} /></button>
         <span className="rail-grow" />
         <button className="rail-btn" title={t("Pengaturan")} aria-label={t("Pengaturan")} onClick={() => { setSettingsTab("umum"); setSettingsOpen(true); }}><IconSettings size={20} /></button>
       </nav>
@@ -593,8 +664,12 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
 
       {section === "contacts" ? (
         <Contacts backend={backend} onCompose={(email) => { setSection("mail"); setDraft({ ...emptyDraft, to: email, html: signatureHtml() }); }} />
+      ) : section === "tasks" ? (
+        <Tasks backend={backend} refresh={pimTick} initialUid={taskUid} onOpenEmail={(id) => void openLinked(id)} accountNote={caps?.pimLocal ? t("Hanya disimpan di komputer ini") : undefined} />
+      ) : section === "notes" ? (
+        <Notes backend={backend} refresh={pimTick} initialUid={noteUid} accountNote={caps?.pimLocal ? t("Hanya disimpan di komputer ini") : undefined} />
       ) : section === "calendar" ? (
-        <Calendar backend={backend} request={calendarRequest} />
+        <Calendar backend={backend} request={calendarRequest} onOpenTask={(uid) => { setTaskUid(uid); setSection("tasks"); }} />
       ) : (
         <>
           <section className={`list ${prefs.pane === "bottom" ? "compact" : ""}`} aria-label={t("Daftar email")}>
@@ -793,7 +868,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
             onStar={() => act("flag", selected, !selected.flagged)} onLoaded={setContent}
             onReply={() => reply(false)} onReplyAll={() => reply(true)} onForward={forward}
             onShowCalendar={(dateLocal) => { setCalendarRequest({ date: dateLocal, seq: Date.now() }); setSection("calendar"); }}
-            onCreateEvent={(d) => { setCalendarRequest({ draft: d, seq: Date.now() }); setSection("calendar"); }} />
+            onCreateEvent={(d) => { setCalendarRequest({ draft: d, seq: Date.now() }); setSection("calendar"); }}
+            onCreateTask={() => void makeTask(selected)} onCreateNote={() => void makeNote(selected)} />
         ) : (
           <div className="placeholder"><div><IconMail size={44} stroke={1.2} /><p>{t("Pilih email untuk dibaca")}</p></div></div>
         )}
@@ -849,6 +925,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
           { id: "balas", label: t("Balas"), onSelect: () => { setSelectedId(menu.email.id); reply(false); } },
           { id: "balas-semua", label: t("Balas semua"), onSelect: () => { setSelectedId(menu.email.id); reply(true); } },
           { id: "teruskan", label: t("Teruskan"), onSelect: () => { setSelectedId(menu.email.id); forward(); } },
+          { id: "tugas", label: t("Buat tugas"), onSelect: () => void makeTask(menu.email) },
+          { id: "catatan", label: t("Buat catatan"), onSelect: () => void makeNote(menu.email) },
           { id: "sep-1", separator: true },
           { id: "dibaca", label: t("Tandai dibaca"), onSelect: () => backend.actionBulk("seen", targetIds(menu.email), true).catch(fail) },
           { id: "belum", label: t("Tandai belum dibaca"), onSelect: () => backend.actionBulk("seen", targetIds(menu.email), false).catch(fail) },

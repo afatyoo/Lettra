@@ -20,7 +20,7 @@ fn db(d: &Db) -> std::sync::MutexGuard<'_, Store> {
     d.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-fn imap_err(e: async_imap::error::Error) -> Error {
+pub(crate) fn imap_err(e: async_imap::error::Error) -> Error {
     match e {
         async_imap::error::Error::No(m) | async_imap::error::Error::Bad(m) => Error::Rejected(m.trim().to_string()),
         other => Error::Offline(other.to_string()),
@@ -189,7 +189,7 @@ fn flag_strings(f: &async_imap::types::Fetch) -> Vec<String> {
         .collect()
 }
 
-async fn fetch_headers(s: &mut ImapSession, folder: &str, uv: u32, uids: &[u32]) -> Result<Vec<Email>, Error> {
+pub(crate) async fn fetch_headers(s: &mut ImapSession, folder: &str, uv: u32, uids: &[u32]) -> Result<Vec<Email>, Error> {
     let mut out = Vec::new();
     for chunk in uids.chunks(100) {
         let query = format!("(UID FLAGS INTERNALDATE RFC822.SIZE {HEADERS})");
@@ -220,16 +220,14 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: b
     let uv = mbox.uid_validity.unwrap_or(0);
     let uv_key = format!("imap.uv.{folder}");
     let (local, pending) = {
-        let st = db(store);
+        // Satu kunci untuk seluruh blok: meminta kunci kedua selagi yang pertama dipegang membuat sinkron macet.
+        let mut st = db(store);
         if st.meta(&uv_key)?.and_then(|v| v.parse::<u32>().ok()) != Some(uv) {
             // UIDVALIDITY berubah: semua UID lama tidak berlaku lagi.
             let old: Vec<String> = st.emails_in(folder, 1_000_000)?.into_iter().map(|m| m.id).collect();
-            drop(st);
-            let mut st = db(store);
             st.delete_emails(&old)?;
             st.set_meta(&uv_key, &uv.to_string())?;
         }
-        let st = db(store);
         (st.emails_in(folder, 1_000_000)?, pending_ids(&st.ops()?))
     };
     let on_server: HashSet<u32> = if mbox.exists == 0 { HashSet::new() } else { s.uid_search("ALL").await.map_err(imap_err)? };
@@ -306,7 +304,10 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: b
 
 /// Sinkron folder dan email. Email baru (untuk notifikasi) dikembalikan.
 pub async fn sync(s: &mut ImapSession, store: &Db) -> Result<Vec<Email>, Error> {
-    let list = folders(s).await?;
+    let mut list = folders(s).await?;
+    // Folder Tugas dan Catatan tidak disinkron sebagai email.
+    let hide = crate::pim_folder::hidden(&db(store));
+    list.retain(|f| !hide.contains(&f.mailbox.id));
     let condstore = s.capabilities().await.map(|c| c.has_str("CONDSTORE") || c.has_str("QRESYNC")).unwrap_or(false);
     // Tanpa CONDSTORE, perubahan flag tidak terlihat di STATUS: periksa penuh tiap 10 putaran.
     let round: u64 = db(store).meta("imap.round")?.and_then(|v| v.parse().ok()).unwrap_or(0) + 1;
@@ -615,7 +616,8 @@ pub async fn search(s: &mut ImapSession, store: &Db, query: &str) -> Result<Vec<
         return Ok(Vec::new());
     }
     let mut found = Vec::new();
-    for f in folders(s).await?.into_iter().filter(|f| f.selectable) {
+    let hide = crate::pim_folder::hidden(&db(store));
+    for f in folders(s).await?.into_iter().filter(|f| f.selectable && !hide.contains(&f.mailbox.id)) {
         let folder = f.mailbox.id;
         let Ok(mbox) = s.examine(&folder).await else { continue };
         let uv = mbox.uid_validity.unwrap_or(0);

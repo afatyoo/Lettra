@@ -4,9 +4,30 @@ import type { Backend, Calendar as Kalender, CalendarEvent, EventInput, Occurren
 import {
   dayRangeUtc, formatMonthTitle, isSameDay, minutesToDuration, monthGrid, monthRangeUtc, toDateInput, toTimeInput, weekDays, weekRangeUtc, WEEKDAYS,
 } from "./calendarGrid";
+import { addDuration, countEditable, dateMoveBlocked, CUSTOM, customText, repeatChoice, repeatCountText, repeatInput, seriesOf, type Series } from "./repeat";
 import { WeekView } from "./WeekView";
 import { STATUS_TEXT } from "./Invitation";
 import { locale, t } from "../i18n";
+import type { Task } from "../data/pim";
+import { tasksByDay } from "./calendarTasks";
+
+const TASKS_KEY = "lettra.calendarTasks";
+
+function bacaTampilTugas(): boolean {
+  try { return localStorage.getItem(TASKS_KEY) !== "off"; } catch { return true; }
+}
+
+/** Satu tugas di kalender: kotak centang ringkas, beda dari acara. */
+function TaskChip({ task, onToggle, onOpen }: { task: Task; onToggle: (done: boolean) => void; onOpen: () => void }) {
+  const done = task.status === "done";
+  const title = task.title.trim() || t("(tanpa judul)");
+  return (
+    <span className={`cal-task ${done ? "done" : ""}`} onClick={(e) => e.stopPropagation()}>
+      <input type="checkbox" checked={done} aria-label={t("Selesaikan {name}", { name: title })} onChange={(e) => onToggle(e.target.checked)} />
+      <button className="cal-task-title" title={title} onClick={onOpen}>{task.due?.length && task.due.length > 10 ? `${task.due.slice(11, 16)} ` : ""}{title}</button>
+    </span>
+  );
+}
 
 /** Permintaan dari layar email: lompat ke tanggal, atau buka form acara yang sudah terisi. */
 export type CalendarRequest = { seq: number; date?: string; draft?: { title: string; description: string } };
@@ -37,6 +58,12 @@ type FormState = {
   /** Peserta hanya boleh diubah pada acara buatan sendiri. */
   canEditAttendees: boolean;
   alert: string;
+  /** Pengulangan saat form dibuka; null untuk acara baru. */
+  series: Series | null;
+  /** Satu kejadian dari seri Exchange: pengulangannya tidak bisa diubah dari sini. */
+  seriesPart: boolean;
+  /** Isi asli saat form dibuka; null untuk acara baru. `loaded` null: cache lama, tidak diketahui. */
+  original: { description: string; location: string; timeZone: string; loaded: boolean | null; alert: string; attendees: { email: string; optional: boolean }[] | null; attendeesMissing: boolean } | null;
 };
 
 const REPEAT_OPTIONS: { value: string; text: string }[] = [
@@ -90,12 +117,17 @@ export function splitAttendees(text: string): string[] {
   return text.split(/[,;\n]/).map((s) => s.trim()).filter(Boolean);
 }
 
-/** Menit pengingat dari acara tersimpan, bila cocok dengan pilihan form. */
+/** Menit pengingat dari acara tersimpan. Bisa di luar pilihan form bila dibuat aplikasi lain. */
 function alertValue(ev: CalendarEvent | null): string {
   const first = ev?.alerts?.find((a) => !a.absolute);
   if (!first) return "";
-  const minutes = Math.round(-first.offsetSeconds / 60);
-  return ALERT_OPTIONS.some((o) => o.value === String(minutes)) ? String(minutes) : "";
+  return String(Math.round(-first.offsetSeconds / 60));
+}
+
+/** Waktu mulai isian. Detik asli dipertahankan bila mulai tidak diubah. */
+function mulaiForm(form: FormState): string {
+  const menit = `${form.startDate}T${form.allDay ? "00:00" : form.startTime}`;
+  return form.series?.start.slice(0, 16) === menit ? form.series.start : `${menit}:00`;
 }
 
 function dariTeksLokal(local: string): Date {
@@ -103,7 +135,25 @@ function dariTeksLokal(local: string): Date {
   return Number.isNaN(d.getTime()) ? new Date() : d;
 }
 
-export function Calendar({ backend, request = null }: { backend: Backend; request?: CalendarRequest | null }) {
+export function Calendar({ backend, request = null, onOpenTask }: { backend: Backend; request?: CalendarRequest | null; onOpenTask?: (uid: string) => void }) {
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [showTasks, setShowTasksState] = useState(bacaTampilTugas);
+  function setShowTasks(v: boolean) {
+    setShowTasksState(v);
+    try { localStorage.setItem(TASKS_KEY, v ? "on" : "off"); } catch { /* penyimpanan tidak tersedia */ }
+  }
+  const loadTasks = useCallback(() => {
+    if (typeof backend.tasks !== "function") return;
+    backend.tasks().then(setTasks).catch(() => {});
+  }, [backend]);
+  const perHariTugas = useMemo(() => (showTasks ? tasksByDay(tasks) : new Map<string, Task[]>()), [tasks, showTasks]);
+  function centang(uid: string, done: boolean) {
+    setTasks((list) => list.map((x) => (x.uid === uid ? { ...x, status: done ? "done" : "todo" } : x)));
+    backend.toggleTask(uid, done).catch((e) => setError(String(e))).finally(loadTasks);
+  }
+  const chips = (day: Date) => (perHariTugas.get(toDateInput(day)) ?? []).map((x) => (
+    <TaskChip key={x.uid} task={x} onToggle={(d) => centang(x.uid, d)} onOpen={() => onOpenTask?.(x.uid)} />
+  ));
   const [view, setViewState] = useState<View>(bacaView);
   const [cursor, setCursor] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [events, setEvents] = useState<Occurrence[]>([]);
@@ -137,7 +187,8 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
   }, [backend, range.from, range.to]);
 
   useEffect(() => { load(); }, [load]);
-  useEffect(() => backend.subscribe(load, () => {}), [backend, load]);
+  useEffect(() => { loadTasks(); }, [loadTasks]);
+  useEffect(() => backend.subscribe(() => { load(); loadTasks(); }, () => {}), [backend, load, loadTasks]);
 
   // Saran alamat peserta dari buku alamat (sama seperti saran penerima email).
   useEffect(() => {
@@ -226,6 +277,9 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
       attendees: "",
       canEditAttendees: true,
       alert: "",
+      series: null,
+      seriesPart: false,
+      original: null,
     };
   }
 
@@ -247,28 +301,54 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request]);
 
-  function formUbah(occurrence: Occurrence, ev: CalendarEvent | null) {
-    const mulai = new Date(occurrence.startUtc);
-    const selesai = new Date(occurrence.endUtc);
-    const rules = (ev?.rules ?? []) as { frequency?: string; count?: number | null }[];
-    const own = !ev?.organizerEmail || ev.organizerEmail.toLowerCase() === backend.account.toLowerCase();
+  async function ubah(occurrence: Occurrence) {
+    // Tanpa rincian, form akan kosong dan menimpa pengulangan, peserta, dan deskripsi.
+    let ev = detailEvent;
+    if (!ev) {
+      setBusy(true);
+      setError("");
+      try {
+        ev = await backend.getEvent(occurrence.eventId);
+      } catch (e) {
+        setError(String(e));
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
+    formUbah(occurrence, ev);
+  }
+
+  function formUbah(occurrence: Occurrence, ev: CalendarEvent) {
+    // Form mengubah seluruh seri, jadi pakai awal seri (waktu di zona acara), bukan kejadian yang diklik.
+    const start = ev.start || occurrence.localStart;
+    const lama = new Date(occurrence.endUtc).getTime() - new Date(occurrence.startUtc).getTime();
+    const end = addDuration(start, ev.duration ?? "") ?? addDuration(start, minutesToDuration(lama / 60000)) ?? start;
+    const series = seriesOf(ev, start);
+    const timeZone = ev.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC";
+    const people = (ev.participants ?? []).filter((p) => p.role !== "owner");
+    // Exchange: peserta yang belum dimuat tidak boleh diubah, supaya yang ada tidak tertimpa.
+    const own = ev.attendeesLoaded !== false && (!ev.organizerEmail || ev.organizerEmail.toLowerCase() === backend.account.toLowerCase());
     setForm({
       id: occurrence.eventId,
       title: occurrence.title,
       allDay: occurrence.allDay,
-      startDate: toDateInput(mulai),
-      startTime: toTimeInput(mulai),
-      endDate: toDateInput(selesai),
-      endTime: toTimeInput(selesai),
-      location: ev?.location ?? "",
-      description: ev?.description ?? "",
-      repeat: rules[0]?.frequency ?? (occurrence.recurring ? "weekly" : "none"),
-      repeatCount: rules[0]?.count ? String(rules[0].count) : "",
+      startDate: start.slice(0, 10),
+      startTime: start.slice(11, 16),
+      endDate: end.slice(0, 10),
+      endTime: end.slice(11, 16),
+      location: ev.location ?? "",
+      description: ev.description ?? "",
+      repeat: repeatChoice(series),
+      repeatCount: repeatCountText(series),
       calendarId: occurrence.calendarId,
-      timeZone: ev?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC",
-      attendees: (ev?.participants ?? []).filter((p) => p.role !== "owner").map((p) => p.email).join(", "),
+      timeZone,
+      attendees: people.map((p) => p.email).join(", "),
       canEditAttendees: own,
       alert: alertValue(ev),
+      series,
+      seriesPart: ev.seriesPart ?? false,
+      original: { description: ev.description ?? "", location: ev.location ?? "", timeZone, loaded: ev.descriptionLoaded ?? null, alert: alertValue(ev), attendees: own ? people.map((p) => ({ email: p.email, optional: p.role === "optional" })) : null, attendeesMissing: ev.attendeesLoaded === false },
     });
     setDetail(null);
     setError("");
@@ -278,8 +358,9 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
     if (!form) return;
     const jamMulai = form.allDay ? "00:00" : form.startTime;
     const jamSelesai = form.allDay ? "00:00" : form.endTime;
-    const mulai = new Date(`${form.startDate}T${jamMulai}:00`).getTime();
-    const selesai = new Date(`${form.endDate}T${jamSelesai}:00`).getTime();
+    // Selisih waktu dinding: dihitung tanpa zona supaya durasi tidak berubah karena DST komputer.
+    const mulai = new Date(`${form.startDate}T${jamMulai}:00Z`).getTime();
+    const selesai = new Date(`${form.endDate}T${jamSelesai}:00Z`).getTime();
     if (!Number.isFinite(mulai) || !Number.isFinite(selesai)) {
       setError(t("Tanggal atau waktu tidak valid"));
       return;
@@ -288,20 +369,33 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
       setError(t("Waktu selesai harus setelah waktu mulai."));
       return;
     }
+    if (dateMoveBlocked(form.series, form.repeat, mulaiForm(form))) {
+      setError(t("Tanggal seri ini tidak bisa dipindah karena aturannya dibuat aplikasi lain. Pilih pengulangan lain, atau ubah tanggalnya di aplikasi itu."));
+      return;
+    }
     const input: EventInput = {
       id: form.id,
       calendarId: form.calendarId,
       title: form.title,
       description: form.description,
       location: form.location,
-      start: `${form.startDate}T${jamMulai}:00`,
+      start: mulaiForm(form),
       timeZone: form.timeZone.trim() ? form.timeZone.trim() : null,
       duration: minutesToDuration((selesai - mulai) / 60000),
       allDay: form.allDay,
-      repeat: form.repeat,
-      repeatCount: form.repeatCount.trim() ? Number(form.repeatCount) : null,
+      // Exchange hanya menulis deskripsi dan zona yang benar-benar diubah.
+      ...(form.original && {
+        descriptionChanged: form.description !== form.original.description,
+        locationChanged: form.location !== form.original.location,
+        descriptionLoaded: form.original.loaded === true,
+        timeZoneChanged: form.timeZone.trim() !== form.original.timeZone,
+        alertChanged: form.alert !== form.original.alert,
+        ...(form.original.attendees && { attendeesBefore: form.original.attendees }),
+      }),
+      ...repeatInput(form.series, { repeat: form.repeat, repeatCount: form.repeatCount, start: mulaiForm(form) }),
       attendees: form.canEditAttendees ? splitAttendees(form.attendees) : [],
-      alertMinutes: form.alert === "" ? null : Number(form.alert),
+      // Nilai di luar pilihan hanya mungkin bila tidak diubah, jadi tidak perlu dikirim.
+      alertMinutes: ALERT_OPTIONS.some((o) => o.value !== "" && o.value === form.alert) ? Number(form.alert) : null,
     };
     setBusy(true);
     setError("");
@@ -376,6 +470,7 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
               <button key={v.value} className={view === v.value ? "on" : ""} aria-pressed={view === v.value} onClick={() => setView(v.value)}>{t(v.text)}</button>
             ))}
           </div>
+          <button className={`btn-line cal-task-filter ${showTasks ? "on" : ""}`} aria-pressed={showTasks} title={t("Tampilkan tugas")} onClick={() => setShowTasks(!showTasks)}>{t("Tugas")}</button>
           <button className="icon-btn" aria-label={t("Impor .ics")} title={t("Impor .ics")} disabled={busy} onClick={() => fileRef.current?.click()}><IconFileImport size={17} /></button>
           <input ref={fileRef} type="file" accept=".ics,text/calendar" hidden data-testid="ics-input"
             onChange={(e) => { const f = e.target.files?.[0]; if (f) void impor(f); }} />
@@ -401,6 +496,8 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
                     aria-label={day.toLocaleDateString(locale(), { day: "numeric", month: "long", year: "numeric" })}
                   >
                     <span className="cal-date">{day.getDate()}</span>
+                    {chips(day).slice(0, 3)}
+                    {chips(day).length > 3 && <span className="cal-more">+{chips(day).length - 3} {" "}{t("tugas")}</span>}
                     {list.slice(0, 3).map((occurrence) => (
                       <span key={`${occurrence.eventId}-${occurrence.localStart}`} className="cal-chip"
                         role="button" tabIndex={0}
@@ -418,13 +515,14 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
             </div>
           </>
         ) : (
-          <WeekView days={days} events={events} onOpen={bukaDetail}
+          <WeekView days={days} events={events} onOpen={bukaDetail} taskCells={days.map((d) => { const c = chips(d); return c.length ? c : null; })}
             onSlot={(start) => { setForm(formBaru(start)); setError(""); }} />
         )}
       </div>
 
       <aside className="cal-agenda" aria-label={t("Agenda hari terpilih")}>
         <h3>{selected.toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</h3>
+        {chips(selected).length > 0 && <div className="cal-agenda-tasks" aria-label={t("Tugas")}>{chips(selected)}</div>}
         {hariIni.length === 0 && <p className="note">{t("Tidak ada acara.")}</p>}
         {hariIni.map((occurrence) => (
           <button key={`${occurrence.eventId}-${occurrence.localStart}`} className="cal-agenda-item" onClick={() => bukaDetail(occurrence)}>
@@ -459,7 +557,7 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
             {detail.recurring && <p className="note">{t("Perubahan berlaku untuk seluruh seri.")}</p>}
             {error && <p className="error" role="alert">{error}</p>}
             <div className="cal-dialog-foot">
-              <button className="btn-line" onClick={() => formUbah(detail, detailEvent)}>{t("Ubah")}</button>
+              <button className="btn-line" disabled={busy} onClick={() => void ubah(detail)}>{t("Ubah")}</button>
               {confirm ? (
                 <>
                   <span className="note">{t("Yakin hapus?")}</span>
@@ -495,6 +593,10 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
               
               {t("Semua hari")}
             </label>
+            {form.series && form.series.rules.length > 0 && (
+              <p className="note cal-hint">{t("Perubahan berlaku untuk seluruh seri.")} {t("Mulai dan selesai adalah kejadian pertama seri ini.")}</p>
+            )}
+            {form.seriesPart && <p className="note cal-hint">{t("Acara ini bagian dari seri. Hanya kejadian ini yang diubah.")}</p>}
             <div className="cal-row">
               <div className="field">
                 <label htmlFor="ev-start">{t("Mulai")}</label>
@@ -535,29 +637,45 @@ export function Calendar({ backend, request = null }: { backend: Backend; reques
                 })}
               </datalist>
             </div>
-            <p className="note cal-hint">{form.canEditAttendees ? t("Server yang akan mengirim undangan.") : t("Peserta diatur oleh penyelenggara.")}</p>
+            <p className="note cal-hint">{form.canEditAttendees ? t("Server yang akan mengirim undangan.") : form.original?.attendeesMissing ? t("Peserta belum berhasil dimuat, jadi belum bisa diubah.") : t("Peserta diatur oleh penyelenggara.")}</p>
             <div className="field">
               <label htmlFor="ev-desc">{t("Deskripsi")}</label>
-              <textarea id="ev-desc" rows={3} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+              <textarea id="ev-desc" rows={3} value={form.description} disabled={form.original?.loaded === false}
+                onChange={(e) => setForm({ ...form, description: e.target.value })} />
+              {form.original?.loaded === false && <p className="note cal-hint">{t("Deskripsi belum berhasil dimuat, jadi belum bisa diubah.")}</p>}
             </div>
-            <div className="cal-row">
-              <div className="field">
-                <label htmlFor="ev-repeat">{t("Ulangi")}</label>
-                <select id="ev-repeat" value={form.repeat} onChange={(e) => setForm({ ...form, repeat: e.target.value })}>
-                  {REPEAT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{t(o.text)}</option>)}
-                </select>
-              </div>
-              {form.repeat !== "none" && (
+            {!form.seriesPart && (
+              <div className="cal-row">
                 <div className="field">
-                  <label htmlFor="ev-count">{t("Berapa kali")}</label>
-                  <input id="ev-count" type="number" min={1} max={500} value={form.repeatCount}
-                    onChange={(e) => setForm({ ...form, repeatCount: e.target.value })} />
+                  <label htmlFor="ev-repeat">{t("Ulangi")}</label>
+                  <select id="ev-repeat" value={form.repeat}
+                    onChange={(e) => {
+                      const repeat = e.target.value;
+                      // Kembali ke aturan khusus berarti kembali ke jumlah aslinya.
+                      const repeatCount = repeat === CUSTOM && form.series ? repeatCountText(form.series) : form.repeatCount;
+                      setForm({ ...form, repeat, repeatCount });
+                    }}>
+                    {form.series && repeatChoice(form.series) === CUSTOM && (
+                      <option value={CUSTOM}>{customText(form.series, mulaiForm(form))}</option>
+                    )}
+                    {REPEAT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{t(o.text)}</option>)}
+                  </select>
                 </div>
-              )}
-            </div>
+                {countEditable(form.series, form.repeat) && (
+                  <div className="field">
+                    <label htmlFor="ev-count">{t("Berapa kali")}</label>
+                    <input id="ev-count" type="number" min={1} max={500} value={form.repeatCount}
+                      onChange={(e) => setForm({ ...form, repeatCount: e.target.value })} />
+                  </div>
+                )}
+              </div>
+            )}
             <div className="field">
               <label htmlFor="ev-alert">{t("Pengingat")}</label>
               <select id="ev-alert" value={form.alert} onChange={(e) => setForm({ ...form, alert: e.target.value })}>
+                {form.original && !ALERT_OPTIONS.some((o) => o.value === form.original?.alert) && (
+                  <option value={form.original.alert}>{t("{n} menit sebelumnya", { n: form.original.alert })}</option>
+                )}
                 {ALERT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{t(o.text)}</option>)}
               </select>
             </div>

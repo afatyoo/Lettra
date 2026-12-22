@@ -41,7 +41,7 @@ pub fn recent_notification(record_json: &str, now: chrono::DateTime<chrono::Utc>
     Some(id)
 }
 
-fn show_main(app: &AppHandle) {
+pub fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
@@ -187,6 +187,17 @@ pub fn notify_filter(fresh: &[Value], inbox_only: bool, inbox_id: &str, sparse: 
         })
         .filter_map(|m| m["id"].as_str().map(str::to_string))
         .collect()
+}
+
+/// Notifikasi biasa, tanpa tombol.
+pub fn notify(app: &tauri::AppHandle, title: &str, body: &str) {
+    #[cfg(target_os = "macos")]
+    crate::mac_notify::plain(app, title, body);
+    #[cfg(not(target_os = "macos"))]
+    {
+        use tauri_plugin_notification::NotificationExt;
+        let _ = app.notification().builder().title(title).body(body).show();
+    }
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ pub mod desktop;
 pub mod discovery;
 pub mod ews;
 pub mod ews_pim;
+pub mod find_mail;
 pub mod folders;
 pub mod identity;
 pub mod invitation;
@@ -21,9 +22,18 @@ pub mod mime;
 pub mod mailto;
 pub mod labels;
 pub mod lang;
+pub mod notes;
 pub mod ops;
+pub mod pim_folder;
+pub mod pim_sync;
+#[cfg(test)]
+mod pim_live_tests;
 pub mod pop3;
 pub mod pst;
+pub mod pst_recur;
+pub mod pst_store;
+pub mod pst_items;
+pub mod windows_zones;
 pub mod quota;
 pub mod recurrence;
 pub mod rtf;
@@ -36,6 +46,10 @@ pub mod search;
 mod sanitize;
 pub mod store;
 pub mod sync;
+pub mod tasks;
+#[cfg(target_os = "macos")]
+mod mac_notify;
+pub mod task_alerts;
 pub mod vacation;
 
 use tauri::Manager;
@@ -89,6 +103,17 @@ pub fn run() {
             commands::contacts_list,
             commands::contact_save,
             commands::contact_delete,
+            commands::tasks_list,
+            commands::task_save,
+            commands::task_delete,
+            commands::task_toggle,
+            commands::task_lists_rename,
+            commands::notes_list,
+            commands::note_get,
+            commands::note_save,
+            commands::note_delete,
+            commands::note_labels_rename,
+            commands::email_open_by_message_id,
             commands::calendars_list,
             commands::calendar_range,
             commands::event_get,
@@ -151,6 +176,7 @@ pub fn run() {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
+            task_alerts::install(&handle);
             if let Err(e) = desktop::build_tray(&handle) {
                 eprintln!("tray tidak dibuat: {e}");
             }

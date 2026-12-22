@@ -121,6 +121,19 @@ fn with_time_of(day: NaiveDate, like: NaiveDateTime) -> NaiveDateTime {
     day.and_hms_opt(like.hour(), like.minute(), like.second()).unwrap_or(like)
 }
 
+/// Kemunculan ke-n (n = -1 terakhir) dari hari-hari `wds` dalam bulan yang memuat `first` (tanggal 1).
+fn nth_weekday(first: NaiveDate, wds: &[Weekday], n: i32) -> Option<NaiveDate> {
+    let days: Vec<NaiveDate> = (0..31)
+        .map_while(|i| Some(first + Duration::days(i)).filter(|d| d.month() == first.month()))
+        .filter(|d| wds.contains(&d.weekday()))
+        .collect();
+    if n > 0 {
+        days.get(n as usize - 1).copied()
+    } else {
+        days.last().copied()
+    }
+}
+
 /// Kumpulkan waktu lokal semua kemunculan satu aturan.
 fn collect_rule(rule: &Rule, start: NaiveDateTime, out: &mut Vec<NaiveDateTime>) {
     let interval = rule.interval.max(1) as i64;
@@ -152,6 +165,14 @@ fn collect_rule(rule: &Rule, start: NaiveDateTime, out: &mut Vec<NaiveDateTime>)
                         }
                     }
                     candidates.sort();
+                }
+            }
+            "monthly" | "yearly" if rule.nth.is_some() && !by_day.is_empty() => {
+                let months = if rule.frequency == "monthly" { step * interval } else { step * interval * 12 };
+                let first = add_months(with_time_of(start.date().with_day(1).unwrap(), start), months);
+                let n = rule.nth.unwrap_or(1);
+                if let Some(day) = first.and_then(|f| nth_weekday(f.date(), &by_day, n)) {
+                    candidates.push(with_time_of(day, start));
                 }
             }
             "monthly" => {
@@ -204,7 +225,16 @@ fn collect_rule(rule: &Rule, start: NaiveDateTime, out: &mut Vec<NaiveDateTime>)
 
 /// Semua kemunculan sebuah acara yang beririsan dengan jendela `[from, to)`.
 pub fn expand(event: &Event, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Occurrence> {
-    let tz = event.time_zone.as_deref().and_then(|name| name.parse::<Tz>().ok());
+    let machine = if event.all_day { iana_time_zone::get_timezone().ok().and_then(|z| z.parse().ok()) } else { None };
+    expand_in(event, from, to, machine)
+}
+
+/// `machine`: zona komputer. Acara seharian adalah tanggal, bukan saat: 24 Desember tetap 24 Desember di
+/// mana pun dilihat, jadi dihitung dari tengah malam setempat.
+pub(crate) fn expand_in(event: &Event, from: DateTime<Utc>, to: DateTime<Utc>, machine: Option<Tz>) -> Vec<Occurrence> {
+    let own = event.time_zone.as_deref().and_then(|name| name.parse::<Tz>().ok());
+    let midnight = parse_local(&event.start).is_some_and(|s| s.time() == chrono::NaiveTime::MIN);
+    let tz = if event.all_day && midnight { machine.or(own) } else { own };
     let Some(start_local) = parse_local(&event.start) else {
         return Vec::new();
     };
@@ -229,7 +259,8 @@ pub fn expand(event: &Event, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Occu
             continue;
         }
         let begin = local_to_utc(tz, local);
-        let end = begin + length;
+        // Hari pergantian DST tidak tepat 24 jam.
+        let end = if event.all_day { local_to_utc(tz, local + length) } else { begin + length };
         let overlaps = begin < to && end > from;
         let point_inside = begin == end && begin >= from && begin < to;
         if !overlaps && !point_inside {
@@ -287,7 +318,29 @@ mod tests {
             count,
             until: None,
             by_day: by_day.iter().map(|s| s.to_string()).collect(),
+            nth: None,
         }
+    }
+
+    #[test]
+    fn all_day_stays_on_its_date_in_every_zone() {
+        let run = |own: Option<&str>, machine: Tz| {
+            let mut e = event("2026-12-24T00:00:00", "P1D", own, vec![]);
+            e.all_day = true;
+            let o = expand_in(&e, at("2026-12-01T00:00:00Z"), at("2027-01-01T00:00:00Z"), Some(machine)).remove(0);
+            let local = |s: &str| at(s).with_timezone(&machine).naive_local().to_string();
+            (local(&o.start_utc), local(&o.end_utc))
+        };
+        for own in [None, Some("Asia/Jakarta")] {
+            for machine in [chrono_tz::Asia::Jakarta, chrono_tz::America::New_York, chrono_tz::UTC] {
+                assert_eq!(run(own, machine), ("2026-12-24 00:00:00".to_string(), "2026-12-25 00:00:00".to_string()), "{own:?} {machine}");
+            }
+        }
+        // Hari berakhirnya DST panjangnya 25 jam.
+        let mut e = event("2026-11-01T00:00:00", "P1D", None, vec![]);
+        e.all_day = true;
+        let o = expand_in(&e, at("2026-10-01T00:00:00Z"), at("2026-12-01T00:00:00Z"), Some(chrono_tz::America::New_York)).remove(0);
+        assert_eq!((o.start_utc.as_str(), o.end_utc.as_str()), ("2026-11-01T04:00:00Z", "2026-11-02T05:00:00Z"));
     }
 
     #[test]
@@ -309,7 +362,7 @@ mod tests {
             "2026-12-01T08:00:00",
             "PT30M",
             None,
-            vec![Rule { frequency: "daily".into(), interval: 2, count: Some(5), until: None, by_day: vec![] }],
+            vec![Rule { frequency: "daily".into(), interval: 2, count: Some(5), until: None, by_day: vec![], nth: None }],
         );
         let out = expand(&e, at("2026-12-01T00:00:00Z"), at("2026-12-31T00:00:00Z"));
         let days: Vec<String> = out.iter().map(|o| o.local_start.clone()).collect();
@@ -346,7 +399,7 @@ mod tests {
             "2026-01-31T09:00:00",
             "PT1H",
             None,
-            vec![Rule { frequency: "monthly".into(), interval: 1, count: Some(4), until: None, by_day: vec![] }],
+            vec![Rule { frequency: "monthly".into(), interval: 1, count: Some(4), until: None, by_day: vec![], nth: None }],
         );
         let out = expand(&e, at("2026-01-01T00:00:00Z"), at("2027-01-01T00:00:00Z"));
         let days: Vec<String> = out.iter().map(|o| o.local_start[..10].to_string()).collect();
@@ -360,7 +413,7 @@ mod tests {
             "2028-02-29T09:00:00",
             "PT1H",
             None,
-            vec![Rule { frequency: "yearly".into(), interval: 1, count: Some(2), until: None, by_day: vec![] }],
+            vec![Rule { frequency: "yearly".into(), interval: 1, count: Some(2), until: None, by_day: vec![], nth: None }],
         );
         let out = expand(&e, at("2028-01-01T00:00:00Z"), at("2035-01-01T00:00:00Z"));
         let days: Vec<String> = out.iter().map(|o| o.local_start[..10].to_string()).collect();
@@ -419,13 +472,13 @@ mod tests {
     fn acara_sepanjang_hari_dan_tanpa_zona() {
         let mut allday = event("2026-12-03T00:00:00", "P1D", Some("Asia/Jakarta"), vec![]);
         allday.all_day = true;
-        let out = expand(&allday, at("2026-12-02T00:00:00Z"), at("2026-12-05T00:00:00Z"));
+        let out = expand_in(&allday, at("2026-12-02T00:00:00Z"), at("2026-12-05T00:00:00Z"), Some(chrono_tz::Asia::Jakarta));
         assert!(out[0].all_day);
         assert_eq!(out[0].start_utc, "2026-12-02T17:00:00Z");
         assert_eq!(out[0].end_utc, "2026-12-03T17:00:00Z");
 
         let floating = event("2026-12-03T00:00:00", "P2D", None, vec![]);
-        let out = expand(&floating, at("2026-12-01T00:00:00Z"), at("2026-12-10T00:00:00Z"));
+        let out = expand_in(&floating, at("2026-12-01T00:00:00Z"), at("2026-12-10T00:00:00Z"), Some(chrono_tz::Asia::Jakarta));
         assert_eq!(out[0].start_utc, "2026-12-03T00:00:00Z");
         assert_eq!(out[0].end_utc, "2026-12-05T00:00:00Z");
     }
@@ -436,7 +489,7 @@ mod tests {
             "2000-01-01T09:00:00",
             "PT1H",
             None,
-            vec![Rule { frequency: "daily".into(), interval: 1, count: None, until: None, by_day: vec![] }],
+            vec![Rule { frequency: "daily".into(), interval: 1, count: None, until: None, by_day: vec![], nth: None }],
         );
         let out = expand(&e, at("1999-01-01T00:00:00Z"), at("2100-01-01T00:00:00Z"));
         assert_eq!(out.len(), MAX_OCCURRENCES);
@@ -458,6 +511,33 @@ mod tests {
         let e = event("2026-12-03T10:00:00", "PT1H", Some("Bukan/Zona"), vec![]);
         let out = expand(&e, at("2026-12-03T00:00:00Z"), at("2026-12-04T00:00:00Z"));
         assert_eq!(out[0].start_utc, "2026-12-03T10:00:00Z");
+    }
+
+    #[test]
+    fn monthly_second_tuesday_and_last_friday() {
+        let start = parse_local("2026-01-13T09:00:00").unwrap();
+        let rule = Rule { frequency: "monthly".into(), interval: 1, count: Some(3), until: None, by_day: vec!["tu".into()], nth: Some(2) };
+        let mut out = Vec::new();
+        collect_rule(&rule, start, &mut out);
+        let s: Vec<String> = out.iter().map(|t| t.format("%Y-%m-%d").to_string()).collect();
+        assert_eq!(s, ["2026-01-13", "2026-02-10", "2026-03-10"]);
+
+        let start = parse_local("2026-01-30T09:00:00").unwrap();
+        let rule = Rule { frequency: "monthly".into(), interval: 1, count: Some(3), until: None, by_day: vec!["fr".into()], nth: Some(-1) };
+        let mut out = Vec::new();
+        collect_rule(&rule, start, &mut out);
+        let s: Vec<String> = out.iter().map(|t| t.format("%Y-%m-%d").to_string()).collect();
+        assert_eq!(s, ["2026-01-30", "2026-02-27", "2026-03-27"]);
+    }
+
+    #[test]
+    fn last_weekday_of_month() {
+        let start = parse_local("2026-01-30T09:00:00").unwrap();
+        let rule = Rule { frequency: "monthly".into(), interval: 1, count: Some(3), until: None, by_day: ["mo", "tu", "we", "th", "fr"].map(String::from).to_vec(), nth: Some(-1) };
+        let mut out = Vec::new();
+        collect_rule(&rule, start, &mut out);
+        let s: Vec<String> = out.iter().map(|t| t.format("%Y-%m-%d").to_string()).collect();
+        assert_eq!(s, ["2026-01-30", "2026-02-27", "2026-03-31"]);
     }
 
     #[test]

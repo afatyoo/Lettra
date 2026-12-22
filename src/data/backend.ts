@@ -2,6 +2,10 @@ import { invoke as rawInvoke } from "@tauri-apps/api/core";
 import { errorText, translateRust } from "../locales/errors";
 import { listen } from "@tauri-apps/api/event";
 import { folders as sampleFolders, messages as sampleMessages, type Label } from "./sample";
+import { demoTasks } from "./demoTasks";
+import { demoNotes } from "./demoNotes";
+import type { NotesApi, TasksApi } from "./pim";
+import { getLang } from "../i18n";
 
 /** Panggil perintah Rust; pesan error diterjemahkan ke bahasa antarmuka. */
 function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -31,10 +35,13 @@ export type ContactInput = { id?: string | null; name: string; emails: Labeled[]
 export type ImportResult = { created: number; skipped: number };
 export type Calendar = { id: string; name: string; color: string | null; isDefault: boolean; isVisible: boolean; canWrite: boolean };
 export type Occurrence = { eventId: string; calendarId: string; title: string; startUtc: string; endUtc: string; allDay: boolean; color: string | null; recurring: boolean; localStart: string };
-export type EventInput = { id?: string | null; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; repeat: string; repeatCount: number | null; attendees?: string[]; alertMinutes?: number | null };
-export type CalendarEvent = { id: string; uid?: string; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; rules: unknown[]; excluded: string[]; overrides: unknown; participants?: Participant[]; organizerEmail?: string; alerts?: EventAlert[] };
+/** Aturan pengulangan; `nth` dengan beberapa `byDay` berarti posisi dalam himpunan (-1 = terakhir). */
+export type RepeatRule = { frequency: string; interval?: number; count?: number | null; until?: string | null; byDay?: string[]; nth?: number | null };
+/** `recurrence` pada acara lama: keep = jangan sentuh aturan, adjust = kirim `rules` tetapi pengecualian tetap, replace = ganti semuanya. */
+export type EventInput = { id?: string | null; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; repeat: string; repeatCount: number | null; attendees?: string[]; alertMinutes?: number | null; recurrence?: "keep" | "adjust" | "replace"; rules?: RepeatRule[]; excluded?: string[]; overrides?: Record<string, unknown>; descriptionChanged?: boolean; locationChanged?: boolean; descriptionLoaded?: boolean; timeZoneChanged?: boolean; alertChanged?: boolean; attendeesBefore?: { email: string; optional: boolean }[] };
+export type CalendarEvent = { id: string; uid?: string; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; rules: unknown[]; rulesPartial?: boolean; seriesPart?: boolean; descriptionLoaded?: boolean | null; attendeesLoaded?: boolean | null; excluded: string[]; overrides: unknown; participants?: Participant[]; organizerEmail?: string; alerts?: EventAlert[] };
 export type Vacation = { enabled: boolean; fromDate: string | null; toDate: string | null; subject: string; textBody: string };
-export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean; sieve?: boolean };
+export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean; sieve?: boolean; /** Tugas dan catatan tidak disimpan di server (POP3). */ pimLocal?: boolean };
 export type RuleCondition =
   | { field: "from" | "to" | "subject"; op: "contains" | "is" | "startsWith" | "endsWith"; value: string }
   | { field: "hasAttachment" }
@@ -47,11 +54,11 @@ export type RuleAction =
   | { kind: "discard" };
 export type Rule = { id: string; name: string; enabled: boolean; matchAll: boolean; conditions: RuleCondition[]; actions: RuleAction[]; stop: boolean };
 export type SieveState = { rules: Rule[]; editable: boolean; otherActive: string | null; raw: string | null };
-export type PstFolder = { id: string; name: string; depth: number; count: number; role: string | null; mail: boolean; kind?: "mail" | "contacts" | "calendar" | "other" };
+export type PstFolder = { id: string; name: string; depth: number; count: number; role: string | null; mail: boolean; kind?: "mail" | "contacts" | "calendar" | "tasks" | "notes" | "other" };
 /** Tujuan impor: folder baru otomatis, folder baru bernama, atau folder yang sudah ada. */
 export type PstDestination = { target?: string | null; newName?: string | null };
 export type PstProgress = { done: number; failed: number; total: number; folder: string };
-export type PstResult = { imported: number; failed: number; skipped: number; cancelled: boolean; error: string | null; folder?: string | null; duplicates?: number; contacts?: number; events?: number };
+export type PstResult = { imported: number; failed: number; skipped: number; cancelled: boolean; error: string | null; folder?: string | null; duplicates?: number; contacts?: number; events?: number; tasks?: number; notes?: number };
 export type QuotaInfo = { used: number; limit: number | null; name: string };
 export type DraftPayload = { id: string | null; to: string; cc: string; bcc: string; subject: string; html: string; text: string; attachments: Upload[] };
 export type MailtoDraft = { to: string; cc: string; bcc: string; subject: string; body: string };
@@ -71,7 +78,7 @@ export type Action = "flag" | "seen" | "move" | "destroy";
 export type AccountInfo = { email: string; server: string };
 export type AccountSummary = { email: string; server: string; unread: number; current: boolean };
 
-export interface Backend {
+export interface Backend extends TasksApi, NotesApi {
   account: string;
   server?: string;
   live: boolean;
@@ -143,7 +150,9 @@ export interface Backend {
   sieveSave(rules: Rule[], replaceActive: boolean): Promise<void>;
   sieveBlockSender(email: string): Promise<void>;
   quota(): Promise<QuotaInfo[]>;
-  subscribeDesktop(handlers: { onMailto: (d: MailtoDraft) => void; onNew: () => void; onOpenEmail: (target: { id: string; mailboxId: string }) => void }): () => void;
+  subscribeDesktop(handlers: { onMailto: (d: MailtoDraft) => void; onNew: () => void; onOpenEmail: (target: { id: string; mailboxId: string }) => void; onOpenTask?: (target: { account: string; uid: string }) => void }): () => void;
+  /** Email asal tugas menurut Message-ID: cache dulu, lalu server. */
+  openByMessageId(messageId: string): Promise<Email>;
   search(query: string): Promise<Email[]>;
   saveAttachment(emailId: string, blobId: string): Promise<string>;
   openLink(url: string): Promise<void>;
@@ -193,6 +202,16 @@ export function liveBackend(account: string, server?: string): Backend {
     mergeContacts: (primaryId, otherIds) => invoke("contacts_merge", { primaryId, otherIds }),
     saveContact: (input) => invoke("contact_save", { input }),
     deleteContact: (id) => invoke("contact_delete", { id }),
+    tasks: () => invoke("tasks_list", { account }),
+    saveTask: (input) => invoke("task_save", { account, input }),
+    deleteTask: (uid) => invoke("task_delete", { account, uid }),
+    toggleTask: (uid, done) => invoke("task_toggle", { account, uid, done }),
+    renameTaskList: (from, to) => invoke("task_lists_rename", { account, from, to }),
+    notes: () => invoke("notes_list", { account }),
+    note: (uid) => invoke("note_get", { account, uid }),
+    saveNote: (input) => invoke("note_save", { account, input }),
+    deleteNote: (uid) => invoke("note_delete", { account, uid }),
+    renameNoteLabel: (from, to) => invoke("note_labels_rename", { account, from, to }),
     calendars: () => invoke("calendars_list"),
     calendarRange: (from, to) => invoke("calendar_range", { from, to }),
     getEvent: (id) => invoke("event_get", { id }),
@@ -245,7 +264,8 @@ export function liveBackend(account: string, server?: string): Backend {
     sieveSave: (rules, replaceActive) => invoke("sieve_save", { rules, replaceActive }),
     sieveBlockSender: (email) => invoke("sieve_block_sender", { email }),
     quota: () => invoke("quota"),
-    subscribeDesktop({ onMailto, onNew, onOpenEmail }) {
+    openByMessageId: (messageId) => invoke("email_open_by_message_id", { account, messageId }),
+    subscribeDesktop({ onMailto, onNew, onOpenEmail, onOpenTask }) {
       // Draft mailto diambil dari antrean Rust, termasuk yang datang sebelum UI siap.
       const ambil = () => {
         invoke<MailtoDraft[]>("take_pending_mailto")
@@ -256,6 +276,7 @@ export function liveBackend(account: string, server?: string): Backend {
         listen("mailto-pending", ambil),
         listen("compose-new", () => onNew()),
         listen<{ id: string; mailboxId: string }>("open-email", (e) => onOpenEmail(e.payload)),
+        listen<{ account: string; uid: string }>("open-task", (e) => onOpenTask?.(e.payload)),
       ];
       ambil();
       return () => offs.forEach((p) => p.then((off) => off()));
@@ -312,6 +333,8 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     hasAttachment: m.attachments.length > 0, size: demoSize(m), mailboxIds: [m.folderId], labels: m.labels,
   }));
   let changed = () => {};
+  const english = getLang() === "en";
+  const pim = { ...demoTasks(() => changed(), english), ...demoNotes(() => changed(), english) };
   const settings: Record<string, string> = {};
   let contacts: Contact[] = [
     { id: "k1", name: "Budi Santoso", emails: [{ value: "budi@contoh.test", label: "work" }], phones: [{ value: "+62 812 0000 0001" }], organization: "PT Contoh", addressBookId: "b" },
@@ -366,6 +389,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
         const waktu = dasar + (mingguan ? i * 7 * 86400000 : 0);
         if (waktu + durasiMenit * 60000 < mulai) continue;
         if (waktu > selesai) break;
+        if (ev.excluded.includes(new Date(waktu).toISOString().slice(0, 19))) continue;
         starts.push(new Date(waktu).toISOString());
       }
       for (const startIso of starts) {
@@ -398,6 +422,8 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
       .some((v) => v.toLowerCase().includes(q)));
   };
   const find = (id: string) => sampleMessages.find((m) => m.id === id);
+  // Message-ID contoh; email pertama dipakai tugas contoh "Kirim revisi penawaran".
+  const demoMessageId = (id: string) => (id === "m1" ? "penawaran-0412@contoh.test" : `${id}@lettra.test`);
   return {
     account,
     live: false,
@@ -422,7 +448,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     async open(id) {
       const m = find(id)!;
       return {
-        html: m.html, text: m.preview, links: [], hasRemote: false, messageId: "",
+        html: m.html, text: m.html.replace(/<\/p>|<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").trim() || m.preview, links: [], hasRemote: false, messageId: demoMessageId(id),
         attachments: m.attachments.map((a) => ({ blobId: a.name, name: a.name, mime: "", size: parseInt(a.size, 10) * 1024 })),
         invitations: m.attachments.filter((a) => a.name.toLowerCase().endsWith(".ics")).map((a) => demoInvitation(a.name)),
       };
@@ -435,6 +461,12 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     async send() { throw "Mode contoh: email tidak dikirim."; },
     async outbox() {},
     async loadOlder() { return 0; },
+    async openByMessageId(messageId) {
+      const id = messageId.trim().replace(/^<|>$/g, "");
+      const hit = emails.find((m) => demoMessageId(m.id) === id);
+      if (!hit) throw "Email asal tidak ditemukan";
+      return hit;
+    },
     async thread(threadId) { return emails.filter((m) => m.threadId === threadId); },
     async saveDraft() { throw "Mode contoh: draft tidak disimpan ke server."; },
     async discardDraft() {},
@@ -493,6 +525,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
       changed();
       return saved;
     },
+    ...pim,
     async deleteContact(id) { contacts = contacts.filter((c) => c.id !== id); changed(); },
     async calendars() { return demoCalendars; },
     async calendarRange(from, to) { return expandDemo(from, to); },
@@ -503,14 +536,16 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     },
     async saveEvent(input) {
       const id = input.id ?? `ev${demoEvents.length + 1}`;
+      const lama = demoEvents.find((e) => e.id === id);
+      const tetap = input.recurrence === "keep" || input.recurrence === "adjust";
       const saved: CalendarEvent = {
         id, calendarId: input.calendarId, title: input.title, description: input.description, location: input.location,
         start: input.start, timeZone: input.timeZone, duration: input.duration, allDay: input.allDay,
-        rules: input.repeat === "none" ? [] : [{ frequency: input.repeat, count: input.repeatCount }],
-        excluded: [], overrides: null,
+        rules: input.rules ?? (input.repeat === "none" ? [] : [{ frequency: input.repeat, count: input.repeatCount }]),
+        excluded: input.excluded ?? [], overrides: tetap ? input.overrides ?? lama?.overrides ?? null : null,
         participants: (input.attendees ?? []).length > 0
           ? [{ id: "p1", name: "", email: account, role: "owner", status: "accepted" }, ...(input.attendees ?? []).map((email, i) => ({ id: `p${i + 2}`, name: "", email, role: "attendee", status: "needs-action" }))]
-          : demoEvents.find((e) => e.id === id)?.participants ?? [],
+          : lama?.participants ?? [],
         organizerEmail: account,
         alerts: input.alertMinutes == null ? [] : [{ id: "a1", offsetSeconds: -input.alertMinutes * 60, absolute: null }],
       };
@@ -547,7 +582,9 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
         { id: "Inbox", name: "Inbox", depth: 0, count: 3, role: "inbox", mail: true },
         { id: "Inbox/Proyek", name: "Proyek", depth: 1, count: 2, role: null, mail: true },
         { id: "Contacts", name: "Contacts", depth: 0, count: 5, role: null, mail: false, kind: "contacts" },
-        { id: "Tasks", name: "Tasks", depth: 0, count: 2, role: null, mail: false, kind: "other" },
+        { id: "Tasks", name: "Tasks", depth: 0, count: 2, role: null, mail: false, kind: "tasks" },
+        { id: "Notes", name: "Notes", depth: 0, count: 3, role: null, mail: false, kind: "notes" },
+        { id: "Journal", name: "Journal", depth: 0, count: 1, role: null, mail: false, kind: "other" },
       ];
     },
     async pstImport(_path, folders, _dest, onProgress) {
