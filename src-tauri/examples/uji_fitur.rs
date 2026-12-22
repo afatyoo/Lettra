@@ -113,7 +113,7 @@ async fn main() {
             start: besok.clone(), time_zone: Some("Asia/Jakarta".into()), duration: "PT45M".into(), all_day: false, repeat: "none".into(), repeat_count: None, ..Default::default()
         }).await;
         h.cek("ubah acara (judul, durasi, tidak berulang)", ubah.as_ref().map(|x| x.title == "Standup diubah" && x.duration == "PT45M" && x.rules.is_empty()).unwrap_or(false), format!("{ubah:?}"));
-        let d = calendar::delete(&s, &db, &calacc, &e.id).await;
+        let d = calendar::delete(&s, &db, &calacc, &e.id, false).await;
         h.cek("hapus acara", d.is_ok(), format!("{d:?}"));
     }
     let tgl = (Utc::now() + Duration::days(3)).format("%Y-%m-%dT00:00:00").to_string();
@@ -123,7 +123,7 @@ async fn main() {
     }).await;
     h.cek("buat acara seharian", sehari.as_ref().map(|x| x.all_day).unwrap_or(false), format!("{sehari:?}"));
     if let Ok(e) = &sehari {
-        let _ = calendar::delete(&s, &db, &calacc, &e.id).await;
+        let _ = calendar::delete(&s, &db, &calacc, &e.id, false).await;
     }
 
     println!("== Identitas pengirim");

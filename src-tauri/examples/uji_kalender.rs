@@ -167,7 +167,7 @@ END:VCALENDAR\r\n"
 
     println!("== Bersih-bersih");
     for id in &dibuat {
-        let _ = calendar::delete(&s, &db, &acc, id).await;
+        let _ = calendar::delete(&s, &db, &acc, id, false).await;
     }
     calendar::sync(&s, &db).await.ok();
     let sisa = db.lock().unwrap().events().unwrap().into_iter().filter(|e| dibuat.contains(&e.id)).count();
