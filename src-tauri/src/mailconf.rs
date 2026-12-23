@@ -754,11 +754,18 @@ fn smtp_fail(e: lettre::transport::smtp::Error) -> SmtpFail {
 }
 
 /// Aliran TLS milik Lettra untuk lettre (lettre butuh trait-nya sendiri).
+/// Isian kedua dibaca lebih dulu: lettre selalu menunggu sapaan, padahal setelah STARTTLS server tidak menyapa lagi.
 #[derive(Debug)]
-struct SmtpTls(tokio_rustls::client::TlsStream<TcpStream>);
+struct SmtpTls(tokio_rustls::client::TlsStream<TcpStream>, &'static [u8]);
 
 impl AsyncRead for SmtpTls {
     fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
+        if !self.1.is_empty() {
+            let (now, later) = self.1.split_at(self.1.len().min(buf.remaining()));
+            buf.put_slice(now);
+            self.1 = later;
+            return std::task::Poll::Ready(Ok(()));
+        }
         std::pin::Pin::new(&mut self.0).poll_read(cx, buf)
     }
 }
@@ -783,6 +790,11 @@ impl lettre::transport::smtp::client::AsyncTokioStream for SmtpTls {
 
 /// Koneksi SMTP lewat TLS milik Lettra, dipakai bila sertifikat server di-pin pengguna.
 async fn pinned_smtp(s: &ServerConf, password: &str) -> Result<lettre::transport::smtp::client::AsyncSmtpConnection, SmtpFail> {
+    // Server yang diam tidak boleh menahan antrean dan sinkron.
+    tokio::time::timeout(TIMEOUT, pinned_login(s, password)).await.unwrap_or_else(|_| Err("Server SMTP tidak menjawab".to_string().into()))
+}
+
+async fn pinned_login(s: &ServerConf, password: &str) -> Result<lettre::transport::smtp::client::AsyncSmtpConnection, SmtpFail> {
     use lettre::transport::smtp::authentication::{Credentials, Mechanism};
     use lettre::transport::smtp::client::AsyncSmtpConnection;
     use lettre::transport::smtp::extension::ClientId;
@@ -806,7 +818,7 @@ async fn pinned_smtp(s: &ServerConf, password: &str) -> Result<lettre::transport
         }
     };
     let stream = tls(host, s.pinned_cert.as_deref(), plain).await?;
-    let mut c = AsyncSmtpConnection::connect_with_transport(Box::new(SmtpTls(stream)), &ClientId::Domain("lettra".into())).await.map_err(smtp_fail)?;
+    let mut c = AsyncSmtpConnection::connect_with_transport(Box::new(SmtpTls(stream, if s.security == Security::Starttls { b"220 siap\r\n" } else { b"" })), &ClientId::Domain("lettra".into())).await.map_err(smtp_fail)?;
     c.auth(&[Mechanism::Plain, Mechanism::Login], &Credentials::new(s.username.clone(), password.to_string())).await.map_err(|e| SmtpFail { permanent: true, message: format!("Login SMTP ditolak: {e}") })?;
     Ok(c)
 }
