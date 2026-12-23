@@ -367,14 +367,15 @@ input, textarea { font: inherit; color: inherit; }
 .folder-more { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); opacity: 0; }
 .folder-row:hover .folder-more, .folder-more:focus { opacity: 1; }
 .folder-menu { position: absolute; right: 4px; top: calc(100% - 2px); z-index: 12; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18); padding: 6px 10px; display: flex; flex-direction: column; gap: 4px; min-width: 120px; }
-.folder-menu .link { text-align: left; }
+.folder-menu .link { text-align: left; margin: 0; padding: 4px 0; }
 .folder-menu .danger { color: var(--danger); }
 .folder-edit { padding: 4px 6px 8px; display: flex; flex-direction: column; gap: 4px; }
 .folder-edit input { width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; }
 .folder-edit-actions { display: flex; gap: 10px; }
 
 /* Kotak masuk produktif */
-.card { content-visibility: auto; contain-intrinsic-size: 0 76px; position: relative; }
+/* Jangan pakai content-visibility: auto di sini: WebKit (macOS) kadang tidak menggambar isi barisnya. */
+.card { position: relative; }
 .card.checked { box-shadow: inset 0 0 0 2px var(--accent); }
 .pick { display: none; position: absolute; inset: 0; align-items: center; justify-content: center; background: var(--surface); border-radius: 50%; }
 .card:hover .pick, .list-scroll:has(.card.checked) .pick { display: flex; }
@@ -420,7 +421,8 @@ input, textarea { font: inherit; color: inherit; }
 .label-colors { display: flex; flex-wrap: wrap; gap: 6px; }
 .label-colors .swatch { width: 18px; height: 18px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
 .label-colors .swatch.on { border-color: var(--text); }
-.search-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 14px 0; }
+.search-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 0 14px 8px; }
+.search-chips .link { margin: 0; }
 .search-chip { display: inline-flex; align-items: center; gap: 4px; background: var(--bg); border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; font-size: 11px; }
 .saved-search { display: flex; align-items: center; gap: 4px; }
 
@@ -571,6 +573,7 @@ input, textarea { font: inherit; color: inherit; }
 .invite-main b { color: var(--text); font-size: 14px; }
 .invite-main .note, .invite-main .error { margin: 6px 0 0; }
 .invite-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.invite-actions :is(.btn-line, .btn-dark) { width: auto; height: 34px; padding: 0 16px; }
 
 /* Kontak: alat (Orang/Grup, impor, ekspor, gabung), grup, gabung duplikat. */
 .contacts-tools { display: flex; align-items: center; gap: 4px; padding: 0 10px 8px; border-bottom: 1px solid var(--border); }
@@ -714,7 +717,7 @@ body.resizing { user-select: none; cursor: col-resize; }
 body.resizing iframe { pointer-events: none; }
 
 /* Daftar ringkas satu baris per email (panel baca di bawah), seperti Zimbra. */
-.list.compact .card { grid-template-columns: 20px minmax(0, 1fr); gap: 8px; padding: 7px 14px; border-radius: 0; align-items: center; contain-intrinsic-size: 0 34px; }
+.list.compact .card { grid-template-columns: 20px minmax(0, 1fr); gap: 8px; padding: 7px 14px; border-radius: 0; align-items: center; }
 .list.compact .card-lead { width: 20px; height: 20px; }
 .list.compact .card-lead .avatar { display: none; }
 .list.compact .pick { display: flex; background: none; }
@@ -808,7 +811,8 @@ body.resizing iframe { pointer-events: none; }
 .mail-cert { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 12px; color: var(--text-2); }
 .mail-cert p { margin: 0 !important; }
 .mail-cert code { font-size: 11px; word-break: break-all; color: var(--text); }
-.mail-cert .btn-line { justify-self: start; padding: 4px 10px; }
+.mail-cert .btn-line { justify-self: start; width: auto; height: 32px; padding: 0 14px; }
+.mail-cert .link { justify-self: start; margin: 0; }
 
 /* Impor PST */
 .pst-import { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }

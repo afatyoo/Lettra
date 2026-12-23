@@ -119,6 +119,8 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
     const ambil = backend.settings;
     if (!ambil) return;
     ambil.call(backend).then((s) => {
+      // Pilihan yang sudah diklik pengguna tidak ditimpa jawaban yang datang belakangan.
+      setUmum((old) => ({ ...s, ...old }));
       if (s?.holdSeconds) setHold(Number(s.holdSeconds));
       if (!s || !s[SIGNATURES_KEY]) return;
       const next = parseLibrary(s, t("Tanda tangan"));

@@ -232,4 +232,13 @@ describe("SettingsDialog", () => {
     expect(await screen.findByText("Server tidak membatasi penyimpanan.")).toBeTruthy();
     void unmount;
   });
+
+  it("menampilkan pilihan yang tersimpan, bukan nilai bawaan", async () => {
+    setup({ settings: vi.fn(async () => ({ theme: "light", density: "compact", syncMinutes: "15", notifyInboxOnly: "off" })) } as unknown as Partial<Backend>);
+    await waitFor(() => expect((screen.getByLabelText("Tema") as HTMLSelectElement).value).toBe("light"));
+    expect((screen.getByLabelText("Kepadatan") as HTMLSelectElement).value).toBe("compact");
+    expect((screen.getByLabelText("Sinkronisasi") as HTMLSelectElement).value).toBe("15");
+    expect((screen.getByLabelText("Hanya Kotak Masuk") as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText("Notifikasi email baru") as HTMLInputElement).checked).toBe(true);
+  });
 });

@@ -79,6 +79,8 @@ describe("Mailbox, pencarian akun IMAP", () => {
     await screen.findByText("Arsip tahun 2020");
     expect(screen.queryByText("Mencari juga di server…")).toBeNull();
     expect(document.querySelectorAll(".list-scroll .card")).toHaveLength(2);
+    // Di luar kolom daftar, baris ini menjadi sel grid baru dan menggeser seluruh tata letak.
+    expect(screen.getByRole("button", { name: "Simpan pencarian" }).closest(".list")).toBeTruthy();
   });
 
   it("server gagal: hasil dari komputer ini tetap tampil dengan penjelasan", async () => {

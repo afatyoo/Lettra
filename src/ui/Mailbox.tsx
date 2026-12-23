@@ -791,6 +791,31 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
             </>
           )}
         </div>
+        {query && (
+          <div className="search-chips">
+            {searchChips({ ...searched, label: labelDefs.find((l) => l.id === searched.label)?.name ?? searched.label }).map((chip) => (
+              <span key={chip.key} className="search-chip">
+                {chip.text}
+                <button aria-label={t("Hapus filter {text}", { text: chip.text })} onClick={() => {
+                  const next = parseSearch(query);
+                  delete (next as Record<string, unknown>)[chip.key];
+                  setQuery(formatSearch(next));
+                }}>×</button>
+              </span>
+            ))}
+            {savingSearch ? (
+              <>
+                <input autoFocus aria-label={t("Nama pencarian")} value={searchName} onChange={(e) => setSearchName(e.target.value)} />
+                <button className="link" onClick={() => {
+                  backend.saveSearch(searchName, query).then((item) => { setSaved((old) => [...old, item]); setSavingSearch(false); setSearchName(""); }).catch(fail);
+                }}>{t("Simpan")}</button>
+                <button className="link" onClick={() => setSavingSearch(false)}>{t("Batal")}</button>
+              </>
+            ) : (
+              <button className="link" onClick={() => setSavingSearch(true)}>{t("Simpan pencarian")}</button>
+            )}
+          </div>
+        )}
         {current && current.unread > 0 && (
           <button className="link mark-read" onClick={() => {
             const id = activeId ?? "";
@@ -933,40 +958,14 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
           <Reader key={selected.id} backend={backend} email={selected} thread={thread} onSelect={open}
             onStar={() => act("flag", selected, !selected.flagged)} onLoaded={setContent}
             onReply={() => reply(false)} onReplyAll={() => reply(true)} onForward={forward}
-            onShowCalendar={(dateLocal) => { setCalendarRequest({ date: dateLocal, seq: Date.now() }); setSection("calendar"); }}
-            onCreateEvent={readOnly ? undefined : (d) => { setCalendarRequest({ draft: d, seq: Date.now() }); setSection("calendar"); }}
+            onShowCalendar={!caps?.calendars ? undefined : (dateLocal) => { setCalendarRequest({ date: dateLocal, seq: Date.now() }); setSection("calendar"); }}
+            onCreateEvent={readOnly || !caps?.calendars ? undefined : (d) => { setCalendarRequest({ draft: d, seq: Date.now() }); setSection("calendar"); }}
             onCreateTask={() => void makeTask(selected)} onCreateNote={() => void makeNote(selected)} />
         ) : (
           <div className="placeholder"><div><IconMail size={44} stroke={1.2} /><p>{t("Pilih email untuk dibaca")}</p></div></div>
         )}
           </section>
         </>
-      )}
-
-      {query && (
-        <div className="search-chips">
-          {searchChips({ ...searched, label: labelDefs.find((l) => l.id === searched.label)?.name ?? searched.label }).map((chip) => (
-            <span key={chip.key} className="search-chip">
-              {chip.text}
-              <button aria-label={t("Hapus filter {text}", { text: chip.text })} onClick={() => {
-                const next = parseSearch(query);
-                delete (next as Record<string, unknown>)[chip.key];
-                setQuery(formatSearch(next));
-              }}>×</button>
-            </span>
-          ))}
-          {savingSearch ? (
-            <>
-              <input autoFocus aria-label={t("Nama pencarian")} value={searchName} onChange={(e) => setSearchName(e.target.value)} />
-              <button className="link" onClick={() => {
-                backend.saveSearch(searchName, query).then((item) => { setSaved((old) => [...old, item]); setSavingSearch(false); setSearchName(""); }).catch(fail);
-              }}>{t("Simpan")}</button>
-              <button className="link" onClick={() => setSavingSearch(false)}>{t("Batal")}</button>
-            </>
-          ) : (
-            <button className="link" onClick={() => setSavingSearch(true)}>{t("Simpan pencarian")}</button>
-          )}
-        </div>
       )}
 
       {labelMenu && (
