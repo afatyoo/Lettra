@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { Backend, InvitationInfo } from "../data/backend";
 import { Invitation, durationMinutes } from "./Invitation";
 
@@ -36,6 +36,14 @@ describe("Invitation", () => {
     setup({ method: "cancel" });
     expect(screen.getByText("Acara dibatalkan oleh penyelenggara.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Terima" })).toBeNull();
+  });
+
+  it("balasan dari peserta dan undangan buatan sendiri tidak punya tombol", () => {
+    for (const method of ["reply", "publish"]) {
+      setup({ method, myStatus: null });
+      expect(screen.queryByRole("button", { name: "Terima" })).toBeNull();
+      cleanup();
+    }
   });
 
   it("galat dari server ditampilkan dan galat baca undangan juga", async () => {

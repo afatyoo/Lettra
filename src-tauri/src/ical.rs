@@ -162,6 +162,7 @@ fn event(b: &Block, r: &Reader) -> Option<(Event, Option<Tz>, Option<String>, bo
         description: text("DESCRIPTION"),
         description_loaded: Some(true),
         location: text("LOCATION"),
+        sequence: text("SEQUENCE").parse().unwrap_or(0),
         start: format_local(start.at),
         time_zone: zone.map(|z| z.name().to_string()),
         duration: duration_text(minutes, all_day),

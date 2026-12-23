@@ -777,6 +777,9 @@ pub fn split(text: &str, me: &str) -> Result<Vec<(String, String)>, String> {
     }).collect())
 }
 
+#[path = "ical_reply.rs"]
+pub mod reply;
+
 #[cfg(test)]
 #[path = "ical_edit_tests.rs"]
 mod tests;

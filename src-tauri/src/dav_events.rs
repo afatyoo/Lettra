@@ -4,7 +4,8 @@ use crate::calendar::{Event, EventInput};
 use crate::dav::{db, erase, fetch, new_uid, put, Cache, Dav, DavState, CAL, ICS, READ_ONLY};
 use crate::jmap::Error;
 use crate::store::Store;
-use crate::{ical, ical_edit, invitation};
+use crate::ical_edit::reply::{self, Invite};
+use crate::{ical, ical_edit, imap_invite, invitation};
 use chrono::Utc;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -14,7 +15,7 @@ use url::Url;
 const SCHEDULING: &str = "dav.schedule";
 const NO_INVITES: &str = "Server ini tidak mengirim undangan, jadi peserta tidak bisa ditambah atau dibuang dari sini";
 
-fn base_of(id: &str) -> &str {
+pub(crate) fn base_of(id: &str) -> &str {
     id.split('#').next().unwrap_or_default()
 }
 
@@ -50,6 +51,9 @@ pub async fn check_scheduling(dav: &Dav, a: &Active, home: &str) {
     };
     let yes = r.headers().get_all("dav").iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).any(|v| v.trim().eq_ignore_ascii_case("calendar-auto-schedule"));
     let _ = db(a).set_meta(SCHEDULING, if yes { "1" } else { "0" });
+    if let Some(mine) = match home.parse() { Ok(url) => dav.addresses(&url).await, Err(_) => None } {
+        let _ = db(a).set_meta(imap_invite::MINE, &json!(mine).to_string());
+    }
 }
 
 /// Buang acara di cache beserta kejadian yang diubah (`path#waktu`).
@@ -240,6 +244,55 @@ async fn save(a: &Active, dav: &Dav, base: &Url, p: &Value) -> Result<Saved, Err
     Err(Error::Offline("Acara ini sedang diubah di tempat lain".into()))
 }
 
+/// Tulis jawaban undangan pada acaranya. Belum ada di kalender: dibuat dari isi undangan.
+async fn answer(a: &Active, st: &DavState, dav: &Dav, base: &Url, p: &Value) -> Result<Saved, Error> {
+    let at = |path: &str| base.join(path).map_err(|_| Error::Rejected("Alamat server tidak valid".into()));
+    let zone = ical::machine_zone();
+    let raw = p["invite"].as_str().unwrap_or_default();
+    let invite = Invite::read(raw, zone).ok_or_else(|| Error::Rejected("Undangan tidak bisa dibaca".into()))?;
+    let mine: Vec<String> = serde_json::from_value(p["mine"].clone()).unwrap_or_default();
+    let status = p["status"].as_str().unwrap_or_default();
+    let mut path = p["id"].as_str().map(|i| base_of(i).to_string()).filter(|i| !i.is_empty());
+    let mut lost = None;
+    for _ in 0..5 {
+        let Some(known) = path.clone() else {
+            // Server biasanya sudah menaruh undangan di kalender saat emailnya tiba.
+            match crate::dav::sync(a, &DavState { contacts: None, ..st.clone() }).await {
+                Ok(()) | Err(Error::Rejected(_)) => {}
+                Err(e) => return Err(e),
+            }
+            path = imap_invite::path_of(&db(a), &invite, lost.as_deref())?;
+            if path.is_some() {
+                continue;
+            }
+            let calendar = p["calendarId"].as_str().unwrap_or_default().to_string();
+            let name = file_name(&invite.event.uid).unwrap_or_else(|| new_uid(a, &invite.event.uid));
+            let new = format!("{}/{name}.ics", calendar.trim_end_matches('/'));
+            // Disimpan tanpa jawaban dulu, lalu dijawab di putaran berikutnya: Stalwart hanya mengabari
+            // penyelenggara saat jawabannya berubah, bukan saat acaranya dibuat.
+            let text = invite.answered(&mine, "needs-action").unwrap_or_else(|_| invite.text.clone());
+            put(dav, &at(&new)?, ICS, ("If-None-Match", Some("*")), text).await?;
+            path = Some(new);
+            continue;
+        };
+        let url = at(&known)?;
+        let now = match fetch(dav, &url, ICS).await {
+            Ok(now) => now,
+            // Dihapus atau dipindah di tempat lain: cari lagi sekali.
+            Err(Error::Rejected(_)) if lost.is_none() => {
+                (lost, path) = (Some(known), None);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let text = reply::answer(&now.text, &invite, &mine, status, zone, Utc::now()).map_err(Error::Rejected)?;
+        if text == now.text || put(dav, &url, ICS, ("If-Match", now.tag.as_deref()), text.clone()).await? {
+            return Ok(Saved { calendar: parent(&known), path: known, text });
+        }
+    }
+    Err(Error::Offline("Acara ini sedang diubah di tempat lain".into()))
+}
+
 /// Hapus acara, atau satu kejadian dari seri. Some: sisa serinya.
 async fn delete(a: &Active, dav: &Dav, base: &Url, p: &Value) -> Result<Option<String>, Error> {
     let id = p["id"].as_str().unwrap_or_default();
@@ -294,6 +347,8 @@ pub async fn flush(a: &Active, st: &DavState) -> Result<(Vec<String>, usize), Er
         let result = if removing {
             let path = base_of(op.payload["id"].as_str().unwrap_or_default()).to_string();
             delete(a, &dav, &base, &op.payload).await.map(|left| left.map(|text| Saved { calendar: parent(&path), path, text }))
+        } else if op.kind == "event_answer" {
+            answer(a, st, &dav, &base, &op.payload).await.map(Some)
         } else {
             save(a, &dav, &base, &op.payload).await.map(Some)
         };

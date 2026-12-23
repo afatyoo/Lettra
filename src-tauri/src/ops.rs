@@ -53,6 +53,9 @@ pub struct Outgoing {
     pub priority: String,
     #[serde(default)]
     pub reply_to: String,
+    /// Balasan undangan (iCalendar METHOD:REPLY) yang dikirim sebagai isi email, akun IMAP.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub calendar: String,
 }
 
 /// Amplop pengiriman dengan penundaan (parameter HOLDFOR).
@@ -165,6 +168,14 @@ pub fn apply_local(store: &mut Store, kind: &str, p: &Value) -> Result<(), Strin
             let existing = store.event(&id)?;
             store.upsert_events(&[crate::calendar::local_event(&input, &id, existing.as_ref())])
         }
+        "event_answer" => {
+            let Some(mut e) = store.event(&local_id(p))? else { return Ok(()) };
+            let me = p["mine"].as_array().into_iter().flatten().filter_map(|m| m.as_str()).find_map(|m| e.participants.iter().position(|x| x.email.eq_ignore_ascii_case(m)));
+            if let Some(me) = me {
+                e.participants[me].status = p["status"].as_str().unwrap_or_default().to_string();
+            }
+            store.upsert_events(&[e])
+        }
         "event_delete" => store.delete_events(&[id]),
         _ => Ok(()),
     }
@@ -185,7 +196,7 @@ pub fn state_key(kind: &str) -> &'static str {
 }
 
 /// Jenis aksi kontak dan acara yang lewat antrean.
-pub const PIM_KINDS: [&str; 4] = ["contact_save", "contact_delete", "event_save", "event_delete"];
+pub const PIM_KINDS: [&str; 5] = ["contact_save", "contact_delete", "event_save", "event_delete", "event_answer"];
 
 fn patch(kind: &str, p: &Value) -> Value {
     let on = p["value"] == json!(true);

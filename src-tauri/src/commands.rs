@@ -632,7 +632,7 @@ fn outbox_row(o: crate::store::Op) -> Option<Pending> {
         "send" => ("email", text("to"), text("subject")),
         "contact_save" => ("kontak", String::new(), text("name")),
         "contact_delete" => ("kontak", String::new(), "Hapus kontak".to_string()),
-        "event_save" => ("acara", String::new(), text("title")),
+        "event_save" | "event_answer" => ("acara", String::new(), text("title")),
         "event_delete" => ("acara", String::new(), "Hapus acara".to_string()),
         _ => return None,
     };
@@ -712,7 +712,10 @@ fn my_addresses(a: &Active) -> Vec<String> {
 /// Kartu undangan untuk setiap lampiran `.ics`. Gagal per lampiran, tidak menggagalkan email.
 async fn read_invitations(a: &Active, attachments: &[Attachment]) -> Vec<invitation::InvitationInfo> {
     let list: Vec<&Attachment> = attachments.iter().filter(|x| invitation::is_calendar(&x.mime, &x.name)).take(5).collect();
-    // Akun IMAP/POP3 tidak punya kalender di server.
+    if a.is_imap() {
+        return crate::imap_invite::cards(a, &list).await;
+    }
+    // Akun POP3 tidak punya kalender di server.
     if list.is_empty() || a.mail().is_some() {
         return Vec::new();
     }
@@ -1875,6 +1878,12 @@ pub async fn invitation_respond(app: AppHandle, state: State<'_, AppState>, blob
         let _ = app.emit("changed", ());
         let found = invitation::cached_by_uid(&a.db, &info.uid);
         return Ok(found.unwrap_or(Event { uid: info.uid, title: info.title, start: info.start_local, duration: info.duration, all_day: info.all_day, location: info.location, ..Default::default() }));
+    }
+    if a.is_imap() {
+        let event = crate::imap_invite::respond(&a, &blob_id, &status).await?;
+        let _ = app.emit("changed", ());
+        kick(&app, a);
+        return Ok(event);
     }
     let s = a.session().await?;
     if !s.supports(jmap::CALENDARS) {

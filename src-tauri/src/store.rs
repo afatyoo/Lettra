@@ -85,6 +85,9 @@ pub struct Body {
     /// Tautan berhenti berlangganan dari header List-Unsubscribe.
     #[serde(default)]
     pub unsubscribe: Option<crate::labels::Unsubscribe>,
+    /// Isi undangan (.ics) per lampiran, supaya kartunya tetap ada saat offline (akun IMAP).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub calendars: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Clone, Debug)]

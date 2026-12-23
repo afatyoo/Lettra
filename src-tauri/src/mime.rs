@@ -138,6 +138,7 @@ pub fn body_from(raw: &[u8], blob_prefix: &str) -> Option<Body> {
         inline,
         receipt_requested: !header_text("Disposition-Notification-To").is_empty(),
         unsubscribe: crate::labels::pick_unsubscribe(&urls, &header_text("List-Unsubscribe-Post")),
+        ..Default::default()
     })
 }
 

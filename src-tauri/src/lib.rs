@@ -21,6 +21,7 @@ pub mod invitation;
 pub mod jmap;
 pub mod mail_remote;
 pub mod imap;
+mod imap_invite;
 pub mod mailconf;
 pub mod mime;
 pub mod mailto;

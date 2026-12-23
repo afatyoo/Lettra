@@ -43,7 +43,7 @@ export function Invitation({ backend, invitation, onShowCalendar }: {
   onShowCalendar?: (dateLocal: string) => void;
 }) {
   const [status, setStatus] = useState<string | null>(invitation.myStatus);
-  const [answered, setAnswered] = useState(invitation.alreadyInCalendar && !!invitation.myStatus && invitation.myStatus !== "needs-action");
+  const [answered, setAnswered] = useState(!!invitation.myStatus && invitation.myStatus !== "needs-action");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -85,7 +85,7 @@ export function Invitation({ backend, invitation, onShowCalendar }: {
         {invitation.organizer && <span>{t("Penyelenggara:")}{" "}{invitation.organizer}</span>}
         {cancelled ? (
           <p className="note">{t("Acara dibatalkan oleh penyelenggara.")}</p>
-        ) : (
+        ) : invitation.method === "request" && (
           <>
             <div className="invite-actions">
               {CHOICES.map((c) => (

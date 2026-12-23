@@ -238,6 +238,16 @@ impl Dav {
     }
 }
 
+impl Dav {
+    /// Alamat email pemilik akun menurut server, termasuk alias (RFC 6638 2.4.1).
+    pub(crate) async fn addresses(&self, home: &Url) -> Option<Vec<String>> {
+        let (at, n) = self.propfind(home, "0", "<d:current-user-principal/>").await.ok()?;
+        let principal = at.join(n.find("current-user-principal")?.find("href")?.text.trim()).ok()?;
+        let (_, n) = self.propfind(&principal, "0", "<c:calendar-user-address-set/>").await.ok()?;
+        Some(n.find("calendar-user-address-set")?.all("href").map(|h| crate::ical::mail_of(&h.text)).filter(|m| m.contains('@')).collect())
+    }
+}
+
 /// Jawaban 207 yang utuh. Daftar yang terpotong tidak boleh dianggap lengkap: itemnya akan terhapus dari cache.
 fn multistatus(text: &str) -> Option<Node> {
     let whole = text.trim_end().ends_with('>') && text.trim_end().rsplit("</").next().is_some_and(|t| t.trim_end_matches('>').rsplit(':').next().is_some_and(|n| n.trim() == "multistatus"));
