@@ -263,4 +263,58 @@ mod tests {
         o.bcc.clear();
         assert!(matches!(build(from, &o, &[]), Err(Error::Rejected(m)) if m == "Isi dulu penerimanya"));
     }
+
+    /// Kirim lewat antrean ke server sungguhan, port 465 dan 587, lalu periksa kotak masuk penerima dan folder Terkirim.
+    /// LETTRA_LIVE_HOST, LETTRA_LIVE_USER, LETTRA_LIVE_GUEST, LETTRA_LIVE_PASS, dan LETTRA_LIVE_CERT (IMAP) serta LETTRA_LIVE_SMTP_CERT.
+    #[tokio::test]
+    #[ignore = "butuh server sungguhan"]
+    async fn live_kirim() {
+        use crate::account::{for_test, Account};
+        use crate::mailconf::{Protocol, Security, ServerConf};
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} belum diisi"));
+        let (me, guest) = (var("LETTRA_LIVE_USER"), var("LETTRA_LIVE_GUEST"));
+        let open = |dir: &std::path::Path, user: &str, port, security| {
+            let server = |port, security, cert: &str| ServerConf { host: var("LETTRA_LIVE_HOST"), port, security, username: user.into(), pinned_cert: std::env::var(cert).ok() };
+            let mail = MailConf { protocol: Protocol::Imap, incoming: server(993, Security::Tls, "LETTRA_LIVE_CERT"), smtp: server(port, security, "LETTRA_LIVE_SMTP_CERT"), pop_delete: false, ews_url: None };
+            for_test(dir, Account { email: user.into(), server: "https://localhost".parse().unwrap(), mail: Some(mail) }, &var("LETTRA_LIVE_PASS"))
+        };
+        for (port, security) in [(465, Security::Tls), (587, Security::Starttls)] {
+            let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let (a, b) = (open(d1.path(), &me, port, security.clone()), open(d2.path(), &guest, port, security.clone()));
+            let id = format!("kirim-{port}-{}@lettra.test", chrono::Utc::now().timestamp_millis());
+            let out = Outgoing { to: guest.clone(), bcc: me.clone(), subject: format!("Uji kirim é {id}"), html: "<p>Halo</p>".into(), text: "Halo".into(), message_id: id.clone(), attachments: vec![serde_json::from_value(serde_json::json!({ "name": "a.txt", "mime": "text/plain", "data": STANDARD.encode("isi lampiran") })).unwrap()], ..Default::default() };
+            let mut payload = serde_json::to_value(&out).unwrap();
+            payload["account"] = me.clone().into();
+            let mut s = a.imap().await.unwrap();
+            crate::imap::sync(&mut s, &a.db).await.unwrap();
+            // Diantrekan dua kali, seperti pengiriman yang diulang setelah jawabannya hilang.
+            for _ in 0..2 {
+                a.db.lock().unwrap().push_op("send", &payload).unwrap();
+                assert_eq!(crate::imap::flush(&mut s, &a.db, a.mail().unwrap(), &a.password().unwrap()).await.unwrap(), Vec::<String>::new());
+            }
+            let sent = a.db.lock().unwrap().mailbox_by_role("sent").unwrap().unwrap().id;
+            let count = async |s: &mut ImapSession, folder: &str| {
+                s.examine(folder).await.unwrap();
+                s.uid_search(format!("HEADER Message-ID {}", crate::imap::quote(&id))).await.unwrap().into_iter().collect::<Vec<_>>()
+            };
+            assert_eq!(count(&mut s, &sent).await.len(), 1, "salinan di Terkirim");
+            let mut g = b.imap().await.unwrap();
+            let mut got = Vec::new();
+            for _ in 0..40 {
+                got = count(&mut g, "INBOX").await;
+                if !got.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            assert_eq!(got.len(), 1, "sampai tepat satu kali");
+            crate::imap::sync(&mut g, &b.db).await.unwrap();
+            let mail = b.db.lock().unwrap().emails_in("INBOX", 50).unwrap().into_iter().find(|m| m.subject == out.subject).unwrap();
+            let raw = String::from_utf8_lossy(&crate::imap::raw(&mut g, &mail.id).await.unwrap()).to_string();
+            assert!(!raw.to_lowercase().contains("\nbcc:"), "BCC bocor");
+            assert!(mail.has_attachment && raw.contains("a.txt"));
+            println!("port {port}: terkirim dan sampai");
+        }
+    }
 }
