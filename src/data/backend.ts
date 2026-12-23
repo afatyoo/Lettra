@@ -88,7 +88,8 @@ export interface Backend extends TasksApi, NotesApi {
   subscribe(onChange: () => void, onStatus: (s: Status) => void): () => void;
   open(id: string, allowRemote: boolean): Promise<Opened>;
   action(kind: Action, id: string, value?: boolean, mailbox?: string): Promise<void>;
-  send(message: Outgoing): Promise<void>;
+  /** Masuk Kotak Keluar dan ditahan selama `holdSeconds`. Mengembalikan id di Kotak Keluar. */
+  send(message: Outgoing): Promise<number>;
   outbox(id: number, retry: boolean): Promise<void>;
   loadOlder(mailbox: string): Promise<number>;
   thread(threadId: string): Promise<Email[]>;
@@ -133,7 +134,8 @@ export interface Backend extends TasksApi, NotesApi {
   emptyFolder(mailbox: string): Promise<number>;
   identities(): Promise<Identity[]>;
   identityUpdate(id: string, name: string, textSignature: string): Promise<Identity>;
-  undoSend(): Promise<string>;
+  /** Hentikan email di Kotak Keluar dan ambil isinya. Barisnya tetap ada sampai dibuang lewat `outbox`. */
+  undoSend(id: number): Promise<Outgoing>;
   sendReceipt(emailId: string): Promise<void>;
   labelList(): Promise<LabelDef[]>;
   labelSave(name: string, color: string): Promise<LabelDef>;
@@ -251,7 +253,7 @@ export function liveBackend(account: string, server?: string): Backend {
     emptyFolder: (mailbox) => invoke("empty_folder", { mailbox }),
     identities: () => invoke("identities"),
     identityUpdate: (id, name, textSignature) => invoke("identity_update", { id, name, textSignature }),
-    undoSend: () => invoke("undo_send"),
+    undoSend: (id) => invoke("undo_send", { id }),
     sendReceipt: (emailId) => invoke("send_receipt", { emailId }),
     labelList: () => invoke("labels"),
     labelSave: (name, color) => invoke("label_save", { name, color }),
@@ -440,6 +442,8 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
   };
   const find = (id: string) => sampleMessages.find((m) => m.id === id);
   // Message-ID contoh; email pertama dipakai tugas contoh "Kirim revisi penawaran".
+  const NOT_SENT = "Mode contoh: email tidak dikirim.";
+  let outbox: { id: number; message: Outgoing; until: number; stopped: boolean }[] = [];
   const demoMessageId = (id: string) => (id === "m1" ? "penawaran-0412@contoh.test" : `${id}@lettra.test`);
   return {
     account,
@@ -457,7 +461,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
           .filter((m) => (v.starred ? m.flagged : v.label ? m.labels?.includes(v.label) : m.mailboxIds.includes(mailbox)))
           .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt))
           .slice(0, limit ?? 500),
-        outbox: [],
+        outbox: outbox.map((o) => ({ id: o.id, to: o.message.to, subject: o.message.subject, kind: "email", error: o.stopped ? "Pengiriman dibatalkan" : Date.now() < o.until ? null : t(NOT_SENT) })),
         addresses: [...new Set(emails.map((m) => m.fromEmail))],
       };
     },
@@ -475,8 +479,19 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
         : kind === "flag" ? { ...m, flagged: !!value } : kind === "seen" ? { ...m, unread: !value } : { ...m, mailboxIds: [mailbox!] });
       changed();
     },
-    async send() { throw t("Mode contoh: email tidak dikirim."); },
-    async outbox() {},
+    async send(message) {
+      const wait = (message.holdSeconds ?? 0) * 1000;
+      if (!wait) throw t(NOT_SENT);
+      const id = Date.now();
+      outbox.push({ id, message, until: Date.now() + wait, stopped: false });
+      changed();
+      setTimeout(() => changed(), wait);
+      return id;
+    },
+    async outbox(id, retry) {
+      if (!retry) outbox = outbox.filter((o) => o.id !== id);
+      changed();
+    },
     async loadOlder() { return 0; },
     async openByMessageId(messageId) {
       const id = messageId.trim().replace(/^<|>$/g, "");
@@ -706,7 +721,13 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
       demoIdentities = demoIdentities.map((i) => (i.id === id ? { ...i, name, textSignature } : i));
       return demoIdentities.find((i) => i.id === id)!;
     },
-    async undoSend() { return "demo-draft"; },
+    async undoSend(id) {
+      const o = outbox.find((x) => x.id === id);
+      if (!o) throw "Email sudah terkirim dan tidak bisa dibatalkan";
+      o.stopped = true;
+      changed();
+      return o.message;
+    },
     async sendReceipt() {},
     async emptyFolder(mailbox) {
       const n = emails.filter((m) => m.mailboxIds.includes(mailbox)).length;

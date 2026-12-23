@@ -436,6 +436,66 @@ async fn folder_berubah() {
     assert!(subjects().is_empty());
 }
 
+/// Tunda kirim: yang dibatalkan tidak pernah sampai, sisanya terkirim sekali walau aplikasi ditutup di antaranya.
+async fn urungkan_kirim(make: fn(&std::path::Path) -> Arc<Active>) {
+    async fn flush(a: &Active) {
+        let problems = if a.is_ews() {
+            crate::ews::flush(&a.ews().unwrap(), &a.db).await.unwrap()
+        } else {
+            crate::ops::flush(&a.session().await.unwrap(), &a.db).await.unwrap()
+        };
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+    let guest = Guest::new("urungkan");
+    let arrived = || async {
+        let mut list = guest_mail(&guest.account).await;
+        list.retain(|s| s.contains(&guest.tag));
+        list
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let a = make(dir.path());
+    sync(&a).await;
+    let queue = |name: &str| {
+        let m = crate::ops::Outgoing { to: var("LETTRA_LIVE_GUEST"), subject: format!("{} {name}", guest.tag), html: "<p>Isi</p>".into(), text: "Isi".into(), hold_seconds: 4, ..Default::default() };
+        crate::ops::queue_send(&a.db.lock().unwrap(), &a.account.email, m).unwrap()
+    };
+    let batal = queue("batal");
+    let kirim = queue("kirim");
+    flush(&a).await;
+    assert_eq!(a.db.lock().unwrap().ops().unwrap().len(), 2, "masih ditahan");
+    let back = crate::ops::cancel_send(&a.db.lock().unwrap(), batal).unwrap();
+    assert_eq!(back["subject"], format!("{} batal", guest.tag));
+    drop(a);
+
+    let a = make(dir.path());
+    tokio::time::sleep(std::time::Duration::from_millis(4100)).await;
+    assert!(crate::ops::cancel_send(&a.db.lock().unwrap(), kirim).is_err(), "waktunya sudah habis");
+    flush(&a).await;
+    flush(&a).await;
+    let left: Vec<i64> = a.db.lock().unwrap().ops().unwrap().iter().map(|o| o.id).collect();
+    assert_eq!(left, [batal], "yang batal tetap di Kotak Keluar sampai dibuka lagi");
+    for _ in 0..50 {
+        if !arrived().await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(arrived().await, [format!("{} kirim", guest.tag)]);
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_urungkan_kirim_jmap() {
+    urungkan_kirim(jmap).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_urungkan_kirim_ews() {
+    urungkan_kirim(ews).await;
+}
+
 /// Isi kotak masuk peserta: subjek tiap email, terlama dulu.
 async fn guest_mail(g: &Active) -> Vec<String> {
     if std::env::var("LETTRA_LIVE_GUEST_IMAP").is_ok() {

@@ -345,6 +345,18 @@ fn kick(app: &AppHandle, a: Arc<Active>) {
     tauri::async_runtime::spawn(async move { refresh(&app, &a).await });
 }
 
+/// Refresh lagi saat waktu tunda kirim habis.
+fn wake_held(app: &AppHandle, a: &Arc<Active>) {
+    let ops = a.db.lock().unwrap_or_else(|p| p.into_inner()).ops().unwrap_or_default();
+    for wait in ops.iter().filter(|o| o.kind == "send" && o.error.is_none()).filter_map(ops::held_for) {
+        let (app, a) = (app.clone(), a.clone());
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(wait + Duration::from_millis(100)).await;
+            refresh(&app, &a).await;
+        });
+    }
+}
+
 /// Server diminta mengirim ping tiap 30 detik. Diam lebih lama dari ini berarti koneksinya putus
 /// tanpa kabar (misalnya setelah komputer tidur), jadi sambung lagi.
 const PUSH_SILENCE: Duration = Duration::from_secs(100);
@@ -407,6 +419,8 @@ fn start_account(app: &AppHandle, state: &AppState, a: Arc<Active>) {
     stop_account(state, &email);
     lock(&state.accounts).push(a.clone());
     let _ = crate::pim_sync::clear_errors(&a);
+    // Aplikasi sempat ditutup saat email masih ditunda.
+    wake_held(app, &a);
     let tasks = vec![
         tauri::async_runtime::spawn(timer_loop(app.clone(), a.clone())),
         tauri::async_runtime::spawn(reminder_loop(app.clone(), a.clone())),
@@ -755,7 +769,7 @@ pub fn action(app: AppHandle, state: State<'_, AppState>, kind: String, id: Stri
 }
 
 #[tauri::command]
-pub fn send_email(app: AppHandle, state: State<'_, AppState>, mut message: Outgoing) -> Result<(), String> {
+pub fn send_email(app: AppHandle, state: State<'_, AppState>, message: Outgoing) -> Result<i64, String> {
     let a = active(&state)?;
     let to = [&message.to, &message.cc, &message.bcc];
     let mut count = 0;
@@ -765,27 +779,11 @@ pub fn send_email(app: AppHandle, state: State<'_, AppState>, mut message: Outgo
     if count == 0 {
         return Err("Isi dulu penerimanya".into());
     }
-    let domain = a.account.email.split('@').nth(1).unwrap_or("lettra.local");
-    message.message_id = format!("{}@{domain}", auth::pkce::random_token());
-    message.html = sanitize::clean(&message.html, true);
-    let mut payload = serde_json::to_value(&message).map_err(|e| e.to_string())?;
-    if a.mail().is_some() {
-        payload["account"] = json!(a.account.email);
-        if message.hold_seconds > 0 {
-            let at = chrono::Utc::now() + chrono::Duration::seconds(message.hold_seconds as i64);
-            payload["sendAfter"] = json!(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
-            // Refresh lagi saat waktunya tiba.
-            let (app2, a2, wait) = (app.clone(), a.clone(), message.hold_seconds as u64 + 1);
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(wait)).await;
-                refresh(&app2, &a2).await;
-            });
-        }
-    }
-    a.db.lock().unwrap_or_else(|p| p.into_inner()).push_op("send", &payload)?;
+    let id = ops::queue_send(&a.db.lock().unwrap_or_else(|p| p.into_inner()), &a.account.email, message)?;
     let _ = app.emit("changed", ());
+    wake_held(&app, &a);
     kick(&app, a);
-    Ok(())
+    Ok(id)
 }
 
 #[tauri::command]
@@ -1094,25 +1092,13 @@ pub async fn identity_update(app: AppHandle, state: State<'_, AppState>, id: Str
     Ok(updated)
 }
 
-/// Batalkan pengiriman tertunda terakhir.
+/// Batalkan satu email di Kotak Keluar dan kembalikan isinya untuk jendela tulis.
 #[tauri::command]
-pub async fn undo_send(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+pub fn undo_send(app: AppHandle, state: State<'_, AppState>, id: i64) -> Result<Value, String> {
     let a = active(&state)?;
-    if a.mail().is_some() {
-        // Email tertunda masih di antrean lokal: cukup dibuang sebelum waktunya.
-        let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
-        let held = db.ops()?.into_iter().rev().find(|o| o.kind == "send" && o.error.is_none() && !crate::imap::due(o));
-        let op = held.ok_or("Tidak ada pengiriman yang bisa dibatalkan")?;
-        db.delete_op(op.id)?;
-        drop(db);
-        let _ = app.emit("changed", ());
-        return Ok(op.payload.to_string());
-    }
-    let s = a.session().await?;
-    let draft = ops::undo_held(&s, &a.db).await?;
-    sync::run(&s, &a.db).await?;
+    let message = ops::cancel_send(&a.db.lock().unwrap_or_else(|p| p.into_inner()), id)?;
     let _ = app.emit("changed", ());
-    Ok(draft)
+    Ok(message)
 }
 
 /// Kirim tanda baca untuk satu email.
@@ -2368,7 +2354,7 @@ pub async fn contacts_merge(app: AppHandle, state: State<'_, AppState>, primary_
 }
 
 /// Setelan yang disimpan per akun di tabel `meta`.
-const SETTING_KEYS: [&str; 2] = ["signature", "signatures"];
+const SETTING_KEYS: [&str; 3] = ["signature", "signatures", "holdSeconds"];
 const SETTING_MAX: usize = 500;
 /// Kumpulan tanda tangan (JSON) boleh lebih panjang dari setelan biasa: logo yang sudah
 /// diperkecil disimpan sebagai data URL di dalamnya.

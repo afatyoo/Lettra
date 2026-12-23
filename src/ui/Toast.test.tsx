@@ -31,4 +31,17 @@ describe("Toast", () => {
     expect(onDone).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Kedua")).toBeTruthy();
   });
+
+  it("dengan batas waktu, hilang tepat waktunya walau digambar ulang", () => {
+    vi.useFakeTimers();
+    const onDone = vi.fn();
+    const until = Date.now() + 10_000;
+    const { rerender } = render(<Toast message="Mengirim" until={until} onDone={() => onDone()} />);
+    act(() => { vi.advanceTimersByTime(7000); });
+    rerender(<Toast message="Mengirim" until={until} onDone={() => onDone()} />);
+    act(() => { vi.advanceTimersByTime(2999); });
+    expect(onDone).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(onDone).toHaveBeenCalledTimes(1);
+  });
 });

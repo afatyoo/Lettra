@@ -1,11 +1,12 @@
 import { EMPTY_LIBRARY, signatureBlock, signatureFor, type SignatureLibrary } from "./signatures";
 import { useEffect, useRef, useState } from "react";
 import { IconBold, IconDots, IconItalic, IconLink, IconList, IconMaximize, IconMinus, IconPaperclip, IconSend, IconTrash, IconX } from "@tabler/icons-react";
-import type { Backend, Identity, Upload } from "../data/backend";
+import type { Backend, Identity, Outgoing, Upload } from "../data/backend";
 import { extractCidImages, fileSizeLabel, mentionsAttachment } from "./composeHelpers";
 import { t } from "../i18n";
 
-export type Draft = { to: string; cc: string; bcc?: string; subject: string; html: string; inReplyTo: string | null; files?: Upload[] };
+export type Draft = { to: string; cc: string; bcc?: string; subject: string; html: string; inReplyTo: string | null; files?: Upload[] }
+  & Partial<Pick<Outgoing, "identityId" | "holdSeconds" | "requestReceipt" | "priority" | "replyTo">>;
 
 export const emptyDraft: Draft = { to: "", cc: "", subject: "", html: "", inReplyTo: null };
 export const draftKey = (account: string) => `lettra.draft.${account}`;
@@ -14,6 +15,8 @@ export const draftServerKey = (account: string) => `lettra.draft.server.${accoun
 
 const MAX_ATTACH = 20 * 1024 * 1024;
 const MAX_IMAGE = 2 * 1024 * 1024;
+/** Tunda kirim (detik) selama pengguna belum memilih sendiri. */
+export const DEFAULT_HOLD = 10;
 const HOLDS: { value: number; text: string }[] = [
   { value: 0, text: "Langsung" },
   { value: 10, text: "10 detik" },
@@ -57,7 +60,7 @@ function Recipients({ id, label, value, onChange, addresses, autoFocus, extra }:
   );
 }
 
-export function Composer({ draft, backend, addresses, onClose, library = EMPTY_LIBRARY }: { draft: Draft; backend: Backend; addresses: string[]; onClose: () => void; library?: SignatureLibrary }) {
+export function Composer({ draft, backend, addresses, onClose, onHeld, library = EMPTY_LIBRARY }: { draft: Draft; backend: Backend; addresses: string[]; onClose: () => void; onHeld?: (id: number, subject: string, until: number) => void; library?: SignatureLibrary }) {
   const signatures = library.list;
   const kind: "new" | "reply" = draft.inReplyTo || /^fwd?:/i.test(draft.subject) ? "reply" : "new";
   const [to, setTo] = useState(draft.to);
@@ -66,20 +69,20 @@ export function Composer({ draft, backend, addresses, onClose, library = EMPTY_L
   const [showCc, setShowCc] = useState(!!draft.cc || !!draft.bcc);
   const [subject, setSubject] = useState(draft.subject);
   const [files, setFiles] = useState<Upload[]>(draft.files ?? []);
-  const [size, setSize] = useState(0);
+  const [size, setSize] = useState(() => (draft.files ?? []).reduce((n, f) => n + Math.floor((f.data.length * 3) / 4), 0));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [min, setMin] = useState(false);
   const [big, setBig] = useState(false);
   const [link, setLink] = useState<string | null>(null);
   const [identities, setIdentities] = useState<Identity[]>([]);
-  const [fromId, setFromId] = useState<string>("");
-  const [hold, setHold] = useState(0);
-  const [receipt, setReceipt] = useState(false);
-  const [priority, setPriority] = useState("normal");
-  const [replyTo, setReplyTo] = useState("");
-  const [showReplyTo, setShowReplyTo] = useState(false);
-  const [showOpts, setShowOpts] = useState(false);
+  const [fromId, setFromId] = useState<string>(draft.identityId ?? "");
+  const [hold, setHold] = useState(draft.holdSeconds ?? DEFAULT_HOLD);
+  const [receipt, setReceipt] = useState(!!draft.requestReceipt);
+  const [priority, setPriority] = useState(draft.priority || "normal");
+  const [replyTo, setReplyTo] = useState(draft.replyTo ?? "");
+  const [showReplyTo, setShowReplyTo] = useState(!!draft.replyTo);
+  const [showOpts, setShowOpts] = useState(!!draft.requestReceipt || draft.priority === "high");
   const [askAttachment, setAskAttachment] = useState(false);
   const [images, setImages] = useState<Upload[]>([]);
   const editor = useRef<HTMLDivElement>(null);
@@ -130,8 +133,8 @@ export function Composer({ draft, backend, addresses, onClose, library = EMPTY_L
       if (first && library.byIdentity?.[first.id] && !localStorage.getItem(draftKey(backend.account))) gantiBlok(signatureBlock(signatureFor(library, kind, first.id)));
     }).catch(() => {});
     backend.settings().then((s) => {
-      const detik = Number(s.holdSeconds ?? 0);
-      if (!Number.isNaN(detik)) setHold(detik);
+      const detik = Number(s.holdSeconds ?? DEFAULT_HOLD);
+      if (draft.holdSeconds === undefined && !Number.isNaN(detik)) setHold(detik);
     }).catch(() => {});
   }, [backend]);
 
@@ -177,6 +180,7 @@ export function Composer({ draft, backend, addresses, onClose, library = EMPTY_L
   }
 
   async function send() {
+    if (busy) return;
     if (!askAttachment && files.length === 0 && images.length === 0 && mentionsAttachment(editor.current?.innerText ?? "")) {
       setAskAttachment(true);
       return;
@@ -186,7 +190,8 @@ export function Composer({ draft, backend, addresses, onClose, library = EMPTY_L
     setAskAttachment(false);
     try {
       const pecah = extractCidImages(editor.current?.innerHTML ?? "");
-      await backend.send({
+      const until = Date.now() + hold * 1000;
+      const id = await backend.send({
         to, cc, bcc, subject,
         html: pecah.html,
         text: editor.current?.innerText ?? "",
@@ -206,7 +211,9 @@ export function Composer({ draft, backend, addresses, onClose, library = EMPTY_L
       });
       const draftId = localStorage.getItem(draftServerKey(backend.account));
       localStorage.removeItem(draftServerKey(backend.account));
-      if (draftId) await backend.discardDraft(draftId).catch(() => {});
+      // Tidak ditunggu: waktu untuk membatalkan sudah berjalan.
+      if (draftId) void backend.discardDraft(draftId).catch(() => {});
+      if (hold > 0) onHeld?.(id, subject, until);
       discard();
     } catch (e) {
       setError(String(e));

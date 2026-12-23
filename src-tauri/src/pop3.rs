@@ -120,14 +120,11 @@ pub async fn sync(p: &mut Pop3Session, store: &Db, conf: &MailConf) -> Result<(V
 
 /// Antrean untuk POP3: aksi sudah diterapkan di cache, hanya hapus yang perlu sampai ke server.
 async fn flush(p: &mut Pop3Session, store: &Db, conf: &MailConf, password: &str, email: &str, uidl: &HashMap<String, u32>) -> Result<Vec<String>, Error> {
-    let queued = db(store).ops()?;
+    let queued = crate::ops::ready(&db(store))?;
     let mut problems = Vec::new();
     for op in queued {
         match op.kind.as_str() {
             "send" => {
-                if op.error.is_some() || !crate::imap::due(&op) {
-                    continue;
-                }
                 let result = async {
                     let o: crate::ops::Outgoing = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
                     let files = crate::smtp::local_files(&o)?;

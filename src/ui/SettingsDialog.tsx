@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { IconBell, IconDatabase, IconFileImport, IconFilter, IconInfoCircle, IconPencil, IconPlane, IconPlus, IconTrash, IconSend, IconSettings, IconShieldLock, IconUser, IconX } from "@tabler/icons-react";
 import type { AccountInfo, AccountSummary, Backend, Capabilities, Folder, Identity, LabelDef, QuotaInfo, Rule, SieveState, Vacation } from "../data/backend";
 import { PstImport } from "./PstImport";
+import { DEFAULT_HOLD } from "./Composer";
 import { RuleEditor } from "./RuleEditor";
 import { formatBytes } from "./format";
 import { newSignatureId, parseLibrary, SIGNATURES_KEY, signatureText, type SignatureLibrary, type SignatureUse } from "./signatures";
@@ -62,7 +63,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   const [identities, setIdentities] = useState<Identity[]>([]);
   const [identityId, setIdentityId] = useState("");
   const [identityName, setIdentityName] = useState("");
-  const [hold, setHold] = useState(0);
+  const [hold, setHold] = useState(DEFAULT_HOLD);
   const [trusted, setTrusted] = useState<string[]>([]);
   const [umum, setUmum] = useState<Record<string, string>>({});
   /** null: status di sistem belum terbaca. */
@@ -118,6 +119,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
     const ambil = backend.settings;
     if (!ambil) return;
     ambil.call(backend).then((s) => {
+      if (s?.holdSeconds) setHold(Number(s.holdSeconds));
       if (!s || !s[SIGNATURES_KEY]) return;
       const next = parseLibrary(s, t("Tanda tangan"));
       setLib(next);

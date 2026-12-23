@@ -788,19 +788,11 @@ fn prune_found(st: &Store, folder: &str, uv: u32, from: u32) -> Result<(), Error
 
 // ---------- aksi dari antrean ----------
 
-/// Email dengan tunda kirim baru dikirim setelah `sendAfter`.
-pub fn due(op: &Op) -> bool {
-    match op.payload["sendAfter"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()) {
-        Some(after) => chrono::Utc::now() >= after,
-        None => true,
-    }
-}
-
 /// Kirim antrean aksi ke server IMAP, dengan aturan yang sama dengan `ops::flush`:
 /// aksi yang tertimpa dibuang, aksi yang ditolak dibatalkan dan dilaporkan.
 /// Email keluar (`send`) dikirim lewat SMTP oleh `smtp::send_queued`.
 pub async fn flush(s: &mut ImapSession, store: &Db, conf: &MailConf, password: &str) -> Result<Vec<String>, Error> {
-    let mut queued = db(store).ops()?;
+    let mut queued = crate::ops::ready(&db(store))?;
     if queued.is_empty() {
         return Ok(Vec::new());
     }
@@ -815,9 +807,6 @@ pub async fn flush(s: &mut ImapSession, store: &Db, conf: &MailConf, password: &
     let caps = caps(s).await;
     let mut problems = Vec::new();
     for op in queued {
-        if op.kind == "send" && (op.error.is_some() || !due(&op)) {
-            continue;
-        }
         if crate::ops::PIM_KINDS.contains(&op.kind.as_str()) {
             // Dikirim lewat CardDAV dan CalDAV setelah email.
             continue;
