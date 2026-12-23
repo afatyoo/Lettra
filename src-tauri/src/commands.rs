@@ -3,7 +3,7 @@ use crate::jmap::Error;
 use crate::ops::{self, Outgoing};
 use crate::calendar::{Calendar, Event, EventInput, Occurrence};
 use crate::contacts::{Contact, ContactInput};
-use crate::store::{Attachment, Email, Mailbox};
+use crate::store::{Attachment, Email, Mailbox, Store};
 use crate::bulk;
 use crate::identity::Identity;
 use crate::labels::{LabelDef, SavedSearch, Unsubscribe};
@@ -2354,7 +2354,7 @@ pub async fn contacts_merge(app: AppHandle, state: State<'_, AppState>, primary_
 }
 
 /// Setelan yang disimpan per akun di tabel `meta`.
-const SETTING_KEYS: [&str; 3] = ["signature", "signatures", "holdSeconds"];
+const SETTING_KEYS: [&str; 9] = ["signature", "signatures", "holdSeconds", "theme", "density", "syncMinutes", "notifications", "notifyInboxOnly", "hideOnClose"];
 const SETTING_MAX: usize = 500;
 /// Kumpulan tanda tangan (JSON) boleh lebih panjang dari setelan biasa: logo yang sudah
 /// diperkecil disimpan sebagai data URL di dalamnya.
@@ -2364,6 +2364,10 @@ const SIGNATURES_MAX: usize = 1_000_000;
 pub fn settings(state: State<'_, AppState>) -> Result<BTreeMap<String, String>, String> {
     let a = active(&state)?;
     let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    stored_settings(&db)
+}
+
+fn stored_settings(db: &Store) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
     for key in SETTING_KEYS {
         if let Some(value) = db.meta(key)? {
@@ -3370,6 +3374,16 @@ mod pst_tests {
 #[cfg(test)]
 mod tests {
     use super::safe_name;
+
+    #[test]
+    fn setelan_tersimpan_terbaca_lagi() {
+        let st = Store::memory().unwrap();
+        for (key, value) in [("theme", "dark"), ("density", "compact"), ("syncMinutes", "15"), ("notifications", "off"), ("notifyInboxOnly", "off"), ("hideOnClose", "off"), ("holdSeconds", "30")] {
+            assert_eq!(crate::desktop::validate_setting(key, value), Ok(true));
+            st.set_meta(key, value).unwrap();
+            assert_eq!(stored_settings(&st).unwrap().get(key).map(String::as_str), Some(value), "{key}");
+        }
+    }
 
     #[test]
     fn nama_lampiran_tidak_bisa_keluar_folder() {
