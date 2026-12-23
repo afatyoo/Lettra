@@ -57,6 +57,9 @@ else:
     call("x:Exchange/set", {"update": {"singleton": {"enable": True}}})
     # Semua tes memakai satu akun, jadi batas bawaan 1000 permintaan per menit cepat habis.
     call("x:Http/set", {"update": {"singleton": {"rateLimitAuthenticated": {"count": 100000, "period": 60000}}}})
+    # Batas bawaan 25 kiriman per jam per penerima habis di tengah rangkaian tes.
+    limits = [t["id"] for t in call("x:MtaInboundThrottle/get", {"ids": None})["list"]]
+    call("x:MtaInboundThrottle/set", {"update": {i: {"enable": False} for i in limits}})
     call("x:Action/set", {"create": {"r": {"@type": "ReloadSettings"}}})
     for email in (user, guest):
         wait(email, lambda: request("/jmap/session", email, password))

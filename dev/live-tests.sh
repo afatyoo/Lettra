@@ -9,9 +9,11 @@ IMAGE="${LETTRA_LIVE_IMAGE:-stalwartlabs/stalwart@sha256:387e8b7a1ff8b51356c67b7
 NAME="lettra-live-$$"
 HTTP="${LETTRA_LIVE_HTTP_PORT:-18080}"
 IMAPS="${LETTRA_LIVE_IMAPS_PORT:-11993}"
+SMTPS="${LETTRA_LIVE_SMTPS_PORT:-11465}"
+POP3S="${LETTRA_LIVE_POP3S_PORT:-11995}"
 ADMIN_PASS="$(openssl rand -hex 16)"
 export LETTRA_LIVE_USER="uji@lettra.test" LETTRA_LIVE_GUEST="tamu@lettra.test" LETTRA_LIVE_PASS="$(openssl rand -hex 16)"
-export LETTRA_LIVE_HTTP_PORT="$HTTP" LETTRA_LIVE_IMAPS_PORT="$IMAPS"
+export LETTRA_LIVE_HTTP_PORT="$HTTP" LETTRA_LIVE_IMAPS_PORT="$IMAPS" LETTRA_LIVE_SMTPS_PORT="$SMTPS" LETTRA_LIVE_POP3S_PORT="$POP3S"
 
 # Kompilasi dulu, supaya batas waktu di bawah hanya menghitung tesnya.
 cargo test --manifest-path src-tauri/Cargo.toml --lib --no-run
@@ -28,7 +30,7 @@ finish() {
 trap finish EXIT
 
 docker run -d --name "$NAME" --init -e STALWART_RECOVERY_ADMIN="admin:$ADMIN_PASS" \
-  -p "127.0.0.1:$HTTP:8080" -p "127.0.0.1:$IMAPS:993" "$IMAGE" >/dev/null
+  -p "127.0.0.1:$HTTP:8080" -p "127.0.0.1:$IMAPS:993" -p "127.0.0.1:$SMTPS:465" -p "127.0.0.1:$POP3S:995" "$IMAGE" >/dev/null
 
 setup() { ADMIN_PASS="$ADMIN_PASS" python3 dev/live_setup.py "http://127.0.0.1:$HTTP" "$1"; }
 setup bootstrap
