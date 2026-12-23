@@ -55,7 +55,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const [filter, setFilter] = useState<"all" | "unread">("all");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Email[] | null>(null);
-  /** Pencarian lanjutan di server (akun IMAP) masih berjalan. */
+  /** Pencarian lanjutan di server (akun IMAP dan Exchange) masih berjalan. */
   const [searching, setSearching] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [content, setContent] = useState<Opened | null>(null);
@@ -247,8 +247,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   }, [activeId, backend]);
 
   const emails = results ?? data.emails;
-  // Hanya akun IMAP yang mencari dalam dua tahap; nilai ini kosong untuk jenis akun lain.
-  const searchingServer = searching && caps?.calendarInvites != null;
+  // Hanya akun IMAP (calendarInvites terisi) dan Exchange yang mencari dalam dua tahap.
+  const searchingServer = searching && (caps?.calendarInvites != null || !!backend.server?.startsWith("ews:"));
   // Per percakapan: satu baris per thread, diwakili email terbaru. Per pesan: satu baris per email.
   const rows = useMemo(() => {
     let list: Email[][];

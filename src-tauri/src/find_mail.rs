@@ -41,6 +41,16 @@ pub fn search_order(folders: &[(Mailbox, bool)], hidden: &[String]) -> Vec<Strin
     list.into_iter().take(MAX_FOLDERS).map(|m| m.id.clone()).collect()
 }
 
+/// Folder yang dicari di server untuk satu filter, sesuai `search_order`.
+pub fn search_folders(st: &crate::store::Store, f: &crate::search::SearchFilter) -> Result<Vec<String>, Error> {
+    let want = f.folder.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    let boxes: Vec<(Mailbox, bool)> = st.mailboxes()?.into_iter().map(|m| {
+        let ok = want.is_none_or(|w| crate::search::is_folder(&m, w));
+        (m, ok)
+    }).collect();
+    Ok(search_order(&boxes, &crate::pim_folder::hidden(st)))
+}
+
 /// Message-ID dari potongan header mentah.
 pub fn header_message_id(raw: &[u8]) -> Option<String> {
     let msg = mail_parser::MessageParser::default().parse_headers(raw)?;
@@ -206,8 +216,8 @@ async fn ews_find(a: &Active, id: &str) -> Result<Vec<Email>, Error> {
             continue;
         }
         let ids: Vec<String> = emails.iter().map(|m| m.id.clone()).collect();
-        let mut st = a.db.lock().unwrap_or_else(|p| p.into_inner());
-        st.upsert_emails(&emails)?;
+        crate::ews::cache_found(&a.db, &emails)?;
+        let st = a.db.lock().unwrap_or_else(|p| p.into_inner());
         return Ok(st.by_ids(&ids)?);
     }
     Ok(Vec::new())

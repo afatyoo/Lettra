@@ -6,6 +6,7 @@ use crate::mailconf::{MailConf, Protocol, Security, ServerConf};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -600,7 +601,8 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
     let key = format!("ews.sync.{folder}");
     let mut state = db(store).meta(&key)?;
     let first = state.is_none();
-    let pending: std::collections::HashSet<String> = db(store).ops()?.iter().filter_map(|o| o.payload["id"].as_str().map(str::to_string)).collect();
+    let found = found_ids(&db(store), folder)?;
+    let pending: HashSet<String> = db(store).ops()?.iter().filter_map(|o| o.payload["id"].as_str().map(str::to_string)).collect();
     let mut fresh = Vec::new();
     let mut more = false;
     for _ in 0..PAGES {
@@ -670,6 +672,9 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
         }
         more = true;
     }
+    if !more && !found.is_empty() {
+        settle_found(ews, store, folder, &found).await?;
+    }
     // Sync pertama bukan "email masuk" untuk notifikasi.
     Ok((if first { Vec::new() } else { fresh }, more))
 }
@@ -686,7 +691,8 @@ pub async fn sync(ews: &Ews, store: &crate::sync::Db) -> Result<(Vec<crate::stor
     for b in &boxes {
         // Folder tak berubah (jumlah sama) dilewati, kecuali sync-nya belum tuntas.
         let prev = old.iter().find(|o| o.id == b.id);
-        let unfinished = db(store).meta(&format!("ews.more.{}", b.id))?.is_some();
+        // Email hasil pencarian yang belum dipastikan juga membuat folder tetap diperiksa.
+        let unfinished = db(store).meta(&format!("ews.more.{}", b.id))?.is_some() || !found_ids(&db(store), &b.id)?.is_empty();
         if !unfinished && prev.map(|p| p.total == b.total && p.unread == b.unread).unwrap_or(false) && db(store).meta(&format!("ews.sync.{}", b.id))?.is_some() {
             continue;
         }
@@ -710,9 +716,264 @@ pub async fn sync(ews: &Ews, store: &crate::sync::Db) -> Result<(Vec<crate::stor
     for o in old.iter().filter(|o| !ids.contains(o.id.as_str())) {
         let gone: Vec<String> = st.emails_in(&o.id, 1_000_000)?.into_iter().map(|m| m.id).collect();
         st.delete_emails(&gone)?;
+        st.remove_meta(&found_key(&o.id))?;
     }
     st.replace_mailboxes(&boxes)?;
     Ok((fresh, more))
+}
+
+// ---------- pencarian ----------
+
+/// Email yang diambil per folder dan seluruhnya dalam satu pencarian.
+const FOUND_PER_FOLDER: usize = 100;
+const FOUND_MAX: usize = 300;
+/// Folder per FindItem. Exchange membatasi jumlah hasil semua folder dalam satu permintaan (bawaan 1000).
+const FIND_FOLDERS: usize = 5;
+
+/// Restriction dan QueryString untuk filter pencarian (folder dipilih terpisah). None: tidak bisa dinyatakan ke server.
+/// `plain`: untuk server yang menolak isi email dan properti MAPI di Restriction (Stalwart). Kata bebasnya lewat
+/// QueryString; Exchange sendiri tidak menerima keduanya sekaligus.
+pub fn search_query(f: &crate::search::SearchFilter, plain: bool) -> Option<(String, String)> {
+    let uri = |v: &str| format!(r#"<t:FieldURI FieldURI="{v}"/>"#);
+    let tag = |v: &str| format!(r#"<t:ExtendedFieldURI PropertyTag="{v}" PropertyType="String"/>"#);
+    let contains = |field: &String, v: &str| format!(r#"<t:Contains ContainmentMode="Substring" ContainmentComparison="IgnoreCase">{field}<t:Constant Value="{}"/></t:Contains>"#, esc(v));
+    let any = |fields: &[String], v: &str| format!("<t:Or>{}</t:Or>", fields.iter().map(|x| contains(x, v)).collect::<String>());
+    let compare = |op: &str, field: &str, v: &str| format!(r#"<t:{op}>{field}<t:FieldURIOrConstant><t:Constant Value="{v}"/></t:FieldURIOrConstant></t:{op}>"#);
+    let clean = |v: &str| v.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_string();
+    let field = |v: &Option<String>| v.as_deref().map(clean).filter(|v| !v.is_empty());
+
+    let mut from = vec![uri("message:From")];
+    let to = if plain {
+        vec![uri("message:ToRecipients"), uri("message:CcRecipients")]
+    } else {
+        // Nama dan alamat SMTP pengirim: `From` milik pengguna internal bisa berisi alamat Exchange lama.
+        from.extend([tag("0x0042"), tag("0x5D02")]);
+        // Exchange tidak bisa mencari di daftar penerima. DisplayTo dan DisplayCc berisi nama penerima,
+        // atau alamatnya bila tanpa nama.
+        vec![tag("0x0E04"), tag("0x0E03")]
+    };
+    let mut all = Vec::new();
+    let mut query = Vec::new();
+    let text = clean(&f.text);
+    for w in text.split_whitespace().take(10) {
+        if !plain {
+            let fields: Vec<String> = [uri("item:Subject"), uri("item:Body")].into_iter().chain(from.iter().cloned()).chain(to.iter().cloned()).collect();
+            all.push(any(&fields, w));
+        } else if w.chars().all(char::is_alphanumeric) {
+            // Huruf kecil, supaya AND, OR, dan NOT dibaca sebagai kata biasa.
+            query.push(w.to_lowercase());
+        } else if w.chars().any(char::is_alphanumeric) {
+            query.push(format!("\"{}\"", w.replace('"', " ").trim()));
+        }
+    }
+    if plain && !text.is_empty() && query.is_empty() {
+        return None;
+    }
+    all.extend(field(&f.from).map(|v| any(&from, &v)));
+    all.extend(field(&f.to).map(|v| any(&to, &v)));
+    all.extend(field(&f.subject).map(|v| contains(&uri("item:Subject"), &v)));
+    if f.has_attachment {
+        all.push(compare("IsEqualTo", &uri("item:HasAttachments"), "true"));
+    }
+    if f.unread {
+        all.push(compare("IsEqualTo", &uri("message:IsRead"), "false"));
+    }
+    if f.flagged {
+        all.push(compare("IsEqualTo", r#"<t:ExtendedFieldURI PropertyTag="0x1090" PropertyType="Integer"/>"#, "2"));
+    }
+    for (op, day) in [("IsGreaterThanOrEqualTo", &f.after), ("IsLessThan", &f.before)] {
+        if let Some(d) = field(day) {
+            let d = chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok()?;
+            all.push(compare(op, &uri("item:DateTimeReceived"), &format!("{}T00:00:00Z", d.format("%Y-%m-%d"))));
+        }
+    }
+    // Label Lettra hanya ada di komputer ini.
+    if field(&f.label).is_some() {
+        return None;
+    }
+    if let Some(kb) = f.min_size_kb.filter(|kb| *kb > 0) {
+        all.push(compare("IsGreaterThanOrEqualTo", &uri("item:Size"), &kb.saturating_mul(1024).min(i32::MAX as u64).to_string()));
+    }
+    let restriction = match all.len() {
+        0 if query.is_empty() => return None,
+        0 => String::new(),
+        1 => format!("<m:Restriction>{}</m:Restriction>", all[0]),
+        _ => format!("<m:Restriction><t:And>{}</t:And></m:Restriction>", all.concat()),
+    };
+    let query = if query.is_empty() { String::new() } else { format!("<m:QueryString>{}</m:QueryString>", esc(&query.join(" "))) };
+    Some((restriction, query))
+}
+
+fn search_body((restriction, query): &(String, String), folders: &[String]) -> String {
+    let parents: String = folders.iter().map(|f| format!(r#"<t:FolderId Id="{}"/>"#, esc(f))).collect();
+    format!(
+        r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="item:DateTimeReceived"/></t:AdditionalProperties></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="{FOUND_PER_FOLDER}" Offset="0" BasePoint="Beginning"/>{restriction}<m:SortOrder><t:FieldOrder Order="Descending"><t:FieldURI FieldURI="item:DateTimeReceived"/></t:FieldOrder></m:SortOrder><m:ParentFolderIds>{parents}</m:ParentFolderIds>{query}</m:FindItem>"#
+    )
+}
+
+/// Satu hasil FindItem: waktu diterima, folder, id item.
+type Hit = (String, String, String);
+
+/// Hasil FindItem tiap folder, berurutan sesuai permintaan. Folder yang ditolak: (kode, pesan).
+fn search_hits(root: &Node, folders: &[String]) -> Vec<Result<Vec<Hit>, (String, String)>> {
+    let mut msgs = Vec::new();
+    root.find_all("FindItemResponseMessage", &mut msgs);
+    msgs.iter()
+        .zip(folders)
+        .map(|(m, folder)| {
+            if m.attr("ResponseClass") != Some("Success") {
+                return Err((m.text_of("ResponseCode"), m.text_of("MessageText")));
+            }
+            let items = m.find("Items").map(|i| i.children.as_slice()).unwrap_or_default();
+            Ok(items.iter().filter_map(|i| Some((i.text_of("DateTimeReceived"), folder.clone(), i.child("ItemId")?.attr("Id")?.to_string()))).collect())
+        })
+        .collect()
+}
+
+/// GetItem untuk beberapa email. Satu pesan respons per id, berurutan.
+async fn get_items(ews: &Ews, ids: &[String], props: &str) -> Result<Vec<Node>, Error> {
+    let body = format!(r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{props}</t:AdditionalProperties></m:ItemShape><m:ItemIds>{}</m:ItemIds></m:GetItem>"#, item_ids(ids));
+    let root = parse_tree(&ews.call(&body).await?);
+    let mut msgs = Vec::new();
+    root.find_all("GetItemResponseMessage", &mut msgs);
+    if msgs.len() != ids.len() {
+        return Err(Error::Rejected("Jawaban Exchange tidak lengkap".into()));
+    }
+    Ok(msgs.into_iter().cloned().collect())
+}
+
+/// Cari di server, termasuk isi email dan email yang belum ada di cache.
+/// `stale` diperiksa di antara permintaan: pencarian yang sudah diganti kata lain berhenti.
+pub async fn search(ews: &Ews, store: &crate::sync::Db, f: &crate::search::SearchFilter, stale: impl Fn() -> bool) -> Result<Vec<crate::store::Email>, Error> {
+    let Some(mut query) = search_query(f, false) else { return Ok(Vec::new()) };
+    let order = crate::find_mail::search_folders(&db(store), f)?;
+    let (mut hits, mut searched, mut refused, mut plain) = (Vec::new(), 0, None, false);
+    for chunk in order.chunks(FIND_FOLDERS) {
+        let answers = loop {
+            if stale() {
+                return Ok(Vec::new());
+            }
+            let answers = match ews.call(&search_body(&query, chunk)).await {
+                Ok(xml) => search_hits(&parse_tree(&xml), chunk),
+                Err(Error::Rejected(m)) => {
+                    refused = Some(m);
+                    break Vec::new();
+                }
+                Err(e) => return Err(e),
+            };
+            let unsupported = answers.iter().any(|a| matches!(a, Err((code, _)) if code == "ErrorUnsupportedPathForQuery"));
+            match search_query(f, true) {
+                Some(q) if unsupported && !plain => (query, plain) = (q, true),
+                _ => break answers,
+            }
+        };
+        for a in answers {
+            match a {
+                Ok(list) => {
+                    searched += 1;
+                    hits.extend(list);
+                }
+                Err((code, m)) => refused = Some(format!("Exchange menolak: {}", if m.is_empty() { code } else { m })),
+            }
+        }
+    }
+    if let (0, Some(m)) = (searched, refused) {
+        return Err(Error::Rejected(m));
+    }
+    let (mut found, missing) = {
+        let st = db(store);
+        // Email yang sudah dihapus di sini tapi antreannya belum terkirim tidak dimunculkan lagi.
+        let pending: HashSet<String> = st.ops()?.iter().filter_map(|o| o.payload["id"].as_str().map(str::to_string)).collect();
+        hits.sort_by(|a, b| b.0.cmp(&a.0));
+        let (mut found, mut missing) = (Vec::new(), Vec::new());
+        for (_, folder, id) in hits {
+            if found.len() + missing.len() == FOUND_MAX {
+                break;
+            }
+            match st.email(&id)? {
+                Some(m) => found.push(m),
+                None if pending.contains(&id) => {}
+                None => missing.push((folder, id)),
+            }
+        }
+        (found, missing)
+    };
+    for chunk in missing.chunks(FOUND_PER_FOLDER) {
+        if stale() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = chunk.iter().map(|(_, id)| id.clone()).collect();
+        // Email yang baru saja hilang dari server menjawab Error dan dilewati.
+        let list: Vec<_> = get_items(ews, &ids, ITEM_PROPS).await?.iter().zip(chunk).filter_map(|(m, (folder, _))| m.child("Items")?.children.iter().find_map(|i| email_of(i, folder))).collect();
+        cache_found(store, &list)?;
+        found.extend(list);
+    }
+    found.sort_by(|a, b| b.received_at.cmp(&a.received_at));
+    Ok(found)
+}
+
+fn found_key(folder: &str) -> String {
+    format!("ews.found.{folder}")
+}
+
+/// Id email yang masuk cache lewat pencarian dan belum dipastikan oleh sinkron.
+fn found_ids(st: &crate::store::Store, folder: &str) -> Result<HashSet<String>, Error> {
+    Ok(st.meta(&found_key(folder))?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+}
+
+/// Simpan email hasil pencarian yang belum ada di cache. Id-nya dicatat: SyncFolderItems tidak mengabarkan
+/// penghapusan email yang belum pernah ia sebut, jadi email itu bisa tertinggal di cache selamanya.
+pub(crate) fn cache_found(store: &crate::sync::Db, list: &[crate::store::Email]) -> Result<(), Error> {
+    let mut st = db(store);
+    for m in list {
+        // Sinkron bisa lebih dulu menyimpannya, lengkap dengan label lokal.
+        let (None, Some(folder)) = (st.email(&m.id)?, m.mailbox_ids.first()) else { continue };
+        let mut ids = found_ids(&st, folder)?;
+        ids.insert(m.id.clone());
+        st.set_meta(&found_key(folder), &serde_json::to_string(&ids).unwrap_or_default())?;
+        st.upsert_emails(std::slice::from_ref(m))?;
+    }
+    Ok(())
+}
+
+/// Setelah sinkron folder tuntas, periksa email yang ditemukan sebelum sinkron itu dimulai. Yang masih ada
+/// sudah tercakup SyncState, jadi penghapusannya kelak dikabarkan; yang hilang dibuang dari cache.
+async fn settle_found(ews: &Ews, store: &crate::sync::Db, folder: &str, found: &HashSet<String>) -> Result<(), Error> {
+    let ids: Vec<String> = found.iter().cloned().collect();
+    let mut unsure = HashSet::new();
+    for chunk in ids.chunks(FOUND_PER_FOLDER) {
+        // Pemeriksaan yang gagal diulang di putaran berikutnya, tanpa menggagalkan sinkronnya.
+        let Ok(items) = get_items(ews, chunk, r#"<t:FieldURI FieldURI="item:ParentFolderId"/>"#).await else {
+            unsure.extend(chunk.iter().cloned());
+            continue;
+        };
+        let mut st = db(store);
+        let boxes = st.mailboxes()?;
+        let mut gone = Vec::new();
+        for (m, id) in items.iter().zip(chunk) {
+            if m.attr("ResponseClass") == Some("Success") {
+                let parent = m.find("ParentFolderId").and_then(|p| p.attr("Id")).unwrap_or(folder);
+                let moved = parent != folder && boxes.iter().any(|b| b.id == parent);
+                if moved && st.email(id)?.is_some_and(|e| e.mailbox_ids.iter().any(|b| b == folder)) {
+                    gone.push(id.clone());
+                }
+            } else if m.text_of("ResponseCode") == "ErrorItemNotFound" {
+                gone.push(id.clone());
+            } else {
+                unsure.insert(id.clone());
+            }
+        }
+        st.delete_emails(&gone)?;
+    }
+    let st = db(store);
+    // Pencarian yang berjalan selama sinkron bisa menambah catatan baru.
+    let keep: HashSet<String> = found_ids(&st, folder)?.into_iter().filter(|id| !found.contains(id) || unsure.contains(id)).collect();
+    if keep.is_empty() {
+        st.remove_meta(&found_key(folder))?;
+    } else {
+        st.set_meta(&found_key(folder), &serde_json::to_string(&keep).unwrap_or_default())?;
+    }
+    Ok(())
 }
 
 /// Email mentah (MIME) dari Exchange.
@@ -1086,6 +1347,60 @@ mod tests {
         assert_eq!(m.received_at, "2026-12-10T03:04:05Z");
         assert_eq!(m.mailbox_ids, vec!["F1".to_string()]);
         assert_eq!(ch.child("Delete").unwrap().child("ItemId").unwrap().attr("Id"), Some("BBB="));
+    }
+
+    #[test]
+    fn pembatas_pencarian() {
+        use crate::search::SearchFilter;
+        let q = |f: SearchFilter| search_query(&f, false);
+        let one = |xml: &str| Some((format!("<m:Restriction>{xml}</m:Restriction>"), String::new()));
+        let cmp = |op: &str, field: &str, v: &str| format!(r#"<t:{op}>{field}<t:FieldURIOrConstant><t:Constant Value="{v}"/></t:FieldURIOrConstant></t:{op}>"#);
+        let has = |field: &str, v: &str| format!(r#"<t:Contains ContainmentMode="Substring" ContainmentComparison="IgnoreCase">{field}<t:Constant Value="{v}"/></t:Contains>"#);
+        let uri = |v: &str| format!(r#"<t:FieldURI FieldURI="{v}"/>"#);
+        let tag = |v: &str| format!(r#"<t:ExtendedFieldURI PropertyTag="{v}" PropertyType="String"/>"#);
+        // Isian tidak bisa menyelipkan XML lain.
+        let f = SearchFilter { subject: Some("a\r\n\"/><b>&'".into()), ..Default::default() };
+        assert_eq!(q(f), one(&has(&uri("item:Subject"), "a  &quot;/&gt;&lt;b&gt;&amp;&apos;")));
+        let from = |v: &str| format!("{}{}{}", has(&uri("message:From"), v), has(&tag("0x0042"), v), has(&tag("0x5D02"), v));
+        let to = |v: &str| format!("{}{}", has(&tag("0x0E04"), v), has(&tag("0x0E03"), v));
+        assert_eq!(q(SearchFilter { from: Some("budi".into()), ..Default::default() }), one(&format!("<t:Or>{}</t:Or>", from("budi"))));
+        assert_eq!(q(SearchFilter { to: Some("ani".into()), ..Default::default() }), one(&format!("<t:Or>{}</t:Or>", to("ani"))));
+        // Tiap kata harus ada, di bagian mana pun.
+        let word = |v: &str| format!("<t:Or>{}{}{}{}</t:Or>", has(&uri("item:Subject"), v), has(&uri("item:Body"), v), from(v), to(v));
+        assert_eq!(q(SearchFilter { text: "rapat  <idé>".into(), ..Default::default() }), one(&format!("<t:And>{}{}</t:And>", word("rapat"), word("&lt;idé&gt;"))));
+        assert_eq!(q(SearchFilter { has_attachment: true, ..Default::default() }), one(&cmp("IsEqualTo", &uri("item:HasAttachments"), "true")));
+        assert_eq!(q(SearchFilter { unread: true, ..Default::default() }), one(&cmp("IsEqualTo", &uri("message:IsRead"), "false")));
+        assert_eq!(q(SearchFilter { flagged: true, ..Default::default() }), one(&cmp("IsEqualTo", r#"<t:ExtendedFieldURI PropertyTag="0x1090" PropertyType="Integer"/>"#, "2")));
+        assert_eq!(q(SearchFilter { after: Some("2026-11-01".into()), ..Default::default() }), one(&cmp("IsGreaterThanOrEqualTo", &uri("item:DateTimeReceived"), "2026-11-01T00:00:00Z")));
+        assert_eq!(q(SearchFilter { before: Some("2026-12-09".into()), ..Default::default() }), one(&cmp("IsLessThan", &uri("item:DateTimeReceived"), "2026-12-09T00:00:00Z")));
+        assert_eq!(q(SearchFilter { min_size_kb: Some(2), ..Default::default() }), one(&cmp("IsGreaterThanOrEqualTo", &uri("item:Size"), "2048")));
+        assert_eq!(q(SearchFilter::default()), None);
+        assert_eq!(q(SearchFilter { before: Some("besok\"/>".into()), ..Default::default() }), None);
+        assert_eq!(q(SearchFilter { text: "rapat".into(), label: Some("proyek".into()), ..Default::default() }), None);
+    }
+
+    #[test]
+    fn pencarian_untuk_server_tanpa_pembatas_isi() {
+        use crate::search::SearchFilter;
+        let q = |text: &str| search_query(&SearchFilter { text: text.into(), ..Default::default() }, true).map(|q| q.1);
+        assert_eq!(q("Rapat OR idé").as_deref(), Some("<m:QueryString>rapat or idé</m:QueryString>"));
+        assert_eq!(q(r#"subject:x a"b -c & <d>"#).as_deref(), Some("<m:QueryString>&quot;subject:x&quot; &quot;a b&quot; &quot;-c&quot; &quot;&lt;d&gt;&quot;</m:QueryString>"));
+        assert_eq!(q("( &"), None);
+        let (r, s) = search_query(&SearchFilter { text: "rapat".into(), from: Some("budi".into()), to: Some("ani".into()), ..Default::default() }, true).unwrap();
+        assert!(!r.contains("ExtendedFieldURI") && !r.contains("item:Body") && r.contains("message:From") && r.contains("message:CcRecipients"), "{r}");
+        assert_eq!(s, "<m:QueryString>rapat</m:QueryString>");
+    }
+
+    #[test]
+    fn hasil_pencarian_per_folder() {
+        let body = search_body(&("<r/>".into(), "<q/>".into()), &["F&1".into(), "F2".into()]);
+        // Urutan elemen ditentukan skema EWS.
+        let at = |v: &str| body.find(v).unwrap_or_else(|| panic!("{v}: {body}"));
+        assert!(at("<m:IndexedPageItemView") < at("<r/>") && at("<r/>") < at("<m:SortOrder>") && at("</m:SortOrder>") < at(r#"<t:FolderId Id="F&amp;1"/><t:FolderId Id="F2"/>"#) && at("</m:ParentFolderIds>") < at("<q/>"));
+        let xml = r#"<r><FindItemResponseMessage ResponseClass="Success"><RootFolder><Items><Message><ItemId Id="a"/><DateTimeReceived>2026-01-02T00:00:00Z</DateTimeReceived></Message><MeetingRequest><ItemId Id="b"/><DateTimeReceived>2026-01-01T00:00:00Z</DateTimeReceived></MeetingRequest></Items></RootFolder></FindItemResponseMessage><FindItemResponseMessage ResponseClass="Error"><MessageText>Tidak boleh</MessageText><ResponseCode>ErrorAccessDenied</ResponseCode></FindItemResponseMessage><FindItemResponseMessage ResponseClass="Success"><RootFolder><Items/></RootFolder></FindItemResponseMessage></r>"#;
+        let hits = search_hits(&parse_tree(xml), &["F1".into(), "F2".into(), "F3".into()]);
+        let hit = |at: &str, id: &str| (at.to_string(), "F1".to_string(), id.to_string());
+        assert_eq!(hits, [Ok(vec![hit("2026-01-02T00:00:00Z", "a"), hit("2026-01-01T00:00:00Z", "b")]), Err(("ErrorAccessDenied".into(), "Tidak boleh".into())), Ok(vec![])]);
     }
 
     #[test]
