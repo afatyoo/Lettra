@@ -1,12 +1,14 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   IconAddressBook, IconAlertOctagon, IconCalendar, IconArchive, IconBookmark, IconFileText, IconInbox, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
-  IconAdjustmentsHorizontal, IconCheck, IconPaperclip, IconPencil, IconPlus, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
+  IconAdjustmentsHorizontal, IconCheck, IconChecks, IconPaperclip, IconPencil, IconPlus, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
   IconArrowLeft, IconSquareCheck, IconNotes,
 } from "@tabler/icons-react";
 import type { AccountInfo, Backend, Capabilities, Email, LabelDef, Opened, SavedSearch, Snapshot, Status, View } from "../data/backend";
 import { Composer, draftKey, draftServerKey, emptyDraft, escapeHtml, type Draft } from "./Composer";
 import { Avatar, Reader } from "./Reader";
+import { Today } from "./Today";
+import { dayText } from "./taskLists";
 import { Contacts } from "./Contacts";
 import { Tasks } from "./Tasks";
 import { Notes } from "./Notes";
@@ -565,6 +567,13 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
 
   const name = backend.account.split("@")[0].replace(/^\w/, (c) => c.toUpperCase());
   const searched = parseSearch(query);
+  const inbox = folders.find((f) => f.role === "inbox");
+  const today = (hint: string, withTasks = true) => (
+    <Today backend={backend} hint={hint} refresh={`${pimTick}-${inbox?.unread}-${inbox?.total}`} inbox={inbox?.id} unread={inbox?.unread ?? 0} calendar={!!caps?.calendars} tasks={withTasks}
+      onEmail={(m) => { go({ mailbox: inbox?.id ?? null }); setLinked(m); open(m); }}
+      onEvent={(o) => { setCalendarRequest({ date: `${dayText(new Date(o.startUtc))}T00:00:00`, seq: Date.now() }); setSection("calendar"); }}
+      onTask={(uid) => { setTaskUid(uid); setSection("tasks"); }} />
+  );
   const title = query ? t("Hasil pencarian") : view.starred ? t("Berbintang") : view.label ? labelDefs.find((l) => l.id === view.label)?.name : current ? folderName(current) : t("Kotak Masuk");
   const outboxCount = data.outbox.length;
 
@@ -727,11 +736,11 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
       </aside>
 
       {section === "contacts" ? (
-        <Contacts backend={backend} readOnly={!!caps?.contactsReadOnly} onCompose={(email) => { setSection("mail"); setDraft({ ...emptyDraft, to: email, html: signatureHtml() }); }} />
+        <Contacts empty={today(t("Pilih kontak untuk dilihat"))} backend={backend} readOnly={!!caps?.contactsReadOnly} onCompose={(email) => { setSection("mail"); setDraft({ ...emptyDraft, to: email, html: signatureHtml() }); }} />
       ) : section === "tasks" ? (
-        <Tasks backend={backend} refresh={pimTick} initialUid={taskUid} onOpenEmail={(id) => void openLinked(id)} accountNote={caps?.pimLocal ? t("Hanya disimpan di komputer ini") : undefined} />
+        <Tasks empty={today(t("Pilih tugas untuk dilihat"), false)} backend={backend} refresh={pimTick} initialUid={taskUid} onOpenEmail={(id) => void openLinked(id)} accountNote={caps?.pimLocal ? t("Hanya disimpan di komputer ini") : undefined} />
       ) : section === "notes" ? (
-        <Notes backend={backend} refresh={pimTick} initialUid={noteUid} accountNote={caps?.pimLocal ? t("Hanya disimpan di komputer ini") : undefined} />
+        <Notes empty={today(t("Pilih catatan untuk dibuka"))} backend={backend} refresh={pimTick} initialUid={noteUid} accountNote={caps?.pimLocal ? t("Hanya disimpan di komputer ini") : undefined} />
       ) : section === "calendar" ? (
         <Calendar backend={backend} readOnly={readOnly} invites={caps?.calendarInvites ?? null} request={calendarRequest} onOpenTask={(uid) => { setTaskUid(uid); setSection("tasks"); }} />
       ) : (
@@ -759,9 +768,16 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
             {!query && current && <small>{current.total} {" "}{t("pesan ·")}{" "}{current.unread} {" "}{t("belum dibaca")}</small>}
           </div>
           <select className="select" value={filter} onChange={(e) => setFilter(e.target.value as "all" | "unread")} aria-label={t("Filter")}>
-            <option value="all">{t("Semua pesan")}</option>
+            <option value="all">{t("Semua")}</option>
             <option value="unread">{t("Belum dibaca")}</option>
           </select>
+          {!query && current && current.unread > 0 && (
+            <button className="icon-btn" aria-label={t("Tandai semua dibaca")} title={t("Tandai semua dibaca")} onClick={() => {
+              backend.markFolderRead(activeId ?? "")
+                .then((n) => setNotice(n === 0 ? t("Tidak ada email yang belum dibaca.") : t("{n} email ditandai dibaca.", { n })))
+                .catch(fail);
+            }}><IconChecks size={17} /></button>
+          )}
           <button className={`icon-btn ${viewMenu ? "on" : ""}`} aria-label={t("Opsi tampilan")} title={t("Opsi tampilan")} aria-expanded={viewMenu} onClick={() => setViewMenu(!viewMenu)}>
             <IconAdjustmentsHorizontal size={17} />
           </button>
@@ -816,14 +832,6 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
             )}
           </div>
         )}
-        {current && current.unread > 0 && (
-          <button className="link mark-read" onClick={() => {
-            const id = activeId ?? "";
-            backend.markFolderRead(id)
-              .then((n) => setNotice(n === 0 ? t("Tidak ada email yang belum dibaca.") : t("{n} email ditandai dibaca.", { n })))
-              .catch(fail);
-          }}>{t("Tandai semua dibaca")}</button>
-        )}
         {notice && <p className="notice" role="status">{notice} <button aria-label={t("Tutup pemberitahuan")} onClick={() => setNotice("")}><IconX size={12} /></button></p>}
         {/* Kunci per folder: daftar masuk dari atas dengan halus saat pindah folder, bukan saat isinya berubah. */}
         <div className="list-scroll" key={view.starred ? "starred" : view.label ? `label:${view.label}` : activeId ?? ""}>
@@ -869,7 +877,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
                   {unread && <span className="dot" aria-label={t("Belum dibaca")} />}
                   <span className="card-from">{m.fromName}{group.length > 1 && ` (${group.length})`}</span>
                   {m.hasAttachment && <IconPaperclip size={13} />}
-                  <span className="card-time">{shortTime(m.receivedAt)}</span>
+                  <span className="card-time">{shortTime(m.receivedAt, dateHeads)}</span>
                   <button className={`star ${m.flagged ? "on" : ""}`} aria-label={m.flagged ? t("Hapus bintang") : t("Beri bintang")}
                     onClick={(e) => { e.stopPropagation(); act("flag", m, !m.flagged); }}>
                     <IconStar size={14} fill={m.flagged ? "currentColor" : "none"} />
@@ -955,14 +963,14 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
             )}
           </div>
         ) : selected ? (
-          <Reader key={selected.id} backend={backend} email={selected} thread={thread} onSelect={open}
+          <Reader key={selected.id} backend={backend} email={selected} thread={thread} onSelect={open} onRead={(m) => act("seen", m, true)}
             onStar={() => act("flag", selected, !selected.flagged)} onLoaded={setContent}
             onReply={() => reply(false)} onReplyAll={() => reply(true)} onForward={forward}
             onShowCalendar={!caps?.calendars ? undefined : (dateLocal) => { setCalendarRequest({ date: dateLocal, seq: Date.now() }); setSection("calendar"); }}
             onCreateEvent={readOnly || !caps?.calendars ? undefined : (d) => { setCalendarRequest({ draft: d, seq: Date.now() }); setSection("calendar"); }}
             onCreateTask={() => void makeTask(selected)} onCreateNote={() => void makeNote(selected)} />
         ) : (
-          <div className="placeholder"><div><IconMail size={44} stroke={1.2} /><p>{t("Pilih email untuk dibaca")}</p></div></div>
+          today(t("Pilih email untuk dibaca"))
         )}
           </section>
         </>

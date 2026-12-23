@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
@@ -432,7 +433,7 @@ function download(file: NoteFile) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-export function Notes({ backend, accountNote, refresh, initialUid }: { backend: NotesApi; accountNote?: string; refresh: number; initialUid?: string | null }) {
+export function Notes({ backend, accountNote, refresh, initialUid, empty }: { /** Isi panel kanan selama belum ada catatan dipilih. */ empty?: ReactNode; backend: NotesApi; accountNote?: string; refresh: number; initialUid?: string | null }) {
   const store = storeFor(backend);
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const [active, setActive] = useState<Session | null>(null);
@@ -582,7 +583,7 @@ export function Notes({ backend, accountNote, refresh, initialUid }: { backend: 
 
       <div className="notes-detail">
         {current ? <NotePane key={current.key} store={store} session={current} labels={labels.map((l) => l.name)} onClose={() => setActive(null)} />
-          : <div className="placeholder"><div><IconNotes size={44} stroke={1.2} /><p>{t("Pilih catatan untuk dibuka")}</p></div></div>}
+          : empty ?? <div className="placeholder"><div><IconNotes size={44} stroke={1.2} /><p>{t("Pilih catatan untuk dibuka")}</p></div></div>}
       </div>
     </section>
   );

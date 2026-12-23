@@ -274,6 +274,8 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
 
   const hariKey = toDateInput(selected);
   const hariIni = perHari.get(hariKey) ?? [];
+  // Acara setelah hari terpilih, dari rentang yang sudah dimuat.
+  const berikutnya = events.filter((o) => toDateInput(new Date(o.startUtc)) > hariKey).sort((a, b) => a.startUtc.localeCompare(b.startUtc)).slice(0, 5);
   useEffect(() => { if (hariKey !== hariAwal) setHariGanti(true); }, [hariKey, hariAwal]);
 
   function pilihTanggal(d: Date) {
@@ -550,13 +552,14 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
             <div key={toDateInput(cursor)} className={`cal-grid cal-slide ${slide}`}>
               {grid.map((day) => {
                 const list = perHari.get(toDateInput(day)) ?? [];
+                const longgar = list.length + (perHariTugas.get(toDateInput(day))?.length ?? 0) <= 2;
                 const luar = day.getMonth() !== cursor.getMonth();
                 return (
                   <div
                     key={toDateInput(day)}
                     role="button"
                     tabIndex={0}
-                    className={`cal-cell ${luar ? "luar" : ""} ${isSameDay(day, today) ? "hari-ini" : ""} ${isSameDay(day, selected) ? "dipilih" : ""}`}
+                    className={`cal-cell ${longgar ? "longgar" : ""} ${luar ? "luar" : ""} ${isSameDay(day, today) ? "hari-ini" : ""} ${isSameDay(day, selected) ? "dipilih" : ""}`}
                     onClick={() => setSelected(day)}
                     onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelected(day); } }}
                     aria-label={day.toLocaleDateString(locale(), { day: "numeric", month: "long", year: "numeric" })}
@@ -565,7 +568,7 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
                     {chips(day).slice(0, 3)}
                     {chips(day).length > 3 && <span className="cal-more">+{chips(day).length - 3} {" "}{t("tugas")}</span>}
                     {list.slice(0, 3).map((occurrence) => (
-                      <span key={`${occurrence.eventId}-${occurrence.localStart}`} className="cal-chip" style={warna(occurrence)}
+                      <span key={`${occurrence.eventId}-${occurrence.localStart}`} className="cal-chip" title={occurrence.title} style={warna(occurrence)}
                         role="button" tabIndex={0}
                         onClick={(e) => { e.stopPropagation(); bukaDetail(occurrence); }}
                         onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); bukaDetail(occurrence); } }}>
@@ -603,6 +606,17 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
             </span>
           </button>
         ))}
+        {berikutnya.length > 0 && (
+          <section className="cal-next" aria-label={t("Berikutnya")}>
+            <h4>{t("Berikutnya")}</h4>
+            {berikutnya.map((o) => (
+              <button key={`${o.eventId}-${o.startUtc}`} style={warna(o)} onClick={() => bukaDetail(o)}>
+                <span className="cal-dot" style={{ background: o.color ?? "var(--accent)" }} />
+                <span><b>{o.title}</b><small>{new Date(o.startUtc).toLocaleDateString(locale(), { weekday: "short", day: "numeric", month: "short" })}{!o.allDay && `, ${jam(o)}`}</small></span>
+              </button>
+            ))}
+          </section>
+        )}
         </div>
       </aside>
 
@@ -676,7 +690,7 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
             <div className="cal-row">
               <div className="field">
                 <label htmlFor="ev-start">{t("Mulai")}</label>
-                <input id="ev-start" type="date" value={form.startDate} onChange={(e) => setForm({ ...form, startDate: e.target.value })} />
+                <input id="ev-start" type="date" required value={form.startDate} onChange={(e) => setForm({ ...form, startDate: e.target.value, endDate: form.endDate < e.target.value ? e.target.value : form.endDate })} />
               </div>
               {!form.allDay && (
                 <div className="field">
@@ -688,7 +702,7 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
             <div className="cal-row">
               <div className="field">
                 <label htmlFor="ev-end">{t("Selesai")}</label>
-                <input id="ev-end" type="date" value={form.endDate} onChange={(e) => setForm({ ...form, endDate: e.target.value })} />
+                <input id="ev-end" type="date" required value={form.endDate} onChange={(e) => setForm({ ...form, endDate: e.target.value })} />
               </div>
               {!form.allDay && (
                 <div className="field">

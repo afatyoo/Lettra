@@ -7,17 +7,17 @@ import { assessLink } from "./linkSafety";
 import type { EmailSource, Preview } from "../data/backend";
 import type { Backend, Email, Opened } from "../data/backend";
 import { MailFrame } from "../MailFrame";
-import { avatarColor, initials, longTime, shortTime } from "./format";
+import { Avatar } from "./Avatar";
+import { ThreadItem } from "./ThreadItem";
+import { longTime } from "./format";
 import { t } from "../i18n";
 
-export function Avatar({ name, size = 32 }: { name: string; size?: number }) {
-  return <span className="avatar" style={{ ...avatarColor(name), width: size, height: size }}>{initials(name)}</span>;
-}
+export { Avatar };
 
 const sizeLabel = (n: number) => (n > 1024 * 1024 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
-export function Reader({ backend, email, thread, onSelect, onStar, onLoaded, onShowCalendar, onCreateEvent, onCreateTask, onCreateNote, onReply, onReplyAll, onForward }: {
-  backend: Backend; email: Email; thread: Email[]; onSelect: (m: Email) => void; onStar: () => void; onLoaded: (o: Opened | null) => void;
+export function Reader({ backend, email, thread, onSelect, onRead, onStar, onLoaded, onShowCalendar, onCreateEvent, onCreateTask, onCreateNote, onReply, onReplyAll, onForward }: {
+  backend: Backend; email: Email; thread: Email[]; onSelect: (m: Email) => void; onRead?: (m: Email) => void; onStar: () => void; onLoaded: (o: Opened | null) => void;
   onReply?: () => void; onReplyAll?: () => void; onForward?: () => void;
   onShowCalendar?: (dateLocal: string) => void;
   onCreateEvent?: (draft: { title: string; description: string }) => void;
@@ -51,7 +51,19 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded, onS
     return () => { live = false; };
   }, [backend, email.id, remote]);
 
+  // Percakapan dibaca dari atas ke bawah: yang lebih lama di atas email ini, balasannya di bawah.
+  const others = thread.filter((m) => m.id !== email.id).sort((a, b) => a.receivedAt.localeCompare(b.receivedAt));
+  const earlier = others.filter((m) => m.receivedAt < email.receivedAt);
+  const later = others.filter((m) => m.receivedAt >= email.receivedAt);
+  const stack = (list: Email[], label: string) => list.length > 0 && (
+    <div className="thread" role="group" aria-label={label}>
+      {list.map((m) => <ThreadItem key={m.id} backend={backend} email={m} onOpen={() => onSelect(m)} onRead={onRead && (() => onRead(m))} />)}
+    </div>
+  );
+  const many = `${email.to},${email.cc}`.split(",").filter((x) => x.trim()).length > 1;
+
   return (
+    <>
     <div className="reader-scroll">
       <div className="print-only">
         <h1>{email.subject || t("(tanpa subjek)")}</h1>
@@ -61,6 +73,7 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded, onS
         <pre style={{ whiteSpace: "pre-wrap" }}>{content?.text || email.preview}</pre>
       </div>
       <h1 className="subject">{email.subject || t("(tanpa subjek)")}</h1>
+      {stack(earlier, t("Email sebelumnya dalam percakapan ini"))}
       <div className="sender">
         <Avatar name={email.fromName || email.fromEmail} size={40} />
         <div className="sender-main">
@@ -203,16 +216,15 @@ export function Reader({ backend, email, thread, onSelect, onStar, onLoaded, onS
         <ImagePreview preview={preview.data} name={preview.name} onClose={() => setPreview(null)}
           onDownload={() => { backend.saveAttachment(email.id, preview.blobId).then((p) => setNote(t("Disimpan di {p}", { p }))).catch((e) => setNote(String(e))); setPreview(null); }} />
       )}
-      {thread.length > 1 && (
-        <div className="thread">
-          <h3>{t("Dalam percakapan ini")}</h3>
-          {thread.filter((m) => m.id !== email.id).map((m) => (
-            <button key={m.id} onClick={() => onSelect(m)}>
-              <Avatar name={m.fromName} size={24} /><b>{m.fromName}</b><span>{m.preview}</span><time>{shortTime(m.receivedAt)}</time>
-            </button>
-          ))}
-        </div>
-      )}
+      {stack(later, t("Balasan dalam percakapan ini"))}
     </div>
+    {onReply && (
+      <div className="reply-bar">
+        <button className="reply-main" onClick={onReply}><IconArrowBackUp size={16} /><span>{t("Balas ke {name}", { name: email.fromName || email.fromEmail })}</span></button>
+        {onReplyAll && many && <button className="btn-line" onClick={onReplyAll}><IconArrowBackUpDouble size={16} /> {t("Balas semua")}</button>}
+        {onForward && <button className="btn-line" onClick={onForward}><IconArrowForwardUp size={16} /> {t("Teruskan")}</button>}
+      </div>
+    )}
+    </>
   );
 }

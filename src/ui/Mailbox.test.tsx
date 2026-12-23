@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { demoBackend, type Email } from "../data/backend";
 import { Mailbox } from "./Mailbox";
 
@@ -86,7 +86,7 @@ describe("Mailbox, pencarian akun IMAP", () => {
   it("server gagal: hasil dari komputer ini tetap tampil dengan penjelasan", async () => {
     await cari(async () => { throw "Tidak tersambung"; });
     await screen.findByText(/Pencarian di server gagal/);
-    expect(screen.getByText("Penawaran proyek migrasi email")).toBeTruthy();
+    expect(within(screen.getByLabelText("Daftar email")).getByText("Penawaran proyek migrasi email")).toBeTruthy();
     expect(screen.queryByText("Mencari juga di server…")).toBeNull();
   });
 });

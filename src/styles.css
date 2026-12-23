@@ -110,7 +110,7 @@ input, textarea { font: inherit; color: inherit; }
 .search kbd { font-family: inherit; font-size: 11px; color: var(--text-3); }
 .list-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px 10px; }
 .list-head h2 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; }
-.list-head small { display: block; color: var(--text-3); font-size: 12px; margin-top: 2px; }
+.list-head small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 12px; margin-top: 2px; }
 .select { height: 30px; border: 1px solid var(--border); border-radius: 8px; padding: 0 8px; background: var(--surface); color: var(--text); font: inherit; }
 .list-scroll { overflow-y: auto; flex: 1; padding: 0 8px 8px; }
 .card { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 10px; width: 100%; text-align: left; padding: 12px 10px; border-radius: 10px; border-bottom: 1px solid var(--border); }
@@ -244,11 +244,32 @@ input, textarea { font: inherit; color: inherit; }
 .note .link { margin: 0; }
 .links { margin-top: 14px; font-size: 12px; color: var(--text-2); }
 .links button { display: block; color: var(--accent); text-align: left; overflow-wrap: anywhere; padding: 4px 0; }
-.thread { margin-top: 24px; border-top: 1px solid var(--border); }
-.thread h3 { font-size: 12px; color: var(--text-3); margin: 14px 0 6px; }
-.thread button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 4px; border-bottom: 1px solid var(--border); text-align: left; }
-.thread button span:not(.avatar) { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); }
-.thread time { color: var(--text-3); font-size: 12px; }
+/* Percakapan: email lain bertumpuk, dibuka di tempat. */
+.thread { display: flex; flex-direction: column; gap: 8px; margin: 0 0 18px; }
+.sender ~ .thread { margin: 22px 0 0; }
+.thread-item { border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.thread-head { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 12px; text-align: left; color: var(--text-3); }
+.thread-head:hover { background: var(--hover); }
+.thread-head:focus-visible { outline-offset: -2px; }
+.thread-head > svg { flex: none; }
+.thread-text { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; }
+.thread-text b { flex: none; max-width: 45%; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-item.unread .thread-text b { font-weight: 700; }
+.thread-text > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-head time { flex: none; font-size: 12px; }
+.thread-chevron { transition: transform var(--mid) var(--ease); }
+.thread-item.open .thread-chevron { transform: rotate(180deg); }
+.thread-body { display: flex; flex-direction: column; padding: 4px 14px 12px; border-top: 1px solid var(--border); }
+.thread-body .mail-body { width: 100%; height: 160px; border: 0; background: #fff; border-radius: 6px; }
+.thread-body .mail-body.dark { background: #18191c; }
+.thread-full { align-self: flex-start; margin: 8px 0 0; padding: 4px 0; }
+/* Balas selalu terjangkau, sepanjang apa pun emailnya. */
+.reply-bar { flex: none; display: flex; gap: 8px; padding: 12px 28px 14px; border-top: 1px solid var(--border); background: var(--surface); }
+.reply-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--hover); color: var(--text-2); text-align: left; }
+.reply-main:hover { border-color: var(--accent); color: var(--text); }
+.reply-main svg { flex: none; }
+.reply-main span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reply-bar .btn-line { width: auto; flex: none; height: 38px; padding: 0 14px; display: inline-flex; align-items: center; gap: 6px; }
 .outbox { font-size: 12px; border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin-bottom: 10px; max-height: 220px; overflow-y: auto; }
 .outbox div { margin-top: 8px; }
 .outbox span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -268,7 +289,7 @@ input, textarea { font: inherit; color: inherit; }
   padding: 14px 10px 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em;
   text-transform: uppercase; color: var(--text-3);
 }
-.list-scroll > .card-wrap:first-child .date-head { padding-top: 4px; }
+.list-scroll > .card-wrap:first-child .date-head { padding-top: 6px; }
 
 /* Dialog pengaturan */
 .overlay { position: fixed; inset: 0; z-index: 30; background: rgba(0, 0, 0, 0.35); display: grid; place-items: center; padding: 24px; }
@@ -381,7 +402,6 @@ input, textarea { font: inherit; color: inherit; }
 .card:hover .pick, .list-scroll:has(.card.checked) .pick { display: flex; }
 .pick input { margin: 0; }
 .nav-item.drop { background: var(--selected); box-shadow: inset 0 0 0 2px var(--accent); }
-.mark-read { display: block; margin: 0 14px 8px; text-align: left; font-size: 12px; }
 .selection-panel { padding: 22px 28px; display: flex; flex-direction: column; gap: 14px; }
 .selection-panel h2 { margin: 0; font-size: 17px; }
 .selection-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -672,8 +692,6 @@ input, textarea { font: inherit; color: inherit; }
 .contact-item small { min-width: 64px; text-align: right; }
 .contact-item .link { margin: 0; line-height: 1; }
 .contact-rows .link, .contact-row .link { margin: 0; }
-/* Select di form kontak: panah sendiri, bukan panah naik-turun bawaan. */
-.contact-row select { appearance: none; -webkit-appearance: none; padding-right: 28px; background-image: linear-gradient(45deg, transparent 50%, var(--text-3) 50%), linear-gradient(135deg, var(--text-3) 50%, transparent 50%); background-position: right 14px center, right 9px center; background-size: 5px 5px; background-repeat: no-repeat; }
 .contact-form-foot .btn-dark { background: var(--accent); color: var(--on-accent); }
 
 /* Menu opsi tampilan daftar email. */

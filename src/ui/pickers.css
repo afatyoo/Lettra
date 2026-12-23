@@ -1,0 +1,42 @@
+/* Dropdown, tanggal, dan jam: satu bentuk di semua layar. :not(#_) membuatnya menang atas aturan per layar. */
+select:not(#_), input:is([type="date"], [type="time"]):not(#_) {
+  appearance: none; -webkit-appearance: none;
+  background-repeat: no-repeat; background-position: right 8px center; background-size: 14px 14px;
+  padding-right: 28px; cursor: pointer; text-overflow: ellipsis;
+}
+select:not(#_) { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23868c96' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); }
+input[type="date"]:not(#_) { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23868c96' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='5' width='16' height='16' rx='2'/%3E%3Cpath d='M16 3v4M8 3v4M4 11h16'/%3E%3C/svg%3E"); }
+input[type="time"]:not(#_) { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23868c96' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 3'/%3E%3C/svg%3E"); }
+input::-webkit-calendar-picker-indicator { display: none; }
+input::-webkit-date-and-time-value { text-align: left; }
+select:disabled, input:is([type="date"], [type="time"]):disabled { cursor: default; }
+select:hover:not(:disabled, #_) { border-color: color-mix(in srgb, var(--text-3) 55%, var(--border)); }
+
+.picker {
+  position: fixed; z-index: 80; box-sizing: border-box; max-width: calc(100vw - 16px); overflow: hidden; color: var(--text); background: var(--surface);
+  border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 36px rgba(0, 0, 0, 0.22); transform-origin: top; animation: menu-in var(--fast) var(--ease) backwards;
+}
+.picker.up { transform-origin: bottom; }
+.picker-list { max-height: 280px; overflow-y: auto; padding: 5px; outline: none; }
+.picker-list > div { display: flex; align-items: center; gap: 14px; min-height: 32px; box-sizing: border-box; padding: 5px 10px; border-radius: 8px; cursor: pointer; white-space: nowrap; }
+.picker-list > div > span { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.picker-list > div > svg { flex: none; color: var(--accent); }
+.picker-list > .at { background: var(--hover); }
+.picker-list > [aria-selected="true"] { font-weight: 600; }
+.picker-list > [aria-disabled="true"] { color: var(--text-3); opacity: 0.6; cursor: default; }
+
+.picker-date { width: 264px; padding: 12px; }
+.picker-head { display: flex; align-items: center; gap: 2px; margin-bottom: 8px; }
+.picker-head b { flex: 1; padding-left: 6px; font-size: 14px; font-weight: 600; }
+.picker-week, .picker-days { display: grid; grid-template-columns: repeat(7, 1fr); justify-items: center; }
+.picker-week { font-size: 11px; color: var(--text-3); margin-bottom: 4px; }
+.picker-days { gap: 2px 0; outline: none; }
+.picker-days button { width: 32px; height: 32px; border-radius: 50%; font-variant-numeric: tabular-nums; }
+.picker-days button:hover { background: var(--hover); }
+.picker-days .out { color: var(--text-3); }
+.picker-days .today { color: var(--accent); font-weight: 700; }
+.picker-days .at { box-shadow: inset 0 0 0 1.5px var(--border); }
+.picker-days:focus .at { box-shadow: inset 0 0 0 2px var(--accent); }
+.picker-days [aria-pressed="true"] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.picker-foot { display: flex; justify-content: space-between; margin-top: 8px; padding: 8px 6px 0; border-top: 1px solid var(--border); }
+.picker-foot .link { margin: 0; }
