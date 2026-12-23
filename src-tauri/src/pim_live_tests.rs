@@ -509,12 +509,24 @@ async fn guest_mail(g: &Active) -> Vec<String> {
 
 /// Sama, untuk server tanpa JMAP. Carbonio tidak menulis jenis undangan di subjek, jadi dibaca dari berkas ICS.
 async fn guest_mail_imap() -> Vec<String> {
-    use futures_util::TryStreamExt;
     let dir = tempfile::tempdir().unwrap();
+    let list = inbox_ics(&guest_imap(dir.path())).await;
+    list.iter().map(|(subject, ics)| {
+        let kind = if ics.contains("METHOD:CANCEL") { "Cancelled" } else if ics.contains("SEQUENCE:0") { "Invitation" } else { "Updated" };
+        format!("{kind}: {subject}")
+    }).collect()
+}
+
+fn guest_imap(dir: &std::path::Path) -> Arc<Active> {
     let server = ServerConf { host: "127.0.0.1".into(), port: port("LETTRA_LIVE_IMAPS_PORT", 1993), security: Security::Tls, username: var("LETTRA_LIVE_GUEST"), pinned_cert: std::env::var("LETTRA_LIVE_CERT").ok() };
     let mail = MailConf { protocol: Protocol::Imap, incoming: server.clone(), smtp: server, pop_delete: false, ews_url: None };
-    let g = for_test(dir.path(), Account { email: var("LETTRA_LIVE_GUEST"), server: http().parse().unwrap(), mail: Some(mail) }, &var("LETTRA_LIVE_PASS"));
-    let mut s = g.imap().await.unwrap();
+    for_test(dir, Account { email: var("LETTRA_LIVE_GUEST"), server: http().parse().unwrap(), mail: Some(mail) }, &var("LETTRA_LIVE_PASS"))
+}
+
+/// Subjek dan isi .ics tiap email undangan di kotak masuk, terlama dulu.
+async fn inbox_ics(a: &Active) -> Vec<(String, String)> {
+    use futures_util::TryStreamExt;
+    let mut s = a.imap().await.unwrap();
     if s.examine("INBOX").await.unwrap().exists == 0 {
         return Vec::new();
     }
@@ -522,8 +534,7 @@ async fn guest_mail_imap() -> Vec<String> {
     list.iter().filter_map(|f| {
         let m = mail_parser::MessageParser::default().parse(f.body()?)?;
         let ics = m.parts.iter().filter_map(|p| p.text_contents()).find(|t| t.starts_with("BEGIN:VCALENDAR"))?;
-        let kind = if ics.contains("METHOD:CANCEL") { "Cancelled" } else if ics.contains("SEQUENCE:0") { "Invitation" } else { "Updated" };
-        Some(format!("{kind}: {}", m.subject().unwrap_or_default()))
+        Some((m.subject().unwrap_or_default().to_string(), ics.replace("\r\n ", "")))
     }).collect()
 }
 
@@ -1043,6 +1054,119 @@ async fn pim_live_undangan_dav() {
         queue_delete(&a, "event_save", "event_delete", serde_json::json!({ "id": e.id, "notify": tell })).unwrap();
         round().await;
         g.expect(if tell { 3 } else { 2 }, if tell { "Cancelled" } else { "Updated" }, kind).await;
+    }
+}
+
+/// Peserta memakai akun IMAP dan menjawab undangan dari emailnya. Penyelenggara dikabari sekali tiap jawaban.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_undangan_dijawab_imap() {
+    use crate::commands::{queue_delete, queue_save};
+    let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, guest) = (imap(d1.path()), guest_imap(d2.path()));
+    for x in [&a, &guest] {
+        crate::dav::configure(x, &http(), "", None).unwrap();
+        crate::dav::restart(x).await.unwrap();
+        assert!(crate::dav_events::invites(x));
+        println!("alamat menurut server: {:?}", x.db.lock().unwrap().meta(crate::imap_invite::MINE).unwrap());
+    }
+    let round = async |x: &Active| {
+        x.db.lock().unwrap().set_meta("dav.round", "0").unwrap();
+        assert_eq!(crate::dav::refresh(x).await, Vec::<String>::new());
+    };
+    let cal = a.db.lock().unwrap().calendars().unwrap().into_iter().find(|c| c.is_default).unwrap().id;
+    // Undangan sudah ditaruh server di kalender, sudah dihapus dari sana, dan satu kejadian dari seri yang dipindah.
+    for kind in ["JAWAB", "HILANG", "SERI"] {
+        let g = Guest::new(kind);
+        let save = async |extra: serde_json::Value| {
+            let mut v = serde_json::to_value(g.input(extra)).unwrap();
+            v["calendarId"] = cal.clone().into();
+            queue_save(&a, "event_save", v).unwrap();
+            round(&a).await;
+            a.db.lock().unwrap().events().unwrap().into_iter().find(|e| e.title == g.tag).unwrap()
+        };
+        let rule = serde_json::json!({ "rules": [{ "frequency": "daily", "interval": 1, "count": 3 }], "recurrence": "replace" });
+        let made = save(if kind == "SERI" { rule } else { serde_json::json!({}) }).await;
+        let uid = made.uid.clone();
+        // Email undangan terbaru di kotak masuk peserta, dibuka seperti di aplikasi.
+        let open = async |n: usize| {
+            for _ in 0..60 {
+                let mut s = guest.imap().await.unwrap();
+                crate::imap::sync(&mut s, &guest.db).await.unwrap();
+                let inbox = guest.db.lock().unwrap().mailbox_by_role("inbox").unwrap().unwrap().id;
+                let list: Vec<_> = guest.db.lock().unwrap().emails_in(&inbox, 500).unwrap().into_iter().filter(|m| m.subject.contains(&g.tag)).collect();
+                if list.len() >= n {
+                    let id = list.into_iter().max_by_key(|m| crate::imap::parse_id(&m.id).unwrap().1).unwrap().id;
+                    let body = crate::imap::body(&mut s, &guest.db, &id).await.unwrap();
+                    drop(s);
+                    let mut cards = crate::imap_invite::cards(&guest, &body.attachments.iter().collect::<Vec<_>>()).await;
+                    assert_eq!(cards.len(), 1, "{:?}", body.attachments);
+                    return cards.remove(0);
+                }
+                drop(s);
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            panic!("{kind}: undangan ke-{n} tidak sampai");
+        };
+        let mut card = open(1).await;
+        if kind == "SERI" {
+            let day = made.start.split('T').next().unwrap().parse::<chrono::NaiveDate>().unwrap() + chrono::Duration::days(1);
+            // Satu kejadian ditulis langsung ke server, seperti dari aplikasi kalender lain.
+            let url = format!("{}{}", http(), made.id);
+            let web = reqwest::Client::new();
+            let auth = |r: reqwest::RequestBuilder| r.basic_auth(var("LETTRA_LIVE_USER"), Some(var("LETTRA_LIVE_PASS")));
+            let text = auth(web.get(&url)).send().await.unwrap().text().await.unwrap();
+            let (from, to) = (text.find("BEGIN:VEVENT").unwrap(), text.rfind("END:VCALENDAR").unwrap());
+            let d = day.format("%Y%m%d");
+            let part: String = text[from..to].split_inclusive('\n').filter(|l| !["RRULE", "DTSTART", "DTEND", "DURATION", "SEQUENCE"].iter().any(|n| l.starts_with(n))).collect::<String>()
+                .replacen("BEGIN:VEVENT\r\n", &format!("BEGIN:VEVENT\r\nRECURRENCE-ID;TZID=Asia/Jakarta:{d}T090000\r\nDTSTART;TZID=Asia/Jakarta:{d}T150000\r\nDTEND;TZID=Asia/Jakarta:{d}T160000\r\nSEQUENCE:1\r\n"), 1);
+            let r = auth(web.put(&url)).header("Content-Type", "text/calendar; charset=utf-8").body(format!("{}{part}{}", &text[..to], &text[to..])).send().await.unwrap();
+            assert!(r.status().is_success(), "{} {}", r.status(), r.text().await.unwrap());
+            card = open(2).await;
+            assert_eq!(card.start_local, format!("{day}T15:00:00"));
+        } else {
+            assert_eq!(card.start_local, made.start);
+        }
+        assert_eq!((card.title.as_str(), card.method.as_str(), card.my_status.as_deref(), card.error.as_deref()), (g.tag.as_str(), "request", Some("needs-action"), None));
+        assert_eq!(card.organizer, var("LETTRA_LIVE_USER"));
+        round(&guest).await;
+        let mine = || guest.db.lock().unwrap().events().unwrap().into_iter().filter(|e| e.uid == uid).collect::<Vec<_>>();
+        println!("{kind}: di kalender peserta sebelum dijawab: {}", mine().len());
+        if kind == "HILANG" {
+            for e in mine() {
+                queue_delete(&guest, "event_save", "event_delete", serde_json::json!({ "id": e.id, "notify": false })).unwrap();
+            }
+            round(&guest).await;
+            assert!(mine().is_empty());
+        }
+        let replies = async || inbox_ics(&a).await.into_iter().filter(|(_, t)| t.contains("METHOD:REPLY") && t.contains(&uid)).count();
+        let part = kind == "SERI";
+        for (n, status) in ["accepted", "declined"].into_iter().enumerate() {
+            let e = crate::imap_invite::respond(&guest, &card.blob_id, status).await.unwrap();
+            assert_eq!(e.title, g.tag);
+            round(&guest).await;
+            round(&guest).await;
+            assert!(guest.db.lock().unwrap().ops().unwrap().is_empty());
+            let now = open(if part { 2 } else { 1 }).await;
+            assert_eq!((now.my_status.as_deref(), now.already_in_calendar), (Some(status), true), "{kind}");
+            assert_eq!(mine().len(), if part { 2 } else { 1 }, "{kind}: {:?}", mine());
+            // Penyelenggara melihat jawabannya.
+            let mut seen = String::new();
+            for _ in 0..40 {
+                round(&a).await;
+                let e = a.db.lock().unwrap().events().unwrap().into_iter().find(|e| e.uid == uid && e.series_part == part).unwrap();
+                seen = e.participants.iter().find(|p| p.email == var("LETTRA_LIVE_GUEST")).map(|p| p.status.clone()).unwrap_or_default();
+                if seen == status && replies().await > n {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            assert_eq!(seen, status, "{kind}: jawaban di kalender penyelenggara");
+            tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+            assert_eq!(replies().await, n + 1, "{kind}: satu kabar tiap jawaban");
+        }
+        queue_delete(&a, "event_save", "event_delete", serde_json::json!({ "id": made.id, "notify": false })).unwrap();
+        round(&a).await;
     }
 }
 

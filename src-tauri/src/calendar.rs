@@ -95,6 +95,9 @@ pub struct Event {
     pub organizer_email: String,
     #[serde(default)]
     pub alerts: Vec<Alert>,
+    /// SEQUENCE dari berkas CalDAV, untuk mengenali undangan yang sudah usang.
+    #[serde(default)]
+    pub sequence: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -419,6 +422,7 @@ pub fn parse_event(v: &Value) -> Event {
         organizer_email: organizer_of(v, &participants),
         alerts: parse_alerts(v, v["duration"].as_str().unwrap_or("PT1H")),
         participants,
+        sequence: 0,
     }
 }
 

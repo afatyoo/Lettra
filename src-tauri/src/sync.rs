@@ -258,6 +258,7 @@ pub fn parse_body(v: &Value) -> Body {
         inline: Default::default(),
         receipt_requested: !receipt.trim().is_empty(),
         unsubscribe,
+        ..Default::default()
     }
 }
 

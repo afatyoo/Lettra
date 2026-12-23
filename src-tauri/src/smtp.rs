@@ -77,6 +77,12 @@ pub fn build(from: Mailbox, o: &Outgoing, files: &[(String, String, Vec<u8>, Opt
         "low" => b = b.raw_header(raw_header("X-Priority", "5".into())),
         _ => {}
     }
+    if !o.calendar.is_empty() {
+        // RFC 6047: jenis balasannya juga ditulis di Content-Type.
+        let reply = SinglePart::builder().header(content_type("text/calendar; method=REPLY; charset=UTF-8")).body(o.calendar.clone());
+        let body = MultiPart::alternative().singlepart(SinglePart::plain(o.text.clone())).singlepart(reply);
+        return b.multipart(body).map_err(|e| Error::Rejected(format!("Email gagal disusun: {e}")));
+    }
     let (inline, attached): (Vec<_>, Vec<_>) = files.iter().partition(|f| f.3.is_some());
     let mut html_part = MultiPart::related().singlepart(SinglePart::html(o.html.clone()));
     for (_, mime, data, cid) in &inline {
