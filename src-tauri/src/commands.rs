@@ -3,7 +3,7 @@ use crate::jmap::Error;
 use crate::ops::{self, Outgoing};
 use crate::calendar::{Calendar, Event, EventInput, Occurrence};
 use crate::contacts::{Contact, ContactInput};
-use crate::store::{Attachment, Email, Mailbox, Store};
+use crate::store::{Attachment, Email, Mailbox};
 use crate::bulk;
 use crate::identity::Identity;
 use crate::labels::{LabelDef, SavedSearch, Unsubscribe};
@@ -2371,7 +2371,7 @@ pub fn settings(state: State<'_, AppState>) -> Result<BTreeMap<String, String>, 
     stored_settings(&db)
 }
 
-fn stored_settings(db: &Store) -> Result<BTreeMap<String, String>, String> {
+fn stored_settings(db: &crate::store::Store) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
     for key in SETTING_KEYS {
         if let Some(value) = db.meta(key)? {
@@ -3377,7 +3377,8 @@ mod pst_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::safe_name;
+    use super::{safe_name, stored_settings};
+    use crate::store::Store;
 
     #[test]
     fn setelan_tersimpan_terbaca_lagi() {

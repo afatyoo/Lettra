@@ -600,7 +600,9 @@ const PAGE_SIZE: usize = 200;
 pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Result<(Vec<crate::store::Email>, bool), Error> {
     let key = format!("ews.sync.{folder}");
     let mut state = db(store).meta(&key)?;
-    let first = state.is_none();
+    let more_key = format!("ews.more.{folder}");
+    // Unduhan awal bisa butuh beberapa putaran; isinya email lama, bukan email masuk.
+    let first = state.is_none() || db(store).meta(&more_key)?.is_some();
     let found = found_ids(&db(store), folder)?;
     let pending: HashSet<String> = db(store).ops()?.iter().filter_map(|o| o.payload["id"].as_str().map(str::to_string)).collect();
     let mut fresh = Vec::new();
@@ -642,7 +644,15 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
         }
         {
             let mut st = db(store);
-            let mut changed = upserts.clone();
+            for m in upserts.iter_mut() {
+                let old = st.email(&m.id)?;
+                if m.unread && (old.is_none() || found.contains(&m.id)) {
+                    fresh.push(m.clone());
+                }
+                // Label Lettra tidak dikenal Exchange.
+                m.keywords.extend(old.into_iter().flat_map(|o| o.keywords).filter(|k| k.starts_with("$label-")));
+            }
+            let mut changed = upserts;
             for (id, read) in reads {
                 if pending.contains(&id) {
                     continue;
@@ -659,7 +669,6 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
             st.upsert_emails(&changed)?;
             st.delete_emails(&deletes)?;
         }
-        fresh.extend(upserts.into_iter().filter(|m| m.unread));
         let new_state = root.find("SyncState").map(|n| n.text.trim().to_string()).filter(|s| !s.is_empty());
         if let Some(ns) = &new_state {
             db(store).set_meta(&key, ns)?;
@@ -671,6 +680,11 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
             break;
         }
         more = true;
+    }
+    if more {
+        db(store).set_meta(&more_key, "1")?;
+    } else {
+        db(store).remove_meta(&more_key)?;
     }
     if !more && !found.is_empty() {
         settle_found(ews, store, folder, &found).await?;
@@ -699,13 +713,7 @@ pub async fn sync(ews: &Ews, store: &crate::sync::Db) -> Result<(Vec<crate::stor
         match sync_folder(ews, store, &b.id).await {
             Ok((new, m)) => {
                 fresh.extend(new);
-                let k = format!("ews.more.{}", b.id);
-                if m {
-                    db(store).set_meta(&k, "1")?;
-                    more = true;
-                } else {
-                    db(store).remove_meta(&k)?;
-                }
+                more |= m;
             }
             Err(Error::Rejected(_)) => {}
             Err(e) => return Err(e),

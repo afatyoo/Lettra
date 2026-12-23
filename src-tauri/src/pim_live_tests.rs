@@ -1234,3 +1234,28 @@ async fn pim_live_ews_cari_di_server() {
     run(a.clone()).await;
     s.delete(BOX).await.unwrap();
 }
+
+/// Email Exchange yang berubah di server tetap berlabel dan tidak dianggap email masuk.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_ews_label_tetap() {
+    let (de, di) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, other) = (ews(de.path()), imap(di.path()));
+    let tag = format!("Berlabel {}", chrono::Utc::now().timestamp_millis());
+    let run = || async { crate::ews::sync(&a.ews().unwrap(), &a.db).await.unwrap().0 };
+    let mine = |list: Vec<crate::store::Email>| list.into_iter().filter(|m| m.subject == tag).count();
+    run().await;
+    let mut s = other.imap().await.unwrap();
+    s.append("INBOX", None, None, format!("From: a@lettra.test\r\nSubject: {tag}\r\nMessage-ID: <{}@lettra.test>\r\n\r\nisi\r\n", tag.replace(' ', "")).into_bytes()).await.unwrap();
+    assert_eq!(mine(run().await), 1, "email masuk diberitahukan");
+    let get = || a.db.lock().unwrap().recent(500).unwrap().into_iter().find(|m| m.subject == tag).unwrap();
+    let id = get().id;
+    a.db.lock().unwrap().set_keyword(&id, "$label-proyek", true).unwrap();
+    crate::ews::set_flags(&a.ews().unwrap(), std::slice::from_ref(&id), "flag", true).await.unwrap();
+    // Bintang tidak mengubah jumlah email, jadi foldernya disinkron langsung.
+    let folder = get().mailbox_ids[0].clone();
+    let (fresh, _) = crate::ews::sync_folder(&a.ews().unwrap(), &a.db, &folder).await.unwrap();
+    assert_eq!(mine(fresh), 0, "perubahan bukan email masuk");
+    let m = get();
+    assert!(m.keywords.iter().any(|k| k == "$flagged") && m.keywords.iter().any(|k| k == "$label-proyek"), "{:?}", m.keywords);
+}
