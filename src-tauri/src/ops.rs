@@ -55,29 +55,6 @@ pub struct Outgoing {
     pub reply_to: String,
 }
 
-/// Amplop pengiriman dengan penundaan (parameter HOLDFOR).
-pub fn build_envelope(from: &str, recipients: &[String], hold: u32) -> Option<Value> {
-    if hold == 0 {
-        return None;
-    }
-    let mut seen = std::collections::HashSet::new();
-    let mut rcpt = Vec::new();
-    for address in recipients {
-        let key = address.trim().to_lowercase();
-        if key.is_empty() || !seen.insert(key) {
-            continue;
-        }
-        rcpt.push(json!({ "email": address.trim() }));
-    }
-    if rcpt.is_empty() {
-        return None;
-    }
-    Some(json!({
-        "mailFrom": { "email": from, "parameters": { "HOLDFOR": hold.to_string() } },
-        "rcptTo": rcpt,
-    }))
-}
-
 /// Header tambahan: permintaan tanda baca dan prioritas.
 pub fn extra_headers(request_receipt: bool, priority: &str, identity_email: &str) -> Value {
     let mut map = serde_json::Map::new();
@@ -384,69 +361,58 @@ async fn send(s: &Session, store: &Db, o: &Outgoing) -> Result<(), Error> {
     if let Some(sent) = &sent {
         done["mailboxIds"] = json!({ (sent.as_str()): true });
     }
-    // Amplop hanya perlu kalau pengiriman ditunda.
-    let recipients: Vec<String> = [&o.to, &o.cc, &o.bcc]
-        .iter()
-        .flat_map(|list| list.split([',', ';']))
-        .map(|item| match item.rsplit_once('<') {
-            Some((_, email)) => email.trim_end_matches('>').trim().to_string(),
-            None => item.trim().to_string(),
-        })
-        .filter(|email| !email.is_empty())
-        .collect();
-    let envelope = build_envelope(&identity_email, &recipients, o.hold_seconds);
-    let mut submission = json!({ "emailId": email_id, "identityId": identity_id });
-    if let Some(env) = &envelope {
-        submission["envelope"] = env.clone();
-    }
     let r = s.call("EmailSubmission/set", json!({
-        "create": { "s": submission },
+        "create": { "s": { "emailId": email_id, "identityId": identity_id } },
         "onSuccessUpdateEmail": { "#s": done },
     })).await?;
-    rejected(&r, "notCreated", "s")?;
-
-    if envelope.is_some() {
-        let submission_id = r["created"]["s"]["id"].as_str().unwrap_or_default().to_string();
-        let send_at = chrono::Utc::now() + chrono::Duration::seconds(o.hold_seconds as i64);
-        let record = json!({
-            "submissionId": submission_id,
-            "emailId": email_id,
-            "sendAt": send_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-            "subject": o.subject,
-        });
-        db(store).set_meta("lastHeldSubmission", &record.to_string())?;
-    }
-    Ok(())
+    rejected(&r, "notCreated", "s")
 }
 
-/// Batalkan pengiriman tertunda terakhir, lalu kembalikan email ke folder Draft.
-pub async fn undo_held(s: &Session, store: &Db) -> Result<String, Error> {
-    let raw = db(store).meta("lastHeldSubmission")?.ok_or_else(|| Error::Rejected("Tidak ada pengiriman yang bisa dibatalkan".into()))?;
-    let record: Value = serde_json::from_str(&raw).map_err(|e| Error::Rejected(e.to_string()))?;
-    let submission_id = record["submissionId"].as_str().unwrap_or_default().to_string();
-    let email_id = record["emailId"].as_str().unwrap_or_default().to_string();
+/// Sisa waktu tunda kirim. `None` berarti sudah boleh dikirim.
+pub fn held_for(op: &Op) -> Option<std::time::Duration> {
+    let after = chrono::DateTime::parse_from_rfc3339(op.payload["sendAfter"].as_str()?).ok()?;
+    (after.to_utc() - chrono::Utc::now()).to_std().ok()
+}
 
-    let get = s.call("EmailSubmission/get", json!({ "ids": [submission_id] })).await?;
-    let status = get["list"].get(0).and_then(|x| x["undoStatus"].as_str()).unwrap_or_default().to_string();
-    if status != "pending" {
-        return Err(Error::Rejected("Email sudah terkirim dan tidak bisa dibatalkan.".into()));
-    }
-    s.call("EmailSubmission/set", json!({ "update": { submission_id: { "undoStatus": "canceled" } } })).await?;
+/// Antrean yang boleh dijalankan sekarang: tanpa email yang masih ditunda, dan tanpa email yang
+/// ditolak atau dibatalkan (menunggu pengguna). Dibaca dengan store terkunci, jadi email yang
+/// masih bisa dibatalkan tidak mungkin ikut terkirim di putaran ini.
+pub fn ready(st: &Store) -> Result<Vec<Op>, String> {
+    Ok(st.ops()?.into_iter().filter(|o| o.kind != "send" || (o.error.is_none() && held_for(o).is_none())).collect())
+}
 
-    let (drafts, sent) = {
-        let st = db(store);
-        (st.mailbox_by_role("drafts")?.map(|m| m.id), st.mailbox_by_role("sent")?.map(|m| m.id))
-    };
-    let mut patch = json!({ "keywords/$draft": true });
-    if let Some(sent_id) = &sent {
-        patch[format!("mailboxIds/{sent_id}")] = Value::Null;
+/// Masukkan email ke antrean, ditahan dulu selama `hold_seconds`. Mengembalikan id antreannya.
+pub fn queue_send(st: &Store, account: &str, mut message: Outgoing) -> Result<i64, String> {
+    let domain = account.split('@').nth(1).unwrap_or("lettra.local");
+    message.message_id = format!("{}@{domain}", crate::auth::pkce::random_token());
+    let original = std::mem::take(&mut message.html);
+    message.html = crate::sanitize::clean(&original, true);
+    let mut payload = serde_json::to_value(&message).map_err(|e| e.to_string())?;
+    payload["account"] = json!(account);
+    // Penanda tanda tangan hilang saat dibersihkan, padahal dipakai kalau email dibuka lagi.
+    payload["draftHtml"] = json!(original);
+    if message.hold_seconds > 0 {
+        let at = chrono::Utc::now() + chrono::Duration::seconds(message.hold_seconds as i64);
+        payload["sendAfter"] = json!(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
     }
-    if let Some(draft_id) = &drafts {
-        patch[format!("mailboxIds/{draft_id}")] = json!(true);
+    st.push_op("send", &payload)
+}
+
+/// Hentikan email di antrean dan kembalikan isinya untuk jendela tulis. Emailnya tetap di Kotak Keluar
+/// sampai jendela tulis terbuka, supaya tidak hilang kalau aplikasi tertutup di antaranya.
+pub fn cancel_send(st: &Store, id: i64) -> Result<Value, String> {
+    let op = st.ops()?.into_iter().find(|o| o.id == id && o.kind == "send").ok_or("Email sudah terkirim dan tidak bisa dibatalkan")?;
+    if op.error.is_none() {
+        if held_for(&op).is_none() {
+            return Err("Email sudah mulai dikirim dan tidak bisa dibatalkan".into());
+        }
+        st.set_op_error(id, "Pengiriman dibatalkan")?;
     }
-    s.call("Email/set", json!({ "update": { email_id.clone(): patch } })).await?;
-    db(store).remove_meta("lastHeldSubmission")?;
-    Ok(email_id)
+    let mut message = op.payload;
+    if message["draftHtml"].is_string() {
+        message["html"] = message["draftHtml"].take();
+    }
+    Ok(message)
 }
 
 /// Memeriksa jawaban `MDN/send`: ada entri di `notSent` berarti server menolak.
@@ -608,7 +574,7 @@ pub(crate) fn subject_of(store: &Db, id: &str) -> String {
 /// yang sudah dihapus di server dibuang. Aksi yang ditolak dibatalkan; email gagal kirim
 /// tetap di Kotak Keluar. Mengembalikan pesan untuk pengguna.
 pub async fn flush(s: &Session, store: &Db) -> Result<Vec<String>, Error> {
-    let mut queued = db(store).ops()?;
+    let mut queued = ready(&db(store))?;
     if queued.is_empty() {
         return Ok(Vec::new());
     }
@@ -629,10 +595,6 @@ pub async fn flush(s: &Session, store: &Db) -> Result<Vec<String>, Error> {
     // Satu email cukup satu pesan, walau ada beberapa aksi atasnya.
     let mut reported = std::collections::HashSet::new();
     for op in queued {
-        // Email yang sudah ditolak menunggu pengguna: kirim ulang atau buang.
-        if op.kind == "send" && op.error.is_some() {
-            continue;
-        }
         let id = op.payload["id"].as_str().unwrap_or_default();
         if EMAIL_KINDS.contains(&op.kind.as_str()) && gone.contains(id) {
             // Menghapus email yang sudah tidak ada berarti tujuannya sudah tercapai.
@@ -704,6 +666,34 @@ mod tests {
         assert_eq!(summary(&["a".into(), "b".into(), "c".into()]).unwrap(), "a (dan 2 lainnya)");
     }
     use crate::store::Email;
+
+    #[test]
+    fn tunda_dan_urungkan_kirim() {
+        let st = Store::memory().unwrap();
+        let mail = |subject: &str, hold: u32| Outgoing { to: "budi@x.test".into(), subject: subject.into(), html: "<p>Isi</p><div data-signature>Uji</div>".into(), hold_seconds: hold, ..Default::default() };
+        let a = queue_send(&st, "uji@x.test", mail("A", 10)).unwrap();
+        let b = queue_send(&st, "uji@x.test", mail("B", 10)).unwrap();
+        let c = queue_send(&st, "uji@x.test", mail("C", 0)).unwrap();
+        let ids = || ready(&st).unwrap().iter().map(|o| o.id).collect::<Vec<_>>();
+        assert_eq!(ids(), [c], "yang ditunda belum boleh dikirim");
+
+        // Yang batal hanya yang ditunjuk, isinya utuh, dan tetap tersimpan sampai dibuang.
+        let back = cancel_send(&st, a).unwrap();
+        assert_eq!((back["subject"].as_str(), back["html"].as_str()), (Some("A"), Some("<p>Isi</p><div data-signature>Uji</div>")));
+        assert_eq!(st.ops().unwrap().len(), 3);
+        assert_eq!(cancel_send(&st, a).unwrap()["subject"], "A");
+
+        // Waktunya habis: B dikirim dan tidak bisa dibatalkan lagi, A tidak ikut.
+        for op in st.ops().unwrap() {
+            let mut p = op.payload.clone();
+            p["sendAfter"] = json!("2020-01-01T00:00:00Z");
+            st.set_op_payload(op.id, &p).unwrap();
+        }
+        assert_eq!(ids(), [b, c]);
+        assert!(cancel_send(&st, b).unwrap_err().contains("mulai dikirim"));
+        st.delete_op(b).unwrap();
+        assert!(cancel_send(&st, b).unwrap_err().contains("sudah terkirim"));
+    }
 
     #[test]
     fn alamat() {

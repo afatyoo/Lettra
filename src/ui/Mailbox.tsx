@@ -5,7 +5,7 @@ import {
   IconArrowLeft, IconSquareCheck, IconNotes,
 } from "@tabler/icons-react";
 import type { AccountInfo, Backend, Capabilities, Email, LabelDef, Opened, SavedSearch, Snapshot, Status, View } from "../data/backend";
-import { Composer, draftKey, emptyDraft, escapeHtml, type Draft } from "./Composer";
+import { Composer, draftKey, draftServerKey, emptyDraft, escapeHtml, type Draft } from "./Composer";
 import { Avatar, Reader } from "./Reader";
 import { Contacts } from "./Contacts";
 import { Tasks } from "./Tasks";
@@ -20,7 +20,7 @@ import { LabelMenu } from "./LabelMenu";
 import { AdvancedSearch } from "./AdvancedSearch";
 import { chips as searchChips, formatSearch, parseSearch } from "./searchQuery";
 import { readableTextColor } from "./labels";
-import { draftFromMailto } from "./drafts";
+import { draftFromMailto, draftFromOutgoing } from "./drafts";
 import { planOpenEmail } from "./openEmail";
 import { SettingsDialog } from "./SettingsDialog";
 import { parseLibrary, signatureBlock, signatureFor, type SignatureLibrary } from "./signatures";
@@ -92,6 +92,10 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const [folderError, setFolderError] = useState("");
   const [selection, setSelection] = useState<Selection>(clearSelection());
   const [toast, setToast] = useState<{ text: string; undo?: () => void } | null>(null);
+  // Email yang masih bisa dibatalkan pengirimannya.
+  const [held, setHeld] = useState<{ id: number; subject: string; until: number }[]>([]);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const [menu, setMenu] = useState<{ x: number; y: number; email: Email } | null>(null);
   const [folderMenu, setFolderMenu] = useState<{ x: number; y: number; id: string; name: string } | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -438,6 +442,24 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
     const saved = localStorage.getItem(draftKey(backend.account));
     setDraft(saved ? JSON.parse(saved) : { ...emptyDraft, html: signatureHtml() });
   }
+  const dropHeld = (id: number) => setHeld((old) => old.filter((h) => h.id !== id));
+  /** Hentikan pengiriman, lalu buka lagi emailnya di jendela tulis. */
+  async function reopenSend(id: number) {
+    dropHeld(id);
+    try {
+      const message = await backend.undoSend(id);
+      if (draftRef.current) {
+        setToast({ text: t("Email tidak dikirim. Tutup dulu jendela tulis, lalu pilih Ubah di Kotak Keluar.") });
+        return;
+      }
+      // Draft lain yang tersimpan di server tidak boleh tertimpa email ini.
+      localStorage.removeItem(draftServerKey(backend.account));
+      setDraft(draftFromOutgoing(message));
+      backend.outbox(id, false).catch(fail);
+    } catch (e) {
+      setToast({ text: errorText(e) });
+    }
+  }
   function quoted(m: Email) {
     const text = content?.text || m.preview;
     return `<p><br></p><p>Pada ${escapeHtml(longTime(m.receivedAt))}, ${escapeHtml(m.fromName)} menulis:</p><blockquote>${escapeHtml(text).replace(/\n/g, "<br>")}</blockquote>`;
@@ -683,7 +705,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
                   <span title={o.to}>{o.kind === "kontak" ? t("Kontak: ") : o.kind === "acara" ? t("Acara: ") : ""}{(o.kind && o.kind !== "email" ? translateRust(o.subject) : o.subject) || (o.kind && o.kind !== "email" ? t("(tanpa nama)") : t("(tanpa subjek)"))}</span>
                   <small>{o.error ? translateRust(o.error) : t("Menunggu dikirim")}</small>
                   {o.error && <button className="link" onClick={() => backend.outbox(o.id, true).catch(fail)}>{t("Coba lagi")}</button>}
-                  <button className="link" onClick={() => backend.outbox(o.id, false).catch(fail)}>{t("Buang")}</button>
+                  {o.error && o.kind === "email" && <button className="link" onClick={() => void reopenSend(o.id)}>{t("Ubah")}</button>}
+                  <button className="link" onClick={() => { dropHeld(o.id); backend.outbox(o.id, false).catch(fail); }}>{t("Buang")}</button>
                 </div>
               ))}
             </div>
@@ -956,7 +979,13 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
           onApply={(q) => { setQuery(q); setAdvOpen(false); }} onClose={() => setAdvOpen(false)} />
       )}
 
-      {toast && <Toast message={toast.text} actionLabel={toast.undo ? t("Urungkan") : undefined} onAction={toast.undo} onDone={() => setToast(null)} />}
+      <div className="toasts">
+        {held.map((h) => (
+          <Toast key={h.id} message={t("Mengirim: {subject}", { subject: h.subject || t("(tanpa subjek)") })} until={h.until}
+            actionLabel={t("Urungkan")} onAction={() => void reopenSend(h.id)} onDone={() => dropHeld(h.id)} />
+        ))}
+        {toast && <Toast message={toast.text} actionLabel={toast.undo ? t("Urungkan") : undefined} onAction={toast.undo} onDone={() => setToast(null)} />}
+      </div>
 
       {menu && (
         <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)} items={[
@@ -1034,7 +1063,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
           )}
         </div>
       )}
-      {draft && <Composer key={draft.subject + draft.to + draft.inReplyTo} draft={draft} backend={backend} library={sigLib} addresses={data.addresses} onClose={() => setDraft(null)} />}
+      {draft && <Composer key={draft.subject + draft.to + draft.inReplyTo} draft={draft} backend={backend} library={sigLib} addresses={data.addresses} onClose={() => setDraft(null)} onHeld={(id, subject, until) => setHeld((old) => [...old, { id, subject, until }])} />}
     </div>
   );
 }

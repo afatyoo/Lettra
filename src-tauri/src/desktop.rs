@@ -163,7 +163,7 @@ pub fn validate_setting(key: &str, value: &str) -> Result<bool, String> {
         "density" => &["comfortable", "compact"],
         "syncMinutes" => &["0", "1", "5", "15", "30"],
         "notifications" | "notifyInboxOnly" | "hideOnClose" => &["on", "off"],
-        "signature" | "holdSeconds" => return Ok(false),
+        "holdSeconds" => &["0", "10", "20", "30", "60"],
         _ => return Ok(false),
     };
     if daftar.contains(&value) {

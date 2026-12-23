@@ -1,16 +1,21 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { t } from "../i18n";
 
-export function Toast({ message, actionLabel, onAction, onDone }: {
+export function Toast({ message, actionLabel, onAction, onDone, until }: {
   message: string;
   actionLabel?: string;
   onAction?: () => void;
   onDone: () => void;
+  /** Kapan toast hilang (epoch ms). Kosong: 6 detik setelah muncul. */
+  until?: number;
 }) {
+  // Induk sering digambar ulang; waktunya tidak boleh ikut mulai dari awal.
+  const done = useRef(onDone);
+  done.current = onDone;
   useEffect(() => {
-    const timer = setTimeout(onDone, 6000);
+    const timer = setTimeout(() => done.current(), until ? until - Date.now() : 6000);
     return () => clearTimeout(timer);
-  }, [message, onDone]);
+  }, [message, until]);
 
   return (
     <div className="toast" role="status" aria-live="polite">

@@ -958,7 +958,7 @@ pub async fn import_batch(ews: &Ews, folder: &str, list: &[crate::pst::PstMail])
 
 /// Kirim antrean aksi dan email keluar.
 pub async fn flush(ews: &Ews, store: &crate::sync::Db) -> Result<Vec<String>, Error> {
-    let mut queued = db(store).ops()?;
+    let mut queued = crate::ops::ready(&db(store))?;
     if queued.is_empty() {
         return Ok(Vec::new());
     }
@@ -972,9 +972,6 @@ pub async fn flush(ews: &Ews, store: &crate::sync::Db) -> Result<Vec<String>, Er
     queued.retain(|o| !stale.contains(&o.id));
     let mut problems = Vec::new();
     for op in queued {
-        if op.kind == "send" && (op.error.is_some() || !crate::imap::due(&op)) {
-            continue;
-        }
         let id = op.payload["id"].as_str().unwrap_or_default().to_string();
         let result = if op.kind == "send" {
             send_queued(ews, store, &op).await
