@@ -1465,6 +1465,7 @@ pub fn label_save(state: State<'_, AppState>, name: String, color: String) -> Re
     if list.len() >= labels::max_labels() {
         return Err(format!("Paling banyak {} label", labels::max_labels()));
     }
+    labels::check_name_free(&name, list.iter())?;
     let slug = labels::unique_slug(&name, &list)?;
     let def = LabelDef { id: slug, name: name.trim().to_string(), color };
     list.push(def.clone());
@@ -1476,15 +1477,7 @@ pub fn label_save(state: State<'_, AppState>, name: String, color: String) -> Re
 pub fn label_rename(state: State<'_, AppState>, slug: String, name: String, color: Option<String>) -> Result<LabelDef, String> {
     let a = active(&state)?;
     let mut list = labels_of(&a);
-    let existing = list.iter().find(|l| l.id == slug).cloned().ok_or("Label tidak ada")?;
-    let warna = color.unwrap_or(existing.color);
-    labels::validate_label(&name, &warna)?;
-    let updated = LabelDef { id: existing.id, name: name.trim().to_string(), color: warna };
-    for item in list.iter_mut() {
-        if item.id == slug {
-            *item = updated.clone();
-        }
-    }
+    let updated = labels::rename(&mut list, &slug, &name, color)?;
     write_labels(&a, &list)?;
     Ok(updated)
 }
@@ -1492,11 +1485,10 @@ pub fn label_rename(state: State<'_, AppState>, slug: String, name: String, colo
 #[tauri::command]
 pub async fn label_delete(app: AppHandle, state: State<'_, AppState>, slug: String) -> Result<(), String> {
     let a = active(&state)?;
-    let mut list = labels_of(&a);
-    list.retain(|l| l.id != slug);
-    write_labels(&a, &list)?;
-    // Bersihkan keyword di server, lalu di cache.
-    {
+    // Emailnya dibersihkan dulu: kalau gagal, labelnya masih ada dan bisa dicoba lagi.
+    if a.mail().is_some() {
+        labels::remove_from_emails(&mut a.db.lock().unwrap_or_else(|p| p.into_inner()), &slug)?;
+    } else {
         let s = a.session().await?;
         let key = format!("$label-{slug}");
         let r = s.call("Email/query", json!({ "filter": { "hasKeyword": key }, "limit": 1000 })).await?;
@@ -1509,13 +1501,18 @@ pub async fn label_delete(app: AppHandle, state: State<'_, AppState>, slug: Stri
                 s.call("Email/set", json!({ "update": update })).await.ok();
             }
         }
+        let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+        for mail in db.emails_with_keyword(&slug, 5000)? {
+            let _ = db.set_keyword(&mail.id, &format!("$label-{slug}"), false);
+        }
     }
-    let a2 = active(&state)?;
-    let cached: Vec<Email> = a2.db.lock().unwrap_or_else(|p| p.into_inner()).emails_with_keyword(&slug, 5000)?;
-    for mail in cached {
-        let _ = a2.db.lock().unwrap_or_else(|p| p.into_inner()).set_keyword(&mail.id, &format!("$label-{slug}"), false);
-    }
+    let mut list = labels_of(&a);
+    list.retain(|l| l.id != slug);
+    write_labels(&a, &list)?;
     let _ = app.emit("changed", ());
+    if a.mail().is_some() {
+        kick(&app, a);
+    }
     Ok(())
 }
 

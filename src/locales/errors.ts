@@ -156,6 +156,7 @@ export const RUST_EN: [string, string][] = [
   ["Server tidak mendukung aturan di server.", "The server does not support server rules."],
   ["Paling banyak {n} label", "At most {n} labels"],
   ["Label tidak ada", "Label not found"],
+  ["Label ini sudah ada", "This label already exists"],
   ["Nama pencarian 1 sampai 40 karakter", "Search name must be 1 to 40 characters"],
   ["Isi pencarian masih kosong", "The search is empty"],
   ["Paling banyak 20 pencarian tersimpan", "At most 20 saved searches"],

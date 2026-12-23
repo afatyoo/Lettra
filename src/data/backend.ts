@@ -365,6 +365,9 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     { id: "proyek", name: "Proyek", color: "#4f6bed" },
     { id: "penting", name: "Penting", color: "#d1435b" },
   ];
+  const checkDemoLabel = (name: string, slug?: string) => {
+    if (demoLabels.some((l) => l.id !== slug && l.name.toLowerCase() === name.trim().toLowerCase())) throw t("Label ini sudah ada");
+  };
   let demoSaved: SavedSearch[] = [];
   let demoRules: Rule[] = [
     { id: "r1", name: "Dari bos", enabled: true, matchAll: true, conditions: [{ field: "from", op: "contains", value: "bos@contoh.test" }], actions: [{ kind: "flag" }], stop: false },
@@ -635,6 +638,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     },
     async labelList() { return demoLabels; },
     async labelSave(name, color) {
+      checkDemoLabel(name);
       const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "label";
       const def = { id: slug, name, color };
       demoLabels = [...demoLabels, def];
@@ -642,6 +646,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
       return def;
     },
     async labelRename(slug, name, color) {
+      checkDemoLabel(name, slug);
       const def = demoLabels.find((l) => l.id === slug)!;
       const updated = { ...def, name, color: color ?? def.color };
       demoLabels = demoLabels.map((l) => (l.id === slug ? updated : l));

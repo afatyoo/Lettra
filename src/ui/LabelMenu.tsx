@@ -3,6 +3,17 @@ import { LABEL_COLORS, readableTextColor } from "./labels";
 import type { LabelDef } from "../data/backend";
 import { t } from "../i18n";
 
+export function LabelColors({ value, onChange }: { value: string; onChange: (color: string) => void }) {
+  return (
+    <div className="label-colors">
+      {LABEL_COLORS.map((c) => (
+        <button key={c} className={`swatch ${c === value ? "on" : ""}`} style={{ background: c }}
+          aria-label={t("Warna {c}", { c })} aria-pressed={c === value} onClick={() => onChange(c)} />
+      ))}
+    </div>
+  );
+}
+
 export function LabelMenu({ labels, selected, onToggle, onCreate, onClose }: {
   labels: LabelDef[];
   selected: string[];
@@ -48,12 +59,7 @@ export function LabelMenu({ labels, selected, onToggle, onCreate, onClose }: {
       {creating ? (
         <div className="label-new">
           <input autoFocus aria-label={t("Nama label baru")} value={name} onChange={(e) => { setName(e.target.value); setError(""); }} />
-          <div className="label-colors">
-            {LABEL_COLORS.map((c) => (
-              <button key={c} className={`swatch ${c === color ? "on" : ""}`} style={{ background: c }}
-                aria-label={t("Warna {c}", { c })} onClick={() => setColor(c)} />
-            ))}
-          </div>
+          <LabelColors value={color} onChange={setColor} />
           {error && <p className="error" role="alert">{error}</p>}
           <div className="row">
             <button className="btn-dark inline" onClick={() => void simpan()}>{t("Simpan")}</button>

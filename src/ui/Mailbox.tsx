@@ -17,6 +17,7 @@ import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { clear as clearSelection, prune, range, selectAll, toggle, type Selection } from "./selection";
 import { shortcutAction } from "./shortcuts";
 import { LabelMenu } from "./LabelMenu";
+import { LabelRow } from "./LabelRow";
 import { AdvancedSearch } from "./AdvancedSearch";
 import { chips as searchChips, formatSearch, parseSearch } from "./searchQuery";
 import { readableTextColor } from "./labels";
@@ -541,7 +542,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   }
 
   const name = backend.account.split("@")[0].replace(/^\w/, (c) => c.toUpperCase());
-  const title = query ? t("Hasil pencarian") : view.starred ? t("Berbintang") : view.label ? backend.labels.find((l) => l.id === view.label)?.name : current ? folderName(current) : t("Kotak Masuk");
+  const searched = parseSearch(query);
+  const title = query ? t("Hasil pencarian") : view.starred ? t("Berbintang") : view.label ? labelDefs.find((l) => l.id === view.label)?.name : current ? folderName(current) : t("Kotak Masuk");
   const outboxCount = data.outbox.length;
 
   // Penanda rel mengikuti tombol yang aktif. Kalender dan Kontak bisa muncul belakangan dan menggeser yang di bawahnya.
@@ -645,14 +647,17 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
           <button className="icon-btn" aria-label={t("Label baru")} onClick={() => setLabelMenu(true)}><IconPlus size={14} /></button>
         </div>
         {labelDefs.map((l) => (
-          <div key={l.id} className="saved-search">
-            <button className={`nav-item ${section === "mail" && view.label === l.id && !query ? "active" : ""}`} title={l.name}
-              onClick={() => go({ mailbox: null, label: l.id })}>
-              <IconBookmark size={17} style={{ color: l.color }} /> <span>{l.name}</span>
-            </button>
-            <button className="icon-btn" aria-label={t("Hapus label {name}", { name: l.name })}
-              onClick={() => backend.labelDelete(l.id).then(() => setLabelDefs((old) => old.filter((x) => x.id !== l.id))).catch(fail)}>×</button>
-          </div>
+          <LabelRow key={l.id} label={l} active={section === "mail" && view.label === l.id && !query}
+            onOpen={() => go({ mailbox: null, label: l.id })}
+            onSave={async (name, color) => {
+              const saved = await backend.labelRename(l.id, name, color);
+              setLabelDefs((old) => old.map((x) => (x.id === l.id ? saved : x)));
+            }}
+            onDelete={async () => {
+              await backend.labelDelete(l.id);
+              setLabelDefs((old) => old.filter((x) => x.id !== l.id));
+              if (view.label === l.id) go({ mailbox: null });
+            }} />
         ))}
         {saved.length > 0 && <div className="section">{t("Pencarian tersimpan")}</div>}
         {saved.map((item) => (
@@ -917,7 +922,7 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
 
       {query && (
         <div className="search-chips">
-          {searchChips(parseSearch(query)).map((chip) => (
+          {searchChips({ ...searched, label: labelDefs.find((l) => l.id === searched.label)?.name ?? searched.label }).map((chip) => (
             <span key={chip.key} className="search-chip">
               {chip.text}
               <button aria-label={t("Hapus filter {text}", { text: chip.text })} onClick={() => {

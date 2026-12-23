@@ -216,7 +216,7 @@ input, textarea { font: inherit; color: inherit; }
 .collapsed .side .section { display: block; flex: none; height: 1px; margin: 10px 6px; background: var(--border); }
 .collapsed .side .section > *, .collapsed .side .folder-more, .collapsed .side .folder-menu, .collapsed .side .folder-edit, .collapsed .side .saved-search > .icon-btn, .collapsed .side .password-fix { display: none; }
 .folder-letter { display: none; }
-.collapsed .side .folder-row .nav-item > svg { display: none; }
+.collapsed .side .folder-row:not(.label-row) .nav-item > svg { display: none; }
 .collapsed .side .folder-letter { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: var(--hover); color: var(--text-2); font-size: 11px; font-weight: 600; }
 .collapsed .side .folder-letter::first-letter { text-transform: uppercase; }
 .collapsed .side .nav-item:is(:hover, .active) .folder-letter { background: var(--surface); color: var(--text); }
@@ -415,7 +415,7 @@ input, textarea { font: inherit; color: inherit; }
 .label-item { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .label-pill { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
 .label-new { display: flex; flex-direction: column; gap: 8px; }
-.label-colors { display: flex; gap: 6px; }
+.label-colors { display: flex; flex-wrap: wrap; gap: 6px; }
 .label-colors .swatch { width: 18px; height: 18px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
 .label-colors .swatch.on { border-color: var(--text); }
 .search-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 14px 0; }
