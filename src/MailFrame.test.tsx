@@ -1,3 +1,5 @@
+/// <reference types="node" />
+import { readFileSync } from "node:fs";
 import { render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { LINK_SCRIPT_BODY, MailFrame, buildDoc, canDarken } from "./MailFrame";
@@ -11,6 +13,9 @@ describe("MailFrame", () => {
     const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(LINK_SCRIPT_BODY));
     const hash = btoa(String.fromCharCode(...new Uint8Array(digest)));
     expect(script).toBe(`script-src 'sha256-${hash}'`);
+    // Iframe srcdoc mewarisi CSP aplikasi: tanpa hash yang sama di sana, tautan dan tinggi isi email mati di hasil build.
+    const app = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8")).app.security.csp as string;
+    expect(app).toContain(`script-src 'self' 'sha256-${hash}'`);
   });
 
   it("skrip yang diselipkan dalam isi email tidak sama dengan skrip yang dipercaya", () => {
