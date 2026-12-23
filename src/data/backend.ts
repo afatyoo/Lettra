@@ -143,7 +143,7 @@ export interface Backend extends TasksApi, NotesApi {
   labelDelete(slug: string): Promise<void>;
   labelApply(ids: string[], slug: string, value: boolean): Promise<void>;
   searchAdvanced(filter: SearchFilter): Promise<Email[]>;
-  /** Akun IMAP: lanjutan di server. null bila hasil searchAdvanced sudah lengkap. */
+  /** Akun IMAP dan Exchange: lanjutan di server. null bila hasil searchAdvanced sudah lengkap. */
   searchServer?(filter: SearchFilter): Promise<Email[] | null>;
   savedSearches(): Promise<SavedSearch[]>;
   saveSearch(name: string, query: string): Promise<SavedSearch>;

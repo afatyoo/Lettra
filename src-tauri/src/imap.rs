@@ -678,15 +678,7 @@ pub fn search_criteria(f: &crate::search::SearchFilter, literal: bool) -> Option
 pub async fn search(s: &mut ImapSession, store: &Db, f: &crate::search::SearchFilter, stale: impl Fn() -> bool) -> Result<Vec<Email>, Error> {
     let literal = s.capabilities().await.map(|c| c.has_str("LITERAL+") || c.has_str("LITERAL-")).unwrap_or(false);
     let Some(criteria) = search_criteria(f, literal) else { return Ok(Vec::new()) };
-    let order = {
-        let st = db(store);
-        let want = f.folder.as_deref().map(str::trim).filter(|v| !v.is_empty());
-        let boxes: Vec<(Mailbox, bool)> = st.mailboxes()?.into_iter().map(|m| {
-            let ok = want.is_none_or(|w| crate::search::is_folder(&m, w));
-            (m, ok)
-        }).collect();
-        crate::find_mail::search_order(&boxes, &crate::pim_folder::hidden(&st))
-    };
+    let order = crate::find_mail::search_folders(&db(store), f)?;
     let (mut found, mut searched, mut refused) = (Vec::new(), 0, None);
     for folder in order {
         if stale() {

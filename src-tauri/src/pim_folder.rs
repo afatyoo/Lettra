@@ -120,7 +120,7 @@ fn remember(db: &mut Store, kind: Kind, id: &str) -> Result<(), String> {
     let cached = db.emails_in(id, 1_000_000)?;
     db.upsert_emails(&cached)?;
     // Tanda sync folder ini dibuang, supaya isinya diambil utuh kalau kelak tampil lagi.
-    for key in ["imap.sig", "imap.uv", "imap.modseq", "ews.sync", "ews.more"] {
+    for key in ["imap.sig", "imap.uv", "imap.modseq", "ews.sync", "ews.more", "ews.found"] {
         db.remove_meta(&format!("{key}.{id}"))?;
     }
     Ok(())

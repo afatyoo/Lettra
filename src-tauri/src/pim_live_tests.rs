@@ -1073,7 +1073,7 @@ async fn pim_live_imap_cari_di_server() {
     let count = || a.db.lock().unwrap().emails_in(BOX, 10_000).unwrap().len();
     let cari = |f: SearchFilter| {
         let a = a.clone();
-        async move { crate::commands::search_imap(&a, &f).await.unwrap() }
+        async move { crate::commands::search_remote(&a, &f).await.unwrap() }
     };
     let text = |t: &str| SearchFilter { text: t.into(), ..Default::default() };
     run().await;
@@ -1125,4 +1125,112 @@ async fn pim_live_imap_cari_di_server() {
     let (lama, baru) = tokio::join!(cari(text("isi")), cari(text("terbaru")));
     assert_eq!((lama.len(), subjects(&baru)), (0, vec!["Laporan 300".to_string()]));
     a.imap().await.unwrap().delete(BOX).await.unwrap();
+}
+
+/// Pencarian Exchange menemukan email yang belum disinkron, tanpa mengacaukan sinkron sesudahnya.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_ews_cari_di_server() {
+    use crate::search::SearchFilter;
+    const BOX: &str = "Uji cari Exchange";
+    let (dir, dir2, dir3) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, i) = (ews(dir.path()), imap(dir2.path()));
+    let e = a.ews().unwrap();
+    let mail = |n: u32, body: &str| format!("From: Budi Santoso <budi@contoh.test>\r\nTo: Ani <ani@contoh.test>\r\nCc: cici@contoh.test\r\nSubject: Arsip {n}\r\nMessage-ID: <cariews{n}@contoh.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n--b\r\nContent-Type: application/pdf; name=a.pdf\r\nContent-Disposition: attachment; filename=a.pdf\r\n\r\nlampiran {n}\r\n--b--\r\n");
+    let mut s = i.imap().await.unwrap();
+    let _ = s.delete(BOX).await;
+    s.create(BOX).await.unwrap();
+    s.append(BOX, None, None, mail(1, "biasa")).await.unwrap();
+    let run = |a: Arc<Active>| async move { crate::ews::refresh(&a.db, a.mail().unwrap(), &a.password().unwrap()).await.unwrap().1 };
+    let subjects = |v: &[crate::store::Email]| v.iter().map(|m| m.subject.clone()).collect::<Vec<_>>();
+    let cari = |f: SearchFilter| {
+        let a = a.clone();
+        async move { crate::commands::search_remote(&a, &f).await.unwrap() }
+    };
+    let text = |t: &str| SearchFilter { text: t.into(), ..Default::default() };
+    run(a.clone()).await;
+    let folder = a.db.lock().unwrap().mailboxes().unwrap().into_iter().find(|b| b.name == BOX).unwrap().id;
+    let cached = || {
+        let mut v = subjects(&a.db.lock().unwrap().emails_in(&folder, 1000).unwrap());
+        v.sort();
+        v
+    };
+    let recorded = || a.db.lock().unwrap().meta(&format!("ews.found.{folder}")).unwrap();
+    assert_eq!(cached(), ["Arsip 1"]);
+
+    // Masuk di server setelah sinkron terakhir: belum ada di cache.
+    s.append(BOX, Some("(\\Seen)"), Some("\"01-Feb-2020 10:00:00 +0000\""), mail(2, "kata kunci zamrud dan idé kedua")).await.unwrap();
+    s.append(BOX, None, Some("\"02-Feb-2020 10:00:00 +0000\""), mail(3, "zamrud yang akan hilang")).await.unwrap();
+    s.append(BOX, Some("(\\Flagged)"), Some("\"03-Feb-2020 10:00:00 +0000\""), mail(4, "zamrud terbaru")).await.unwrap();
+    let mut hit = Vec::new();
+    // Server mengindeks isi email sesaat setelah email masuk.
+    for _ in 0..50 {
+        hit = cari(text("zamrud")).await;
+        if hit.len() == 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(subjects(&hit), ["Arsip 4", "Arsip 3", "Arsip 2"]);
+    assert_eq!(subjects(&cari(text("kunci kata BUDI zamrud")).await), ["Arsip 2"]);
+    assert_eq!(subjects(&cari(text("idé")).await), ["Arsip 2"]);
+    let here = |f: SearchFilter| cari(SearchFilter { folder: Some(BOX.into()), ..f });
+    let old = || SearchFilter { before: Some("2020-02-03".into()), ..Default::default() };
+    assert_eq!(subjects(&here(old()).await), ["Arsip 3", "Arsip 2"]);
+    assert_eq!(subjects(&here(SearchFilter { after: Some("2020-02-02".into()), ..old() }).await), ["Arsip 3"]);
+    assert_eq!(subjects(&here(SearchFilter { unread: true, ..old() }).await), ["Arsip 3"]);
+    assert_eq!(subjects(&here(SearchFilter { flagged: true, ..Default::default() }).await), ["Arsip 4"]);
+    let f = SearchFilter { from: Some("budi".into()), to: Some("cici".into()), subject: Some("arsip 2".into()), has_attachment: true, ..text("zamrud") };
+    assert_eq!(subjects(&here(f).await), ["Arsip 2"]);
+    assert!(here(SearchFilter { from: Some("dedi".into()), ..Default::default() }).await.is_empty());
+    assert!(here(SearchFilter { min_size_kb: Some(1000), ..Default::default() }).await.is_empty());
+    assert!(cari(SearchFilter { folder: Some("inbox".into()), ..text("zamrud") }).await.is_empty());
+
+    // Hasilnya bisa dibuka beserta lampirannya.
+    let id = |n: usize| hit[4 - n].id.clone();
+    assert!(crate::ews::body(&e, &a.db, &id(2)).await.unwrap().text.contains("zamrud"));
+    assert_eq!(crate::ews::attachment(&e, &format!("ews:{}:0", id(2))).await.unwrap().2, b"lampiran 2");
+
+    // Dihapus di server sebelum sinkron mengenalnya: tidak tertinggal di cache. Email baru tetap diberitahukan, sekali saja.
+    assert!(recorded().is_some());
+    crate::ews::delete_items(&e, &[id(3)]).await.unwrap();
+    assert_eq!(subjects(&run(a.clone()).await), ["Arsip 4"]);
+    assert_eq!(cached(), ["Arsip 1", "Arsip 2", "Arsip 4"]);
+    assert_eq!(recorded(), None);
+    assert!(run(a.clone()).await.is_empty());
+
+    // Datang lalu hilang lagi: jumlah isi folder sama, tetapi foldernya tetap diperiksa.
+    s.append(BOX, Some("(\\Seen)"), None, mail(5, "biasa")).await.unwrap();
+    let gone = here(SearchFilter { subject: Some("arsip 5".into()), ..Default::default() }).await;
+    crate::ews::delete_items(&e, &[gone[0].id.clone()]).await.unwrap();
+    assert_eq!(cached().len(), 4);
+    run(a.clone()).await;
+    assert_eq!(cached(), ["Arsip 1", "Arsip 2", "Arsip 4"]);
+
+    // Sudah tercakup sinkron: penghapusan berikutnya dikabarkan seperti biasa.
+    crate::ews::delete_items(&e, &[id(2)]).await.unwrap();
+    run(a.clone()).await;
+    assert_eq!(cached(), ["Arsip 1", "Arsip 4"]);
+
+    // Dihapus di sini tapi belum terkirim ke server: tidak muncul lagi.
+    {
+        let mut db = a.db.lock().unwrap();
+        crate::ops::apply_local(&mut db, "destroy", &serde_json::json!({ "id": id(4) })).unwrap();
+        db.push_op("destroy", &serde_json::json!({ "id": id(4) })).unwrap();
+    }
+    assert!(cari(text("zamrud")).await.is_empty());
+
+    // Dicari sebelum sinkron pertama folder: email lama tidak dianggap email baru.
+    let b = ews(dir3.path());
+    let boxes = crate::ews::folders(&e).await.unwrap();
+    b.db.lock().unwrap().replace_mailboxes(&boxes).unwrap();
+    assert_eq!(subjects(&crate::commands::search_remote(&b, &text("zamrud")).await.unwrap()), ["Arsip 4"]);
+    assert!(run(b.clone()).await.is_empty());
+    assert_eq!(b.db.lock().unwrap().emails_in(&folder, 1000).unwrap().len(), 2);
+
+    // Pencarian yang sudah diganti kata lain berhenti, yang terakhir tetap menjawab.
+    let (lama, baru) = tokio::join!(cari(text("biasa")), cari(text("arsip")));
+    assert_eq!((lama.len(), subjects(&baru)), (0, vec!["Arsip 1".to_string()]));
+    run(a.clone()).await;
+    s.delete(BOX).await.unwrap();
 }

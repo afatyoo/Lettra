@@ -89,6 +89,18 @@ describe("Mailbox, pencarian akun IMAP", () => {
   });
 });
 
+describe("Mailbox, pencarian akun Exchange, JMAP, dan POP3", () => {
+  it.each([["ews://mail.contoh.test:443", true], ["https://mail.contoh.test", false], ["pop://mail.contoh.test:995", false]])("%s: keterangan pencarian server tampil: %s", async (server, tampil) => {
+    const backend = { ...demoBackend(), server };
+    backend.searchServer = vi.fn(() => new Promise<Email[] | null>(() => {}));
+    render(<Mailbox backend={backend} onAccount={() => {}} />);
+    await screen.findByText("Penawaran proyek migrasi email");
+    fireEvent.change(document.querySelector("#search")!, { target: { value: "penawaran" } });
+    await waitFor(() => expect(backend.searchServer).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText("Mencari juga di server…") !== null).toBe(tampil);
+  });
+});
+
 describe("Mailbox, subfolder folder sistem", () => {
   it("menaruh Inbox/Billing di bawah Inbox, bukan di daftar Folder", async () => {
     const backend = demoBackend();
