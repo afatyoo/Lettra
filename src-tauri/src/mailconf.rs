@@ -356,7 +356,7 @@ fn net_error(e: std::io::Error) -> String {
     }
 }
 
-async fn tcp(host: &str, port: u16) -> Result<TcpStream, String> {
+pub(crate) async fn tcp(host: &str, port: u16) -> Result<TcpStream, String> {
     let host = host.trim().trim_matches(|c| c == '[' || c == ']');
     match tokio::time::timeout(TIMEOUT, TcpStream::connect((host, port))).await {
         Ok(Ok(s)) => Ok(s),
@@ -365,7 +365,7 @@ async fn tcp(host: &str, port: u16) -> Result<TcpStream, String> {
     }
 }
 
-async fn tls<S: AsyncRead + AsyncWrite + Unpin>(host: &str, pin: Option<&str>, s: S) -> Result<tokio_rustls::client::TlsStream<S>, String> {
+pub(crate) async fn tls<S: AsyncRead + AsyncWrite + Unpin>(host: &str, pin: Option<&str>, s: S) -> Result<tokio_rustls::client::TlsStream<S>, String> {
     let name = server_name(host.trim())?;
     let connector = match decode_pin(pin)? {
         Some(p) => connector_with(Some(p), None)?,
@@ -825,14 +825,18 @@ async fn pinned_login(s: &ServerConf, password: &str) -> Result<lettre::transpor
 
 /// Kirim satu email lewat SMTP: lettre biasa, atau koneksi ber-pin.
 pub async fn smtp_send(s: &ServerConf, password: &str, message: &lettre::Message) -> Result<(), SmtpFail> {
+    smtp_send_raw(s, password, message.envelope(), &message.formatted()).await
+}
+
+pub async fn smtp_send_raw(s: &ServerConf, password: &str, envelope: &lettre::address::Envelope, raw: &[u8]) -> Result<(), SmtpFail> {
     use lettre::AsyncTransport;
     if s.pinned_cert.is_some() {
         let mut c = pinned_smtp(s, password).await?;
-        c.send(message.envelope(), &message.formatted()).await.map_err(smtp_fail)?;
+        c.send(envelope, raw).await.map_err(smtp_fail)?;
         let _ = c.quit().await;
         return Ok(());
     }
-    smtp_transport(s, password)?.send(message.clone()).await.map(|_| ()).map_err(smtp_fail)
+    smtp_transport(s, password)?.send_raw(envelope, raw).await.map(|_| ()).map_err(smtp_fail)
 }
 
 pub async fn test_smtp(s: &ServerConf, password: &str) -> Result<(), String> {

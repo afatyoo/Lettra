@@ -292,7 +292,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
         <aside className="dialog-nav">
           <h2>{t("Pengaturan")}</h2>
           <div role="tablist" aria-orientation="vertical">
-            {SECTIONS.filter((s) => (s.id !== "libur" || caps?.vacation) && (s.id !== "aturan" || caps?.sieve)).map(({ id, label, icon: Icon }) => (
+            {SECTIONS.filter((s) => (s.id !== "libur" || caps?.vacation) && (s.id !== "aturan" || caps?.sieve) && (s.id !== "penyimpanan" || caps?.quota !== false)).map(({ id, label, icon: Icon }) => (
               <button key={id} role="tab" aria-selected={section === id} className={`nav-item ${section === id ? "active" : ""}`}
                 onClick={() => { setSection(id); setError(""); setSaved(false); }}>
                 <Icon size={17} /> <span>{t(label)}</span>
@@ -532,6 +532,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
               )}
               {sieve?.editable && (
                 <>
+                  {sieve.local && <p className="note">{t("Aturan ini disimpan di komputer ini dan hanya bekerja selama Lettra terbuka.")}{caps?.pimLocal && ` ${t("Email yang dibuang langsung dihapus, karena akun POP3 tidak punya folder Sampah.")}`}</p>}
                   {sieveRules.length === 0 && <p className="note">{t("Belum ada aturan.")}</p>}
                   {sieveRules.map((rule, index) => (
                     <div key={rule.id} className="rule-list-item">
@@ -573,7 +574,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                   ))}
                   <div className="row">
                     <button className="btn-line inline" onClick={() => setEditing({
-                      id: `r${sieveRules.length + 1}`, name: "", enabled: true, matchAll: true, conditions: [], actions: [], stop: false,
+                      id: `r${Date.now().toString(36)}`, name: "", enabled: true, matchAll: true, conditions: [], actions: [], stop: false,
                     })}>{t("Tambah aturan")}</button>
                     <button className="btn-dark inline" disabled={!sieveDirty} onClick={async () => {
                       setSieveError("");
@@ -607,7 +608,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                 </>
               )}
               {editing && (
-                <RuleEditor rule={editing} folders={sieveFolders} labels={sieveLabels}
+                <RuleEditor canMove={!caps?.pimLocal} rule={editing} folders={sieveFolders} labels={sieveLabels}
                   onSave={(rule) => {
                     setSieveRules((old) => (old.some((r) => r.id === rule.id) ? old.map((r) => (r.id === rule.id ? rule : r)) : [...old, rule]));
                     setSieveDirty(true); setSieveSaved(false); setEditing(null);
@@ -622,7 +623,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
               <h3>{t("Penyimpanan")}</h3>
               {quotaError && <p className="error" role="alert">{quotaError}</p>}
               {!quotas && !quotaError && <p className="note">{t("Memuat…")}</p>}
-              {quotas && quotas.length === 0 && <p className="note">{t("Server tidak membatasi penyimpanan.")}</p>}
+              {quotas && quotas.length === 0 && <p className="note">{t("Server tidak melaporkan pemakaian penyimpanan.")}</p>}
               {quotas?.map((q) => {
                 const persen = q.limit ? Math.min(100, Math.round((q.used / q.limit) * 100)) : 0;
                 const warna = persen >= 95 ? "danger" : persen >= 80 ? "warn" : "ok";

@@ -650,7 +650,7 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
                     fresh.push(m.clone());
                 }
                 // Label Lettra tidak dikenal Exchange.
-                m.keywords.extend(old.into_iter().flat_map(|o| o.keywords).filter(|k| k.starts_with("$label-")));
+                m.keywords.extend(old.into_iter().flat_map(|o| o.keywords).filter(|k| k.starts_with("$label-") || k == crate::receipt::SENT));
             }
             let mut changed = upserts;
             for (id, read) in reads {
@@ -1135,6 +1135,34 @@ async fn create_mime(ews: &Ews, raw: &[u8], folder: &str, send: bool) -> Result<
     Ok(root.find("ItemId").and_then(|n| n.attr("Id")).map(str::to_string))
 }
 
+pub async fn send_mime(ews: &Ews, raw: &[u8]) -> Result<(), Error> {
+    create_mime(ews, raw, "", true).await.map(|_| ())
+}
+
+/// Ukuran kotak surat dan batasnya. Kosong bila server tidak memberikannya.
+pub async fn quota(ews: &Ews) -> Result<Vec<crate::quota::QuotaInfo>, Error> {
+    let body = r#"<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:ExtendedFieldURI PropertyTag="0x0E08" PropertyType="Long"/><t:ExtendedFieldURI PropertyTag="0x666A" PropertyType="Integer"/><t:ExtendedFieldURI PropertyTag="0x666E" PropertyType="Integer"/></t:AdditionalProperties></m:FolderShape><m:FolderIds><t:DistinguishedFolderId Id="root"/></m:FolderIds></m:GetFolder>"#;
+    match ews.tree(body).await {
+        Ok(root) => Ok(quota_of(&root)),
+        Err(Error::Rejected(_)) => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn quota_of(root: &Node) -> Vec<crate::quota::QuotaInfo> {
+    let mut props = Vec::new();
+    root.find_all("ExtendedProperty", &mut props);
+    let value = |tag: u32| {
+        props.iter().find(|p| {
+            let t = p.child("ExtendedFieldURI").and_then(|u| u.attr("PropertyTag")).unwrap_or_default().to_ascii_lowercase();
+            u32::from_str_radix(t.trim_start_matches("0x"), 16) == Ok(tag)
+        }).and_then(|p| p.text_of("Value").parse::<u64>().ok())
+    };
+    // Batas dalam KB: berhenti menerima dan mengirim, atau hanya berhenti mengirim.
+    let limit = value(0x666A).or_else(|| value(0x666E)).filter(|n| *n > 0).map(|kb| kb * 1024);
+    value(0x0E08).map(|used| crate::quota::QuotaInfo { used, limit, name: "Penyimpanan".into() }).into_iter().collect()
+}
+
 /// Kirim satu email dari antrean lewat EWS.
 pub async fn send_queued(ews: &Ews, store: &crate::sync::Db, op: &crate::store::Op) -> Result<(), Error> {
     let o: crate::ops::Outgoing = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
@@ -1288,6 +1316,16 @@ pub async fn refresh(store: &crate::sync::Db, conf: &MailConf, password: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kuota_dari_folder_akar() {
+        let p = |tag: &str, v: &str| format!(r#"<t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="{tag}" PropertyType="Long"/><t:Value>{v}</t:Value></t:ExtendedProperty>"#);
+        let xml = |inner: String| parse_tree(&format!(r#"<r xmlns:t="t"><t:Folder>{inner}</t:Folder></r>"#));
+        let q = quota_of(&xml(p("0xe08", "5000") + &p("0x666a", "2048")));
+        assert_eq!((q[0].used, q[0].limit), (5000, Some(2048 * 1024)));
+        assert_eq!(quota_of(&xml(p("0xe08", "5000")))[0].limit, None);
+        assert!(quota_of(&xml(String::new())).is_empty());
+    }
 
     #[test]
     fn amplop_soap_dan_escape() {

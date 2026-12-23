@@ -12,7 +12,7 @@ use crate::sieve::Rule;
 use crate::search::SearchFilter;
 use crate::sieve_remote::SieveState;
 use crate::vacation::Vacation;
-use crate::{accounts, auth, calendar, contact_tools, invitation, reminders, contacts, discovery, folders, identity, jmap, labels, recurrence, sanitize, search, sieve_remote, sync};
+use crate::{accounts, auth, calendar, contact_tools, invitation, reminders, contacts, discovery, folders, identity, jmap, labels, recurrence, sanitize, search, sync};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -198,6 +198,24 @@ fn mail_ready(app: &AppHandle, a: &Active, fresh: &[Email]) {
     let _ = app.emit(if is_current(app, &a.account.email) { "changed" } else { "accounts-changed" }, ());
 }
 
+/// Satu putaran refresh lagi setelah yang ini.
+fn again(app: &AppHandle, a: &Active) {
+    let state = app.state::<AppState>();
+    let found = lock(&state.accounts).iter().find(|x| x.account.email == a.account.email).cloned();
+    if let Some(next) = found {
+        kick(app, next);
+    }
+}
+
+/// Jalankan aturan lokal pada email yang baru datang. Aksinya dikirim ke server di putaran berikutnya.
+fn ruled(app: &AppHandle, a: &Active, fresh: Vec<Email>) -> Vec<Email> {
+    let (fresh, changed) = crate::rules::apply(a, fresh);
+    if changed {
+        again(app, a);
+    }
+    fresh
+}
+
 /// Kirim antrean, lalu tarik perubahan dari server.
 pub(crate) async fn refresh(app: &AppHandle, a: &Active) {
     let _busy = a.busy.lock().await;
@@ -208,7 +226,7 @@ pub(crate) async fn refresh(app: &AppHandle, a: &Active) {
         let s = a.session().await?;
         let problems = ops::flush(&s, &a.db).await?;
         let fresh = sync::run(&s, &a.db).await?;
-        mail_ready(app, a, &fresh);
+        mail_ready(app, a, &ruled(app, a, fresh));
         // Kegagalan buku alamat tidak boleh menutupi hasil email.
         let contact_problem = contacts::sync(&s, &a.db).await.err().map(|e| e.to_string());
         let calendar_problem = calendar::sync(&s, &a.db).await.err().map(|e| e.to_string());
@@ -253,34 +271,27 @@ async fn refresh_mail(app: &AppHandle, a: &Active) {
             let (mut problems, fresh, more) = crate::ews::refresh(&a.db, &conf, &password).await?;
             problems.extend(crate::pim_sync::refresh(a).await);
             if more {
-                let state = app.state::<AppState>();
-                let found = lock(&state.accounts).iter().find(|x| x.account.email == a.account.email).cloned();
-                if let Some(next) = found {
-                    kick(app, next);
-                }
+                again(app, a);
             }
-            return Ok((problems, fresh));
+            return Ok((problems, ruled(app, a, fresh)));
         }
         if a.is_pop3() {
             let (problems, fresh, more) = crate::pop3::refresh(&a.db, &conf, &password, &a.account.email).await?;
             if more {
                 // Masih ada email yang belum diunduh: lanjut di latar setelah putaran ini.
-                let state = app.state::<AppState>();
-                let found = lock(&state.accounts).iter().find(|x| x.account.email == a.account.email).cloned();
-                if let Some(next) = found {
-                    kick(app, next);
-                }
+                again(app, a);
             }
-            return Ok((problems, fresh));
+            return Ok((problems, ruled(app, a, fresh)));
         }
         let mut s = a.imap().await?;
         let mut problems = crate::imap::flush(&mut s, &a.db, &conf, &password).await?;
         let fresh = crate::imap::sync(&mut s, &a.db).await?;
-        mail_ready(app, a, &fresh);
+        mail_ready(app, a, &ruled(app, a, fresh));
         // Kembalikan koneksinya dulu: langkah berikut meminjam dari kumpulan yang sama.
         drop(s);
         problems.extend(crate::pim_sync::refresh(a).await);
         problems.extend(crate::dav::refresh(a).await);
+        crate::rules::probe(a).await;
         // Sudah diberitahukan di atas.
         Ok::<_, Error>((problems, Vec::new()))
     }
@@ -680,6 +691,7 @@ pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bo
             sync::body(Some(&s), &a.db, &id).await?
         }
     };
+    let answered = a.db.lock().unwrap_or_else(|p| p.into_inner()).email(&id)?.is_some_and(|m| crate::receipt::already_sent(&m.keywords));
     let html = sanitize::clean(&body.html, allow_remote);
     let html = sanitize::resolve_cid(&html, &body.inline);
     let has_remote = sanitize::clean(&body.html, true) != sanitize::clean(&body.html, false);
@@ -706,7 +718,7 @@ pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bo
         text: body.text,
         attachments: body.attachments,
         message_id: body.message_id,
-        receipt_requested: body.receipt_requested,
+        receipt_requested: body.receipt_requested && !answered,
         unsubscribe: body.unsubscribe,
         link_pairs,
     })
@@ -1108,9 +1120,13 @@ pub fn undo_send(app: AppHandle, state: State<'_, AppState>, id: i64) -> Result<
 #[tauri::command]
 pub async fn send_receipt(app: AppHandle, state: State<'_, AppState>, email_id: String) -> Result<(), String> {
     let a = active(&state)?;
-    let s = a.session().await?;
-    ops::send_mdn(&s, &a.db, &email_id).await?;
-    sync::run(&s, &a.db).await?;
+    if a.mail().is_some() {
+        crate::receipt::send(&a, &email_id).await?;
+    } else {
+        let s = a.session().await?;
+        ops::send_mdn(&s, &a.db, &email_id).await?;
+        sync::run(&s, &a.db).await?;
+    }
     let _ = app.emit("changed", ());
     Ok(())
 }
@@ -1364,53 +1380,19 @@ pub fn trust_sender(state: State<'_, AppState>, email: String, trusted: bool) ->
     Ok(list)
 }
 
-fn folder_names(a: &Active) -> Vec<String> {
-    a.db.lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .mailboxes()
-        .map(|list| list.into_iter().map(|m| m.name).collect())
-        .unwrap_or_default()
-}
-
-fn junk_folder_name(a: &Active) -> Option<String> {
-    a.db.lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .mailbox_by_role("junk")
-        .ok()
-        .flatten()
-        .map(|m| m.name)
-}
-
-fn require_sieve(s: &jmap::Session) -> Result<(), String> {
-    if s.supports(jmap::SIEVE) {
-        Ok(())
-    } else {
-        Err("Server tidak mendukung aturan di server.".into())
-    }
-}
-
 #[tauri::command]
 pub async fn sieve_get(state: State<'_, AppState>) -> Result<SieveState, String> {
-    let a = active(&state)?;
-    let s = a.session().await?;
-    require_sieve(&s)?;
-    sieve_remote::load(&s).await
+    crate::rules::get(&*active(&state)?).await
 }
 
 #[tauri::command]
 pub async fn sieve_save(state: State<'_, AppState>, rules: Vec<Rule>, replace_active: bool) -> Result<(), String> {
-    let a = active(&state)?;
-    let s = a.session().await?;
-    require_sieve(&s)?;
-    sieve_remote::save(&s, &rules, &folder_names(&a), replace_active).await
+    crate::rules::save(&*active(&state)?, &rules, replace_active).await
 }
 
 #[tauri::command]
 pub async fn sieve_block_sender(app: AppHandle, state: State<'_, AppState>, email: String) -> Result<(), String> {
-    let a = active(&state)?;
-    let s = a.session().await?;
-    require_sieve(&s)?;
-    sieve_remote::block_sender(&s, &email, &folder_names(&a), junk_folder_name(&a).as_deref()).await?;
+    crate::rules::block(&*active(&state)?, &email).await?;
     let _ = app.emit("changed", ());
     Ok(())
 }
@@ -1418,6 +1400,15 @@ pub async fn sieve_block_sender(app: AppHandle, state: State<'_, AppState>, emai
 #[tauri::command]
 pub async fn quota(state: State<'_, AppState>) -> Result<Vec<QuotaInfo>, String> {
     let a = active(&state)?;
+    if a.is_pop3() {
+        return Ok(Vec::new());
+    }
+    if a.is_ews() {
+        return Ok(crate::ews::quota(&a.ews()?).await?);
+    }
+    if a.is_imap() {
+        return Ok(crate::imap::quota(&mut *a.imap().await?).await?);
+    }
     let s = a.session().await?;
     if !s.supports(jmap::QUOTA) {
         return Ok(Vec::new());
@@ -1669,6 +1660,9 @@ pub async fn vacation_get(state: State<'_, AppState>) -> Result<Vacation, String
     if a.is_ews() {
         return Ok(crate::ews_pim::vacation_get(&a.ews()?, &a.account.email).await?);
     }
+    if a.is_imap() {
+        return crate::rules::vacation_get(&a).await;
+    }
     let s = a.session().await?;
     crate::mail_remote::vacation_get(&s).await
 }
@@ -1679,6 +1673,9 @@ pub async fn vacation_set(state: State<'_, AppState>, vacation: Vacation) -> Res
     if a.is_ews() {
         crate::vacation::validate(&vacation)?;
         return Ok(crate::ews_pim::vacation_set(&a.ews()?, &a.account.email, &vacation).await?);
+    }
+    if a.is_imap() {
+        return crate::rules::vacation_set(&a, &vacation).await;
     }
     let s = a.session().await?;
     crate::mail_remote::vacation_set(&s, &vacation).await
@@ -1990,7 +1987,9 @@ pub struct Capabilities {
     contacts: bool,
     calendars: bool,
     vacation: bool,
+    /// Aturan email masuk: di server, atau dijalankan Lettra.
     sieve: bool,
+    quota: bool,
     /// Tugas dan catatan hanya ada di komputer ini (POP3).
     pim_local: bool,
     /// Kalender hanya bisa dibaca (IMAP lewat CalDAV).
@@ -2008,7 +2007,8 @@ fn cached_caps(a: &Active) -> Option<Capabilities> {
         contacts: v["contacts"].as_bool().unwrap_or(false),
         calendars: v["calendars"].as_bool().unwrap_or(false),
         vacation: v["vacation"].as_bool().unwrap_or(false),
-        sieve: v["sieve"].as_bool().unwrap_or(false),
+        sieve: true,
+        quota: v["quota"].as_bool().unwrap_or(true),
         pim_local: a.is_pop3(),
         calendar_read_only: false, contacts_read_only: false, calendar_invites: None,
     })
@@ -2019,28 +2019,29 @@ fn cached_caps(a: &Active) -> Option<Capabilities> {
 pub async fn capabilities(state: State<'_, AppState>) -> Result<Capabilities, String> {
     let a = active(&state)?;
     if a.is_ews() {
-        return Ok(Capabilities { contacts: true, calendars: true, vacation: true, sieve: false, pim_local: false, calendar_read_only: false, contacts_read_only: false, calendar_invites: None });
+        return Ok(Capabilities { contacts: true, calendars: true, vacation: true, sieve: true, quota: true, pim_local: false, calendar_read_only: false, contacts_read_only: false, calendar_invites: None });
     }
     if a.is_imap() {
         let dav = crate::dav::state(&a);
-        return Ok(Capabilities { contacts: dav.contacts.is_some(), calendars: dav.calendar.is_some(), vacation: false, sieve: false, pim_local: false, calendar_read_only: !crate::dav_events::writable(&a), contacts_read_only: !crate::dav::contacts_writable(&a), calendar_invites: Some(crate::dav_events::invites(&a)) });
+        return Ok(Capabilities { contacts: dav.contacts.is_some(), calendars: dav.calendar.is_some(), vacation: crate::rules::has_vacation(&a), sieve: true, quota: true, pim_local: false, calendar_read_only: !crate::dav_events::writable(&a), contacts_read_only: !crate::dav::contacts_writable(&a), calendar_invites: Some(crate::dav_events::invites(&a)) });
     }
     let caps = match a.session().await {
         Ok(s) => Capabilities {
             contacts: s.supports(jmap::CONTACTS),
             calendars: s.supports(jmap::CALENDARS),
             vacation: s.supports(jmap::VACATION),
-            sieve: s.supports(jmap::SIEVE),
+            sieve: true,
+            quota: s.supports(jmap::QUOTA),
             pim_local: false,
             calendar_read_only: false, contacts_read_only: false, calendar_invites: None,
         },
-        Err(_) => return Ok(cached_caps(&a).unwrap_or(Capabilities { contacts: false, calendars: false, vacation: false, sieve: false, pim_local: a.is_pop3(), calendar_read_only: false, contacts_read_only: false, calendar_invites: None })),
+        Err(_) => return Ok(cached_caps(&a).unwrap_or(Capabilities { contacts: false, calendars: false, vacation: false, sieve: true, quota: !a.is_pop3(), pim_local: a.is_pop3(), calendar_read_only: false, contacts_read_only: false, calendar_invites: None })),
     };
     let raw = json!({
         "contacts": caps.contacts,
         "calendars": caps.calendars,
         "vacation": caps.vacation,
-        "sieve": caps.sieve,
+        "quota": caps.quota,
     })
     .to_string();
     a.db.lock().unwrap_or_else(|p| p.into_inner()).set_meta("capabilities", &raw)?;

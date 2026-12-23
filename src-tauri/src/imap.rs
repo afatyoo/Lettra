@@ -422,6 +422,36 @@ pub async fn raw(s: &mut ImapSession, id: &str) -> Result<Vec<u8>, Error> {
     list.iter().find_map(|f| f.body().map(<[u8]>::to_vec)).ok_or_else(|| Error::Rejected("Email tidak ditemukan".into()))
 }
 
+/// Header satu email saja.
+pub async fn header(s: &mut ImapSession, id: &str) -> Result<Vec<u8>, Error> {
+    let gone = || Error::Rejected("Email tidak ditemukan".into());
+    let (uid, _) = select_for(s, id).await?.ok_or_else(gone)?;
+    let list: Vec<_> = s.uid_fetch(uid.to_string(), "BODY.PEEK[HEADER]").await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+    list.iter().find_map(|f| f.header().map(<[u8]>::to_vec)).ok_or_else(gone)
+}
+
+pub async fn mark(s: &mut ImapSession, id: &str, flag: &str) -> Result<(), Error> {
+    match select_for(s, id).await? {
+        Some((uid, _)) => store_flag(s, uid, flag, true).await,
+        None => Ok(()),
+    }
+}
+
+/// Pemakaian penyimpanan. Kosong bila server tidak mendukung QUOTA.
+pub async fn quota(s: &mut ImapSession) -> Result<Vec<crate::quota::QuotaInfo>, Error> {
+    use async_imap::types::QuotaResourceName;
+    if !s.capabilities().await.map_err(imap_err)?.has_str("QUOTA") {
+        return Ok(Vec::new());
+    }
+    let (_, list) = s.get_quota_root("INBOX").await.map_err(imap_err)?;
+    // Satuan STORAGE adalah 1024 byte.
+    Ok(list.into_iter().flat_map(|q| q.resources).filter(|r| matches!(r.name, QuotaResourceName::Storage)).map(|r| crate::quota::QuotaInfo {
+        used: r.usage * 1024,
+        limit: Some(r.limit * 1024).filter(|n| *n > 0),
+        name: "Penyimpanan".into(),
+    }).collect())
+}
+
 /// Email di atas ukuran ini diambil per bagian: teks dan gambar tertanam saja, lampiran nanti.
 const PARTIAL_FROM: u64 = 512 * 1024;
 

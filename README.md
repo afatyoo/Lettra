@@ -29,7 +29,8 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 * Compose, reply and forward with formatting, attachments and drafts
 * Star, labels, mark as read or unread, archive, spam, move, delete
 * Folders: create, rename, delete, mark all as read, empty Trash and Junk
-* Server-side filter rules (Sieve), block sender, vacation reply, storage quota
+* Filter rules and block sender on every account type: on the server through JMAP Sieve or ManageSieve (IMAP), otherwise run by Lettra while it is open
+* Vacation reply (JMAP, Exchange, and IMAP servers with ManageSieve), read receipts, storage quota where the server reports it
 * One-click unsubscribe
 * Contacts, and a calendar (shown when the server offers the JMAP Contacts and Calendars capabilities and scopes) with month, week and day views, attendees, reminders, meeting invitations (accept, maybe, decline) and .ics import
 * Tasks: lists, subtasks, due dates, priority, repeat and reminders, shown in the calendar
@@ -48,7 +49,7 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 
 ## Not done yet
 
-The installers are not signed or notarized yet, so the system warns on first launch. JMAP servers get the full feature set. IMAP and POP3 accounts (with SMTP on port 465 or 587) cover mail, tasks and notes, but no rules or vacation reply (POP3 keeps tasks and notes on this computer only). IMAP accounts get contacts and calendars over CardDAV and CalDAV, and meeting invitations can be answered from the email; a repeating event is edited as a whole series. Exchange accounts have no filter rules yet, and Lettra labels stay on the device. Microsoft 365 needs modern sign-in and is not supported. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
+The installers are not signed or notarized yet, so the system warns on first launch. JMAP servers get the full feature set. IMAP and POP3 accounts (with SMTP on port 465 or 587) cover mail, tasks and notes (POP3 keeps tasks and notes on this computer only). Filter rules on Exchange, POP3, and IMAP servers without ManageSieve only work while Lettra is open, and those IMAP servers and POP3 have no vacation reply. IMAP accounts get contacts and calendars over CardDAV and CalDAV, and meeting invitations can be answered from the email; a repeating event is edited as a whole series. On Exchange accounts Lettra labels stay on the device. Microsoft 365 needs modern sign-in and is not supported. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
 
 ## Running
 

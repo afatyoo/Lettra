@@ -1468,3 +1468,216 @@ async fn pim_live_undangan_dijawab_lewat_email() {
         assert_eq!(crate::imap_invite::cards(&guest, &files).await[0].my_status.as_deref(), Some(*want));
     }
 }
+
+// ---------- aturan, balasan cuti, kuota, tanda baca ----------
+
+/// Tamu mengirim email dengan nama tampilan, seperti pengirim sungguhan.
+async fn guest_sends(g: &Active, subject: &str, receipt: bool) {
+    g.db.lock().unwrap().set_meta("setting.displayName", "Tamu Uji").unwrap();
+    let o = crate::ops::Outgoing { to: var("LETTRA_LIVE_USER"), subject: subject.into(), html: "<p>Isi</p>".into(), text: "Isi".into(), request_receipt: receipt, message_id: format!("{}@lettra.test", crate::auth::pkce::random_token()), ..Default::default() };
+    crate::smtp::deliver(&g.db, g.mail().unwrap(), &g.password().unwrap(), &g.account.email, &o, &[]).await.unwrap();
+}
+
+/// Satu putaran seperti `commands::refresh`: antrean, sinkron, lalu aturan lokal.
+async fn round(a: &Active) {
+    if a.is_pop3() {
+        crate::pop3::refresh(&a.db, a.mail().unwrap(), &a.password().unwrap(), &a.account.email).await.unwrap();
+    } else {
+        if a.is_ews() {
+            crate::ews::flush(&a.ews().unwrap(), &a.db).await.unwrap();
+        } else if a.is_imap() {
+            let mut s = a.imap().await.unwrap();
+            crate::imap::flush(&mut s, &a.db, a.mail().unwrap(), &a.password().unwrap()).await.unwrap();
+        }
+        sync(a).await;
+    }
+    crate::rules::apply(a, Vec::new());
+}
+
+fn role_of(a: &Active, subject: &str) -> Option<(String, String)> {
+    let db = a.db.lock().unwrap();
+    for m in db.mailboxes().unwrap() {
+        if let Some(e) = db.emails_in(&m.id, 10_000).unwrap().into_iter().find(|e| e.subject == subject) {
+            return Some((m.role.unwrap_or_default(), e.id));
+        }
+    }
+    None
+}
+
+async fn wait_for(a: &Active, subject: &str) -> (String, String) {
+    for _ in 0..40 {
+        round(a).await;
+        if let Some(found) = role_of(a, subject) {
+            return found;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    panic!("{subject} tidak pernah sampai");
+}
+
+/// Pengirim diblokir: emailnya masuk Junk, atau hilang di akun POP3 yang tidak punya Junk.
+async fn blokir(make: fn(&std::path::Path) -> Arc<Active>, local: bool) {
+    let (dir, gdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, g) = (make(dir.path()), guest_imap(gdir.path()));
+    round(&a).await;
+    let tag = crate::auth::pkce::random_token();
+    crate::rules::block(&a, &var("LETTRA_LIVE_GUEST")).await.unwrap();
+    crate::rules::block(&a, &var("LETTRA_LIVE_GUEST")).await.unwrap();
+    let state = crate::rules::get(&a).await.unwrap();
+    assert_eq!((state.rules.len(), state.local), (1, local));
+    guest_sends(&g, &tag, false).await;
+    let role = if a.is_pop3() {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        round(&a).await;
+        round(&a).await;
+        assert!(role_of(&a, &tag).is_none());
+        "junk".to_string()
+    } else {
+        if local {
+            wait_for(&a, &tag).await;
+        }
+        // Dari server lagi, dengan cache kosong: pindahnya benar-benar terjadi di sana.
+        round(&a).await;
+        let clean = tempfile::tempdir().unwrap();
+        wait_for(&make(clean.path()), &tag).await.0
+    };
+    crate::rules::save(&a, &[], false).await.unwrap();
+    assert_eq!(role, "junk");
+    // Aturan dihapus: email berikutnya kembali masuk seperti biasa.
+    guest_sends(&g, &format!("{tag} dua"), false).await;
+    assert_eq!(wait_for(&a, &format!("{tag} dua")).await.0, "inbox");
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_blokir_jmap() {
+    blokir(jmap, false).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_blokir_imap() {
+    blokir(imap, false).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_blokir_ews() {
+    blokir(ews, true).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_blokir_pop3() {
+    blokir(pop3, true).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_cuti_imap() {
+    let (dir, gdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, g) = (imap(dir.path()), guest_imap(gdir.path()));
+    round(&a).await;
+    crate::rules::probe(&a).await;
+    assert!(crate::rules::has_vacation(&a));
+    let tag = crate::auth::pkce::random_token();
+    let day = |n: i64| Some((chrono::Utc::now() + chrono::Duration::days(n)).format("%Y-%m-%dT00:00:00Z").to_string());
+    crate::rules::block(&a, "lain@lettra.test").await.unwrap();
+    let on = crate::vacation::Vacation { enabled: true, from_date: day(-1), to_date: day(1), subject: format!("Cuti {tag}"), text_body: "Saya \"cuti\"".into() };
+    crate::rules::vacation_set(&a, &on).await.unwrap();
+    assert_eq!(crate::rules::vacation_get(&a).await.unwrap(), on);
+    // Menyimpan aturan tidak menghapus balasan cuti.
+    crate::rules::save(&a, &[], false).await.unwrap();
+    assert_eq!(crate::rules::vacation_get(&a).await.unwrap(), on);
+    guest_sends(&g, &tag, false).await;
+    let reply = wait_for(&g, &format!("Cuti {tag}")).await.1;
+    let mut s = g.imap().await.unwrap();
+    let body = crate::imap::body(&mut s, &g.db, &reply).await.unwrap();
+    crate::rules::vacation_set(&a, &crate::vacation::Vacation { enabled: false, ..on }).await.unwrap();
+    assert_eq!(body.text.trim(), "Saya \"cuti\"");
+}
+
+/// Folder bertingkat dengan nama bertanda: skrip di server memakai jalur lengkapnya.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_aturan_folder_imap() {
+    let (dir, gdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, g) = (imap(dir.path()), guest_imap(gdir.path()));
+    {
+        let mut s = a.imap().await.unwrap();
+        let top = crate::imap::create_child(&mut s, None, "Induk").await.unwrap();
+        crate::imap::create_child(&mut s, Some(&top), "Pajak & Biaya é").await.unwrap();
+    }
+    round(&a).await;
+    let tag = crate::auth::pkce::random_token();
+    let rule = crate::sieve::Rule { id: "r1".into(), name: "Pajak".into(), enabled: true, match_all: true, stop: false,
+        conditions: vec![crate::sieve::Condition::Subject { op: "contains".into(), value: tag.clone() }],
+        actions: vec![crate::sieve::Action::MoveTo { folder: "Pajak & Biaya é".into() }, crate::sieve::Action::Flag] };
+    crate::rules::save(&a, std::slice::from_ref(&rule), false).await.unwrap();
+    assert_eq!(crate::rules::get(&a).await.unwrap().rules, [rule]);
+    guest_sends(&g, &tag, false).await;
+    let id = wait_for(&a, &tag).await.1;
+    crate::rules::save(&a, &[], false).await.unwrap();
+    assert_eq!(utf7_imap::decode_utf7_imap(crate::imap::parse_id(&id).unwrap().2.to_string()), "Induk/Pajak & Biaya é");
+    assert!(a.db.lock().unwrap().email(&id).unwrap().unwrap().flagged);
+}
+
+/// Tanda baca sampai ke pengirim sekali saja dan menyebut email aslinya.
+async fn tanda_baca(make: fn(&std::path::Path) -> Arc<Active>) {
+    let (dir, gdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, g) = (make(dir.path()), guest_imap(gdir.path()));
+    round(&a).await;
+    round(&g).await;
+    let count = |g: &Active| {
+        let db = g.db.lock().unwrap();
+        db.mailboxes().unwrap().iter().filter(|m| m.role.as_deref() == Some("inbox")).flat_map(|m| db.emails_in(&m.id, 10_000).unwrap()).filter(|e| e.subject == "Tanda baca").count()
+    };
+    let before = count(&g);
+    let tag = crate::auth::pkce::random_token();
+    guest_sends(&g, &tag, true).await;
+    let id = wait_for(&a, &tag).await.1;
+    crate::receipt::send(&a, &id).await.unwrap();
+    crate::receipt::send(&a, &id).await.unwrap();
+    round(&a).await;
+    assert!(crate::receipt::already_sent(&a.db.lock().unwrap().email(&id).unwrap().unwrap().keywords), "tetap ditandai setelah sinkron");
+    for _ in 0..40 {
+        round(&g).await;
+        if count(&g) > before {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    round(&g).await;
+    assert_eq!(count(&g), before + 1);
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_tanda_baca_imap() {
+    tanda_baca(imap).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_tanda_baca_ews() {
+    tanda_baca(ews).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_tanda_baca_pop3() {
+    tanda_baca(pop3).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_kuota() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = imap(dir.path());
+    let q = crate::imap::quota(&mut a.imap().await.unwrap()).await.unwrap();
+    assert_eq!(q.len(), 1, "{q:?}");
+    assert_eq!(q[0].limit, Some(50 * 1024 * 1024));
+    let dir = tempfile::tempdir().unwrap();
+    println!("ews {:?}", crate::ews::quota(&ews(dir.path()).ews().unwrap()).await.unwrap());
+}

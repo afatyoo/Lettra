@@ -210,6 +210,20 @@ describe("SettingsDialog", () => {
     expect(labelList).toHaveBeenCalled();
   });
 
+  it("aturan akun POP3 berjalan di komputer ini, tanpa pindah folder, dan tanpa tab Penyimpanan", async () => {
+    const capabilities = vi.fn(async () => ({ contacts: false, calendars: false, vacation: false, sieve: true, quota: false, pimLocal: true }));
+    const sieveGet = vi.fn(async () => ({ rules: [], editable: true, otherActive: null, raw: null, local: true }));
+    setup({ capabilities, sieveGet, snapshot: vi.fn(async () => ({ folders: [], emails: [], outbox: [], addresses: [] })), labelList: vi.fn(async () => []) } as unknown as Partial<Backend>);
+    fireEvent.click(await screen.findByRole("tab", { name: "Aturan" }));
+    expect(await screen.findByText(/hanya bekerja selama Lettra terbuka/)).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Penyimpanan" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Tambah aturan" }));
+    fireEvent.click(screen.getByRole("button", { name: "Tambah tindakan" }));
+    const kind = screen.getByLabelText("Jenis tindakan 1") as HTMLSelectElement;
+    expect(kind.value).toBe("markRead");
+    expect([...kind.options].map((o) => o.value)).not.toContain("moveTo");
+  });
+
   it("tab Aturan menampilkan galat dari server", async () => {
     const sieveGet = vi.fn(async () => { throw "Server tidak terjangkau"; });
     setup({ capabilities: kapSieve, sieveGet, snapshot: vi.fn(async () => ({ folders: [], emails: [], outbox: [], addresses: [] })), labelList: vi.fn(async () => []) } as unknown as Partial<Backend>);
@@ -229,7 +243,7 @@ describe("SettingsDialog", () => {
   it("tab Penyimpanan tanpa batas dan saat galat", async () => {
     const { unmount } = (() => { const p = setup({ quota: vi.fn(async () => []) } as unknown as Partial<Backend>); return { unmount: () => p }; })();
     fireEvent.click(await screen.findByRole("tab", { name: "Penyimpanan" }));
-    expect(await screen.findByText("Server tidak membatasi penyimpanan.")).toBeTruthy();
+    expect(await screen.findByText("Server tidak melaporkan pemakaian penyimpanan.")).toBeTruthy();
     void unmount;
   });
 

@@ -130,16 +130,18 @@ pub async fn append(s: &mut ImapSession, folder: &str, flags: &str, raw: &[u8]) 
     s.append(folder, Some(flags), None, raw).await.map_err(|e| Error::Rejected(e.to_string()))
 }
 
+pub fn send_error(e: crate::mailconf::SmtpFail) -> Error {
+    if e.permanent {
+        Error::Rejected(format!("Server SMTP menolak: {}", e.message))
+    } else {
+        Error::Offline(format!("SMTP: {}", e.message))
+    }
+}
+
 /// Susun lalu kirim lewat SMTP. Mengembalikan email yang terkirim (untuk disalin ke Terkirim).
 pub async fn deliver(store: &Db, conf: &MailConf, password: &str, email: &str, o: &Outgoing, files: &[(String, String, Vec<u8>, Option<String>)]) -> Result<Message, Error> {
     let message = build(sender(store, email)?, o, files)?;
-    crate::mailconf::smtp_send(&conf.smtp, password, &message).await.map_err(|e| {
-        if e.permanent {
-            Error::Rejected(format!("Server SMTP menolak: {}", e.message))
-        } else {
-            Error::Offline(format!("SMTP: {}", e.message))
-        }
-    })?;
+    crate::mailconf::smtp_send(&conf.smtp, password, &message).await.map_err(send_error)?;
     Ok(message)
 }
 
