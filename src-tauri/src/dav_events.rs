@@ -172,6 +172,13 @@ fn parent(path: &str) -> String {
     path.rsplit_once('/').map(|(b, _)| format!("{b}/")).unwrap_or_default()
 }
 
+/// UID sebagai nama berkas. None: garis miring ditolak server walaupun dienkode, dan nama yang terlalu panjang juga.
+fn file_name(uid: &str) -> Option<String> {
+    let safe = |b: u8| b.is_ascii_alphanumeric() || b"-_.~".contains(&b);
+    let name: String = uid.bytes().map(|b| if safe(b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect();
+    (!uid.is_empty() && !uid.contains(['/', '\\']) && name.len() <= 200).then_some(name)
+}
+
 /// Pindah ke kalender lain tanpa mengubah isinya.
 async fn relocate(dav: &Dav, from: &Url, to: &Url) -> Result<(), Error> {
     let (_, r) = dav.send("MOVE", from, &[("Destination", to.as_str()), ("Overwrite", "F")], String::new()).await?;
@@ -191,7 +198,9 @@ async fn save(a: &Active, dav: &Dav, base: &Url, p: &Value) -> Result<Saved, Err
         Some(id) => id.to_string(),
         None => {
             let uid = new_uid(a, p["tempId"].as_str().unwrap_or_default());
-            let path = format!("{}/{uid}.ics", calendar.trim_end_matches('/'));
+            // Carbonio dan Zimbra menolak berkas yang namanya bukan UID acaranya.
+            let own = p["raw"].as_str().and_then(|raw| ical::parse(raw, "x", "", "", zone).into_iter().next()).and_then(|e| file_name(&e.uid));
+            let path = format!("{}/{}.ics", calendar.trim_end_matches('/'), own.as_deref().unwrap_or(&uid));
             let text = match (p["raw"].as_str(), &input) {
                 (Some(raw), _) => raw.to_string(),
                 (None, Ok(i)) => ical_edit::create(i, &uid, zone, Utc::now()).map_err(Error::Rejected)?,
@@ -342,4 +351,16 @@ fn settle(st: &mut Store, op: &crate::store::Op, s: &Saved) -> Result<(), String
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nama_berkas_dari_uid() {
+        assert_eq!(file_name("a-1_b.c@google.com").as_deref(), Some("a-1_b.c%40google.com"));
+        assert_eq!(file_name("{x} é").as_deref(), Some("%7Bx%7D%20%C3%A9"));
+        assert_eq!((file_name(""), file_name("a/../b"), file_name("a\\b"), file_name(&"x".repeat(201))), (None, None, None, None));
+    }
 }

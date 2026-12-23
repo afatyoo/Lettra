@@ -141,6 +141,8 @@ export interface Backend extends TasksApi, NotesApi {
   labelDelete(slug: string): Promise<void>;
   labelApply(ids: string[], slug: string, value: boolean): Promise<void>;
   searchAdvanced(filter: SearchFilter): Promise<Email[]>;
+  /** Akun IMAP: lanjutan di server. null bila hasil searchAdvanced sudah lengkap. */
+  searchServer?(filter: SearchFilter): Promise<Email[] | null>;
   savedSearches(): Promise<SavedSearch[]>;
   saveSearch(name: string, query: string): Promise<SavedSearch>;
   deleteSearch(id: string): Promise<void>;
@@ -257,6 +259,7 @@ export function liveBackend(account: string, server?: string): Backend {
     labelDelete: (slug) => invoke("label_delete", { slug }),
     labelApply: (ids, slug, value) => invoke("label_apply", { ids, slug, value }),
     searchAdvanced: (filter) => invoke("search_advanced", { filter }),
+    searchServer: (filter) => invoke("search_server", { filter }),
     savedSearches: () => invoke("saved_searches"),
     saveSearch: (name, query) => invoke("saved_search_save", { name, query }),
     deleteSearch: (id) => invoke("saved_search_delete", { id }),

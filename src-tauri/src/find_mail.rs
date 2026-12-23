@@ -161,8 +161,8 @@ async fn imap_search(s: &mut crate::mailconf::ImapSession, a: &Active, id: &str)
             continue;
         }
         let emails = crate::imap::fetch_headers(s, &folder, uv, &exact).await?;
-        let mut st = a.db.lock().unwrap_or_else(|p| p.into_inner());
-        st.upsert_emails(&emails)?;
+        crate::imap::cache_found(&a.db, &folder, &emails)?;
+        let st = a.db.lock().unwrap_or_else(|p| p.into_inner());
         return Ok(st.by_ids(&exact.iter().map(|u| email_id(uv, *u, &folder)).collect::<Vec<_>>())?);
     }
     Ok(Vec::new())

@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { demoBackend } from "../data/backend";
+import { demoBackend, type Email } from "../data/backend";
 import { Mailbox } from "./Mailbox";
 
 async function buka() {
@@ -54,6 +54,38 @@ describe("Mailbox, pintasan keyboard", () => {
     const dialog = await screen.findByRole("dialog", { name: "Email baru" });
     await waitFor(() => expect(dialog.querySelector(".editor")?.innerHTML).toContain("baris satu<br>baris dua"));
     expect((screen.getByLabelText("Kepada") as HTMLInputElement).value).toBe("a@b.test");
+  });
+});
+
+describe("Mailbox, pencarian akun IMAP", () => {
+  async function cari(searchServer: () => Promise<Email[] | null>) {
+    const backend = demoBackend();
+    const caps = await backend.capabilities();
+    backend.capabilities = async () => ({ ...caps, calendarInvites: false });
+    backend.searchServer = vi.fn(searchServer);
+    render(<Mailbox backend={backend} onAccount={() => {}} />);
+    await screen.findByText("Penawaran proyek migrasi email");
+    const contoh = (await backend.searchAdvanced({ text: "penawaran" }))[0];
+    fireEvent.change(document.querySelector("#search")!, { target: { value: "penawaran" } });
+    return { backend, contoh };
+  }
+
+  it("menambahkan email lama dari server tanpa menggandakan yang sudah tampil", async () => {
+    let jawab: (list: Email[]) => void = () => {};
+    const { contoh, backend } = await cari(() => new Promise((ok) => { jawab = ok; }));
+    await screen.findByText("Mencari juga di server…");
+    await waitFor(() => expect(backend.searchServer).toHaveBeenCalledTimes(1));
+    jawab([contoh, { ...contoh, id: "lama", threadId: "lama", subject: "Arsip tahun 2020", receivedAt: "2020-01-01T00:00:00Z" }]);
+    await screen.findByText("Arsip tahun 2020");
+    expect(screen.queryByText("Mencari juga di server…")).toBeNull();
+    expect(document.querySelectorAll(".list-scroll .card")).toHaveLength(2);
+  });
+
+  it("server gagal: hasil dari komputer ini tetap tampil dengan penjelasan", async () => {
+    await cari(async () => { throw "Tidak tersambung"; });
+    await screen.findByText(/Pencarian di server gagal/);
+    expect(screen.getByText("Penawaran proyek migrasi email")).toBeTruthy();
+    expect(screen.queryByText("Mencari juga di server…")).toBeNull();
   });
 });
 

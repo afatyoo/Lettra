@@ -1,6 +1,7 @@
 //! Tugas, catatan, kalender, dan sinkron IMAP ke server email sungguhan. Cara termudah: dev/live-tests.sh, yang membuat
 //! server sekali pakai (sama dengan CI). Ke server uji lokal yang sudah ada (dev/docker-compose.yml):
 //! LETTRA_LIVE_USER=.. LETTRA_LIVE_PASS=.. LETTRA_LIVE_CERT=<DER base64, untuk IMAP> cargo test --lib pim_live -- --ignored --test-threads=1
+// Carbonio dan Zimbra: tambahkan LETTRA_LIVE_GUEST_IMAP=1 dan LETTRA_LIVE_NO_LABELS=1, dengan dua akun kosong.
 use crate::account::{for_test, Account, Active};
 use crate::mailconf::{MailConf, Protocol, Security, ServerConf};
 use crate::notes::{NoteFile, NoteInput};
@@ -85,6 +86,10 @@ async fn copies(a: &Active, kind: Kind, uid: &str) -> usize {
 
 /// Buang folder tugas dan catatan dari tes sebelumnya. Hanya untuk akun uji di server lokal.
 async fn wipe(a: &Active) {
+    // Server tanpa JMAP diuji dengan akun yang masih kosong.
+    if std::env::var("LETTRA_LIVE_GUEST_IMAP").is_ok() {
+        return;
+    }
     let s = a.session().await.unwrap();
     let r = s.call("Mailbox/get", serde_json::json!({})).await.unwrap();
     let ids: Vec<&str> = r["list"].as_array().unwrap().iter().filter(|m| matches!(m["name"].as_str(), Some("Tasks" | "Notes" | "Lettra Tasks" | "Lettra Notes"))).filter_map(|m| m["id"].as_str()).collect();
@@ -410,7 +415,8 @@ async fn folder_berubah() {
     let caps = crate::imap::caps(&mut o).await;
     let op = |kind: &str| Op { id: 0, kind: kind.into(), payload: serde_json::json!({ "id": id, "value": true }), error: None };
     crate::imap::execute(&mut o, &caps, &op("seen")).await.unwrap();
-    assert!(sync().await.is_empty(), "perubahan flag bukan email baru");
+    let fresh = sync().await;
+    assert!(fresh.is_empty(), "perubahan flag bukan email baru: {:?}", fresh.iter().map(|m| (&m.id, &m.subject)).collect::<Vec<_>>());
     assert_eq!(subjects(), [row(1, false), row(2, true)]);
     crate::imap::execute(&mut o, &caps, &op("destroy")).await.unwrap();
     sync().await;
@@ -418,16 +424,47 @@ async fn folder_berubah() {
 
     // Folder dihapus di server: email lokalnya ikut hilang.
     crate::imap::folder_op(&mut o, &other.db, "delete", &folder, "").await.unwrap();
+    // Carbonio memutus koneksi yang sedang membuka folder itu; percobaan berikutnya harus pulih sendiri.
+    {
+        let mut s = a.imap().await.unwrap();
+        match crate::imap::sync(&mut s, &a.db).await {
+            Ok(_) | Err(crate::jmap::Error::Offline(_)) => {}
+            Err(e) => panic!("{e:?}"),
+        }
+    }
     sync().await;
     assert!(subjects().is_empty());
 }
 
 /// Isi kotak masuk peserta: subjek tiap email, terlama dulu.
 async fn guest_mail(g: &Active) -> Vec<String> {
+    if std::env::var("LETTRA_LIVE_GUEST_IMAP").is_ok() {
+        return guest_mail_imap().await;
+    }
     let s = g.session().await.unwrap();
     let ids = s.call("Email/query", serde_json::json!({ "sort": [{ "property": "receivedAt", "isAscending": true }] })).await.unwrap()["ids"].clone();
     let r = s.call("Email/get", serde_json::json!({ "ids": ids, "properties": ["subject"] })).await.unwrap();
     r["list"].as_array().unwrap().iter().map(|m| m["subject"].as_str().unwrap_or_default().to_string()).collect()
+}
+
+/// Sama, untuk server tanpa JMAP. Carbonio tidak menulis jenis undangan di subjek, jadi dibaca dari berkas ICS.
+async fn guest_mail_imap() -> Vec<String> {
+    use futures_util::TryStreamExt;
+    let dir = tempfile::tempdir().unwrap();
+    let server = ServerConf { host: "127.0.0.1".into(), port: port("LETTRA_LIVE_IMAPS_PORT", 1993), security: Security::Tls, username: var("LETTRA_LIVE_GUEST"), pinned_cert: std::env::var("LETTRA_LIVE_CERT").ok() };
+    let mail = MailConf { protocol: Protocol::Imap, incoming: server.clone(), smtp: server, pop_delete: false, ews_url: None };
+    let g = for_test(dir.path(), Account { email: var("LETTRA_LIVE_GUEST"), server: http().parse().unwrap(), mail: Some(mail) }, &var("LETTRA_LIVE_PASS"));
+    let mut s = g.imap().await.unwrap();
+    if s.examine("INBOX").await.unwrap().exists == 0 {
+        return Vec::new();
+    }
+    let list: Vec<_> = s.uid_fetch("1:*", "(UID BODY.PEEK[])").await.unwrap().try_collect().await.unwrap();
+    list.iter().filter_map(|f| {
+        let m = mail_parser::MessageParser::default().parse(f.body()?)?;
+        let ics = m.parts.iter().filter_map(|p| p.text_contents()).find(|t| t.starts_with("BEGIN:VCALENDAR"))?;
+        let kind = if ics.contains("METHOD:CANCEL") { "Cancelled" } else if ics.contains("SEQUENCE:0") { "Invitation" } else { "Updated" };
+        Some(format!("{kind}: {}", m.subject().unwrap_or_default()))
+    }).collect()
 }
 
 /// Undangan yang benar-benar sampai ke peserta. Judul acara selalu diawali `tag`.
@@ -560,6 +597,11 @@ async fn pim_live_undangan_jmap() {
     old.expect(1, "", "acara lama").await;
 }
 
+/// Carbonio dan Zimbra membuang label alamat email.
+fn label(name: &str) -> Option<&str> {
+    std::env::var("LETTRA_LIVE_NO_LABELS").is_err().then_some(name)
+}
+
 /// Kalender dan kontak akun IMAP lewat CalDAV dan CardDAV.
 #[tokio::test]
 #[ignore = "butuh server uji lokal"]
@@ -605,7 +647,7 @@ async fn pim_live_dav() {
     assert_eq!(got[60..], ["Seri & <uji>", "Seri & <uji> pindah"]);
     let contact = || a.db.lock().unwrap().contacts(None).unwrap().into_iter().find(|c| c.uid == format!("k-{stamp}"));
     let c = contact().expect("kontak masuk");
-    assert_eq!((c.name.as_str(), c.emails[0].value.clone(), c.emails[0].label.as_deref()), ("Budi Uji", format!("budi{stamp}@contoh.test"), Some("work")));
+    assert_eq!((c.name.as_str(), c.emails[0].value.clone(), c.emails[0].label.as_deref()), ("Budi Uji", format!("budi{stamp}@contoh.test"), label("work")));
 
     // Diubah dan dihapus dari aplikasi lain; kejadian yang dipindah tidak lagi ada di versi baru.
     let single = ics("seri", "BEGIN:VEVENT\nUID\nDTSTAMP:20261222T000000Z\nDTSTART;TZID=Asia/Jakarta:20270104T090000\nDURATION:PT1H\nSUMMARY:Seri baru\nEND:VEVENT\n");
@@ -663,7 +705,7 @@ async fn pim_live_dav_kontak() {
     ok(&a).await;
     ok(&other).await;
     let c = get(&other, "Budi");
-    assert_eq!((c.organization.as_str(), c.phones[0].value.as_str(), c.emails[0].label.as_deref(), c.read_only), ("PT Contoh; Jaya", "+62 811", Some("work"), false));
+    assert_eq!((c.organization.as_str(), c.phones[0].value.as_str(), c.emails[0].label.as_deref(), c.read_only), ("PT Contoh; Jaya", "+62 811", label("work"), false));
     assert_eq!((list(&a).len(), get(&a, "Budi").id), (1, c.id.clone()));
 
     // Dua perangkat mengubah bagian berbeda dari kontak yang sama.
@@ -701,7 +743,7 @@ async fn pim_live_dav_kontak() {
     ok(&a).await;
     ok(&other).await;
     let jose = get(&other, "José");
-    assert_eq!((jose.phones[0].value.as_str(), jose.emails[0].label.as_deref()), ("0811", Some("work")));
+    assert_eq!((jose.phones[0].value.as_str(), jose.emails[0].label.as_deref()), ("0811", label("work")));
     queue_delete(&a, "contact_save", "contact_delete", serde_json::json!({ "id": jose.id })).unwrap();
     ok(&a).await;
 
@@ -933,7 +975,8 @@ async fn pim_live_undangan_dav() {
             a.db.lock().unwrap().events().unwrap().into_iter().find(|e| e.title.starts_with(&g.tag)).unwrap()
         };
         let e = save(serde_json::json!({})).await;
-        assert_eq!(e.participants.len(), 2);
+        // Carbonio tidak menulis penyelenggara sebagai peserta.
+        assert!(e.participants.iter().any(|p| p.email == var("LETTRA_LIVE_GUEST")), "{:?}", e.participants);
         g.expect(1, "Invitation", "acara baru").await;
         save(serde_json::json!({ "id": e.id, "timeChanged": true })).await;
         g.expect(2, "Updated", "jam").await;
@@ -941,4 +984,85 @@ async fn pim_live_undangan_dav() {
         round().await;
         g.expect(if tell { 3 } else { 2 }, if tell { "Cancelled" } else { "Updated" }, kind).await;
     }
+}
+
+/// Pencarian IMAP menemukan email lama yang belum ada di cache, tanpa mengacaukan sinkron sesudahnya.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_imap_cari_di_server() {
+    use crate::search::SearchFilter;
+    const BOX: &str = "Uji cari";
+    let dir = tempfile::tempdir().unwrap();
+    let a = imap(dir.path());
+    let mail = |n: u32, body: &str| format!("From: Budi <budi@contoh.test>\r\nTo: ani@contoh.test\r\nSubject: Laporan {n}\r\nMessage-ID: <cari{n}@contoh.test>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n");
+    {
+        let mut s = a.imap().await.unwrap();
+        let _ = s.delete(BOX).await;
+        s.create(BOX).await.unwrap();
+        s.append(BOX, None, Some("\"01-Feb-2020 10:00:00 +0000\""), mail(1, "kata kunci zamrud dan idé kedua")).await.unwrap();
+        s.append(BOX, None, Some("\"02-Feb-2020 10:00:00 +0000\""), mail(2, "zamrud yang akan dihapus")).await.unwrap();
+        for n in 3..=260 {
+            s.append(BOX, Some("(\\Seen)"), None, mail(n, &format!("isi biasa{}", ".".repeat(n as usize % 20)))).await.unwrap();
+        }
+    }
+    let run = || async {
+        let mut s = a.imap().await.unwrap();
+        crate::imap::sync(&mut s, &a.db).await.unwrap()
+    };
+    let subjects = |v: &[crate::store::Email]| v.iter().map(|m| m.subject.clone()).collect::<Vec<_>>();
+    let count = || a.db.lock().unwrap().emails_in(BOX, 10_000).unwrap().len();
+    let cari = |f: SearchFilter| {
+        let a = a.clone();
+        async move { crate::commands::search_imap(&a, &f).await.unwrap() }
+    };
+    let text = |t: &str| SearchFilter { text: t.into(), ..Default::default() };
+    run().await;
+    assert_eq!(count(), 200, "cache hanya memuat email terbaru");
+
+    // Kata yang hanya ada di isi email lama, urutan kata bebas, dan huruf di luar ASCII.
+    assert_eq!(subjects(&cari(text("zamrud")).await), ["Laporan 2", "Laporan 1"]);
+    assert_eq!(subjects(&cari(text("kunci kata zamrud")).await), ["Laporan 1"]);
+    assert_eq!(subjects(&cari(text("idé")).await), ["Laporan 1"]);
+    let f = SearchFilter { from: Some("budi".into()), to: Some("ani".into()), subject: Some("Laporan".into()), before: Some("2020-02-02".into()), folder: Some(BOX.into()), unread: true, ..Default::default() };
+    let hit = cari(f).await;
+    assert_eq!(subjects(&hit), ["Laporan 1"]);
+    assert!(cari(SearchFilter { folder: Some("inbox".into()), ..text("zamrud") }).await.is_empty());
+    // Hasilnya bisa dibuka dan lampiran tidak salah dikenali.
+    assert!(!crate::imap::raw(&mut a.imap().await.unwrap(), &hit[0].id).await.unwrap().is_empty());
+    assert!(cari(SearchFilter { has_attachment: true, folder: Some(BOX.into()), ..Default::default() }).await.is_empty());
+
+    // Email yang dihapus di sini tapi belum terkirim ke server tidak muncul lagi.
+    let gone = cari(text("dihapus")).await.remove(0).id;
+    {
+        let mut db = a.db.lock().unwrap();
+        crate::ops::apply_local(&mut db, "destroy", &serde_json::json!({ "id": gone })).unwrap();
+        db.push_op("destroy", &serde_json::json!({ "id": gone })).unwrap();
+    }
+    assert_eq!(subjects(&cari(text("zamrud")).await), ["Laporan 1"]);
+
+    // Email baru yang ditemukan pencarian lebih dulu tetap diberitahukan, sekali saja; email lama tidak.
+    a.imap().await.unwrap().append(BOX, None, None, mail(300, "zamrud terbaru")).await.unwrap();
+    // Server mengindeks isi email sesaat setelah email masuk.
+    let mut hit = Vec::new();
+    for _ in 0..50 {
+        hit = cari(text("terbaru")).await;
+        if !hit.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(subjects(&hit), ["Laporan 300"]);
+    assert_eq!(subjects(&run().await), ["Laporan 300"]);
+    assert_eq!(count(), 202, "celah di bawah rentang sinkron tidak ikut diunduh");
+    a.imap().await.unwrap().append(BOX, None, None, mail(301, "biasa")).await.unwrap();
+    assert_eq!(subjects(&run().await), ["Laporan 301"]);
+
+    // Muat lebih lama mengisi celahnya, bukan melompat ke bawah email hasil pencarian.
+    crate::imap::older(&mut a.imap().await.unwrap(), &a.db, BOX).await.unwrap();
+    assert!(count() >= 261, "{}", count());
+
+    // Pencarian yang sudah diganti kata lain berhenti, yang terakhir tetap menjawab.
+    let (lama, baru) = tokio::join!(cari(text("isi")), cari(text("terbaru")));
+    assert_eq!((lama.len(), subjects(&baru)), (0, vec!["Laporan 300".to_string()]));
+    a.imap().await.unwrap().delete(BOX).await.unwrap();
 }

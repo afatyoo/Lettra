@@ -1560,6 +1560,33 @@ pub async fn search_advanced(app: AppHandle, state: State<'_, AppState>, filter:
     Ok(found)
 }
 
+/// Lanjutan pencarian akun IMAP: isi email dan email lama yang belum ada di komputer ini.
+/// None: `search_advanced` sudah lengkap, atau server tidak bisa ditanya untuk jenis akun ini.
+#[tauri::command]
+pub async fn search_server(state: State<'_, AppState>, filter: SearchFilter) -> Result<Option<Vec<Email>>, String> {
+    let a = active(&state)?;
+    if !a.is_imap() || crate::imap::search_criteria(&filter, false).is_none() {
+        return Ok(None);
+    }
+    Ok(Some(search_imap(&a, &filter).await?))
+}
+
+pub(crate) async fn search_imap(a: &Active, filter: &SearchFilter) -> Result<Vec<Email>, Error> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let turn = a.search_turn.fetch_add(1, SeqCst) + 1;
+    let stale = || a.search_turn.load(SeqCst) != turn;
+    let _one = a.searching.lock().await;
+    if stale() {
+        return Ok(Vec::new());
+    }
+    let mut s = a.imap().await?;
+    let found = crate::imap::search(&mut s, &a.db, filter, stale).await;
+    if matches!(found, Err(Error::Offline(_))) {
+        s.discard();
+    }
+    found
+}
+
 fn saved_of(a: &Active) -> Vec<SavedSearch> {
     a.db.lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -1739,7 +1766,9 @@ pub async fn folder_delete(app: AppHandle, state: State<'_, AppState>, id: Strin
             crate::ews::folder_op(&a.ews()?, &a.db, "delete", &id, "").await?
         } else {
             let mut s = a.imap().await?;
-            crate::imap::folder_op(&mut s, &a.db, "delete", &id, "").await?
+            let done = crate::imap::folder_op(&mut s, &a.db, "delete", &id, "").await;
+            a.drop_idle_imap();
+            done?
         };
         let _ = app.emit("changed", ());
         return Ok(());

@@ -25,9 +25,12 @@ pub struct Active {
     token: tokio::sync::Mutex<Option<(String, Instant)>>,
     /// Mencegah dua sync atau flush berjalan bersamaan.
     pub busy: tokio::sync::Mutex<()>,
-    /// Koneksi IMAP yang dipakai ulang; paling banyak dua sekaligus agar tidak kena batas server.
+    /// Koneksi IMAP yang dipakai ulang; paling banyak tiga sekaligus (sync, buka email, cari) agar tidak kena batas server.
     imap_idle: std::sync::Mutex<Vec<(crate::mailconf::ImapSession, Instant)>>,
     imap_slots: Arc<tokio::sync::Semaphore>,
+    /// Nomor pencarian server terakhir. Hanya satu yang jalan; yang lama berhenti begitu ada yang baru.
+    pub search_turn: std::sync::atomic::AtomicU64,
+    pub searching: tokio::sync::Mutex<()>,
 }
 
 /// Koneksi IMAP pinjaman. Saat dilepas, koneksi kembali ke kumpulan akun.
@@ -73,7 +76,7 @@ fn db_file(dir: &Path, email: &str) -> PathBuf {
 
 fn open(dir: &Path, account: Account, token: Option<(String, Instant)>) -> Result<Arc<Active>, String> {
     let db = Mutex::new(Store::open(&db_file(dir, &account.email))?);
-    Ok(Arc::new(Active { account, db, token: tokio::sync::Mutex::new(token), busy: Default::default(), imap_idle: Default::default(), imap_slots: Arc::new(tokio::sync::Semaphore::new(2)) }))
+    Ok(Arc::new(Active { account, db, token: tokio::sync::Mutex::new(token), busy: Default::default(), imap_idle: Default::default(), imap_slots: Arc::new(tokio::sync::Semaphore::new(3)), search_turn: Default::default(), searching: Default::default() }))
 }
 
 /// Kata sandi akun uji untuk tes ke server lokal, supaya tes tidak menyentuh keychain.
@@ -213,6 +216,11 @@ impl Active {
             return Err(Error::Rejected("Belum tersedia untuk akun Exchange".into()));
         }
         crate::imap::connect(conf, &self.password()?).await
+    }
+
+    /// Tutup koneksi cadangan. Carbonio memutus koneksi yang sedang membuka folder yang dihapus.
+    pub fn drop_idle_imap(&self) {
+        self.imap_idle.lock().unwrap_or_else(|p| p.into_inner()).clear();
     }
 
     /// Pinjam koneksi IMAP dari kumpulan; koneksi lama dicek dulu dengan NOOP.

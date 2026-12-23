@@ -326,6 +326,8 @@ export const en: Record<string, string> = {
   "Memuat sumber…": "Loading source…",
   "Memuat…": "Loading…",
   "Mencari…": "Searching…",
+  "Mencari juga di server…": "Also searching the server…",
+  "Pencarian di server gagal, yang tampil hanya email di komputer ini. {e}": "Searching the server failed. Only mail on this computer is shown. {e}",
   "Mengirim": "Sending",
   "Mengirim tanda baca…": "Sending read receipt…",
   "Mengunduh…": "Downloading…",

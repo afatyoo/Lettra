@@ -52,7 +52,7 @@ pub fn build_filter(f: &SearchFilter, mailboxes: &[Mailbox]) -> Result<Value, St
     if let Some(folder) = f.folder.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
         let found = mailboxes
             .iter()
-            .find(|m| m.role.as_deref() == Some(folder) || m.name.eq_ignore_ascii_case(folder))
+            .find(|m| is_folder(m, folder))
             .ok_or_else(|| format!("Folder tidak ditemukan: {folder}"))?;
         conditions.push(json!({ "inMailbox": found.id }));
     }
@@ -86,6 +86,11 @@ pub fn build_filter(f: &SearchFilter, mailboxes: &[Mailbox]) -> Result<Value, St
     Ok(json!({ "operator": "AND", "conditions": conditions }))
 }
 
+/// Cocok dengan `in:` menurut peran atau nama folder.
+pub fn is_folder(m: &Mailbox, wanted: &str) -> bool {
+    m.role.as_deref() == Some(wanted) || m.name.eq_ignore_ascii_case(wanted)
+}
+
 /// Pencarian di cache untuk akun IMAP/POP3 (tanpa query JMAP). Teks dicari di pengirim,
 /// penerima, subjek, dan pratinjau.
 pub fn matches_local(f: &SearchFilter, m: &crate::store::Email, mailboxes: &[Mailbox]) -> bool {
@@ -110,7 +115,7 @@ pub fn matches_local(f: &SearchFilter, m: &crate::store::Email, mailboxes: &[Mai
         return false;
     }
     if let Some(folder) = f.folder.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-        let ok = mailboxes.iter().filter(|b| b.role.as_deref() == Some(folder) || b.name.eq_ignore_ascii_case(folder)).any(|b| m.mailbox_ids.contains(&b.id));
+        let ok = mailboxes.iter().filter(|b| is_folder(b, folder)).any(|b| m.mailbox_ids.contains(&b.id));
         if !ok {
             return false;
         }
@@ -179,5 +184,20 @@ mod tests {
         assert!(text.contains("2026-12-01T00:00:00Z"), "{text}");
         assert!(text.contains("$label-proyek"), "{text}");
         assert!(text.contains("2048"), "{text}");
+    }
+
+    #[test]
+    fn kriteria_imap() {
+        let c = |f: SearchFilter| crate::imap::search_criteria(&f, false);
+        assert_eq!(c(SearchFilter { text: "rapat  \"besok\"".into(), ..Default::default() }).unwrap(), r#"TEXT "rapat" TEXT "\"besok\"""#);
+        // Isian tidak bisa menyelipkan perintah lain.
+        assert_eq!(c(SearchFilter { subject: Some("a\r\nA1 LOGOUT".into()), ..Default::default() }).unwrap(), r#"SUBJECT "a  A1 LOGOUT""#);
+        assert_eq!(c(SearchFilter { label: Some("a) ALL".into()), ..Default::default() }), None);
+        assert_eq!(c(SearchFilter { text: "idé".into(), ..Default::default() }).unwrap(), r#"CHARSET UTF-8 TEXT "idé""#);
+        let f = SearchFilter { text: "idé\r\nx rapat".into(), ..Default::default() };
+        assert_eq!(crate::imap::search_criteria(&f, true).unwrap(), "CHARSET UTF-8 TEXT {4+}\r\nidé TEXT \"x\" TEXT \"rapat\"");
+        let f = SearchFilter { from: Some("budi".into()), to: Some("ani".into()), unread: true, flagged: true, has_attachment: true, after: Some("2026-11-01".into()), before: Some("2026-12-09".into()), label: Some("proyek".into()), min_size_kb: Some(2), ..Default::default() };
+        assert_eq!(c(f).unwrap(), r#"FROM "budi" OR TO "ani" CC "ani" HEADER Content-Type "multipart/mixed" UNSEEN FLAGGED SINCE 1-Nov-2026 BEFORE 9-Dec-2026 KEYWORD $label-proyek LARGER 2047"#);
+        assert_eq!(c(SearchFilter::default()), None);
     }
 }

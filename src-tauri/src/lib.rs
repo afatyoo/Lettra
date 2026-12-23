@@ -157,6 +157,7 @@ pub fn run() {
             commands::label_delete,
             commands::label_apply,
             commands::search_advanced,
+            commands::search_server,
             commands::saved_searches,
             commands::saved_search_save,
             commands::saved_search_delete,

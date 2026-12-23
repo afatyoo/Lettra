@@ -55,6 +55,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   const [filter, setFilter] = useState<"all" | "unread">("all");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Email[] | null>(null);
+  /** Pencarian lanjutan di server (akun IMAP) masih berjalan. */
+  const [searching, setSearching] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [content, setContent] = useState<Opened | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -195,14 +197,32 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   }, [backend, data]);
 
   useEffect(() => {
+    setSearching(false);
     if (!query.trim()) { setResults(null); return; }
     let live = true;
+    let later: ReturnType<typeof setTimeout> | undefined;
+    const wanted = parseSearch(query);
     const timer = setTimeout(() => {
-      backend.searchAdvanced(parseSearch(query))
+      const local = backend.searchAdvanced(wanted)
         .then((r) => live && setResults(r))
         .catch((e) => { if (live) { setResults([]); setNotice(t("Pencarian butuh koneksi. {e}", { e })); } });
+      if (!backend.searchServer) return;
+      // Server ditanya setelah pengguna berhenti mengetik; hasil dari komputer ini sudah tampil lebih dulu.
+      setSearching(true);
+      later = setTimeout(() => {
+        local.then(() => (live ? backend.searchServer!(wanted) : null))
+          .then((more) => {
+            if (!live || !more) return;
+            setResults((old) => {
+              const have = new Set((old ?? []).map((m) => m.id));
+              return [...(old ?? []), ...more.filter((m) => !have.has(m.id))];
+            });
+          })
+          .catch((e) => { if (live) setNotice(t("Pencarian di server gagal, yang tampil hanya email di komputer ini. {e}", { e: errorText(e) })); })
+          .finally(() => { if (live) setSearching(false); });
+      }, 400);
     }, 300);
-    return () => { live = false; clearTimeout(timer); };
+    return () => { live = false; clearTimeout(timer); clearTimeout(later); };
   }, [backend, query]);
 
   const folders = useMemo(() => [...data.folders].sort((a, b) => (ROLES[a.role ?? ""]?.order ?? 9) - (ROLES[b.role ?? ""]?.order ?? 9)), [data.folders]);
@@ -227,6 +247,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
   }, [activeId, backend]);
 
   const emails = results ?? data.emails;
+  // Hanya akun IMAP yang mencari dalam dua tahap; nilai ini kosong untuk jenis akun lain.
+  const searchingServer = searching && caps?.calendarInvites != null;
   // Per percakapan: satu baris per thread, diwakili email terbaru. Per pesan: satu baris per email.
   const rows = useMemo(() => {
     let list: Email[][];
@@ -752,7 +774,8 @@ export function Mailbox({ backend, onAccount }: { backend: Backend; onAccount: (
         {notice && <p className="notice" role="status">{notice} <button aria-label={t("Tutup pemberitahuan")} onClick={() => setNotice("")}><IconX size={12} /></button></p>}
         {/* Kunci per folder: daftar masuk dari atas dengan halus saat pindah folder, bukan saat isinya berubah. */}
         <div className="list-scroll" key={view.starred ? "starred" : view.label ? `label:${view.label}` : activeId ?? ""}>
-          {rows.length === 0 && <div className="empty">{query ? (results ? t("Tidak ada email yang cocok.") : t("Mencari…")) : t("Tidak ada email di sini.")}</div>}
+          {searchingServer && rows.length > 0 && <div className="date-head" role="status">{t("Mencari juga di server…")}</div>}
+          {rows.length === 0 && <div className="empty">{query ? (results && !searchingServer ? t("Tidak ada email yang cocok.") : t("Mencari…")) : t("Tidak ada email di sini.")}</div>}
           {rows.map((group, index) => {
             const m = group[0];
             const unread = group.some((x) => x.unread);

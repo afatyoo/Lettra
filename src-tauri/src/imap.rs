@@ -219,7 +219,7 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: b
     let since: Option<u64> = if condstore { db(store).meta(&modseq_key)?.and_then(|v| v.parse().ok()) } else { None };
     let uv = mbox.uid_validity.unwrap_or(0);
     let uv_key = format!("imap.uv.{folder}");
-    let (local, pending) = {
+    let (local, pending, found) = {
         // Satu kunci untuk seluruh blok: meminta kunci kedua selagi yang pertama dipegang membuat sinkron macet.
         let mut st = db(store);
         if st.meta(&uv_key)?.and_then(|v| v.parse::<u32>().ok()) != Some(uv) {
@@ -228,7 +228,7 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: b
             st.delete_emails(&old)?;
             st.set_meta(&uv_key, &uv.to_string())?;
         }
-        (st.emails_in(folder, 1_000_000)?, pending_ids(&st.ops()?))
+        (st.emails_in(folder, 1_000_000)?, pending_ids(&st.ops()?), found_ids(&st, folder)?)
     };
     let on_server: HashSet<u32> = if mbox.exists == 0 { HashSet::new() } else { s.uid_search("ALL").await.map_err(imap_err)? };
 
@@ -282,9 +282,16 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: b
 
     // Email baru (UID di atas yang dikenal), plus celah di rentang yang sudah dikenal: misalnya
     // email yang batal dipindah. Folder kosong mengambil batch terbaru saja.
-    let max_known = known.keys().max().copied().unwrap_or(0);
-    let min_known = known.keys().min().copied().unwrap_or(u32::MAX);
-    let mut fresh_uids: Vec<u32> = on_server.iter().copied().filter(|u| (*u > max_known || *u >= min_known) && !known.contains_key(u)).collect();
+    // Email dari pencarian tidak ikut menentukan rentang.
+    let range = || known.iter().filter(|(_, m)| !found.contains(&m.id)).map(|(u, _)| *u);
+    let max_known = range().max().unwrap_or(0);
+    let min_known = range().min().unwrap_or(u32::MAX);
+    let is_new = |u: u32| match known.get(&u) {
+        // Email baru yang lebih dulu ditemukan pencarian tetap diberitahukan.
+        Some(m) => u > max_known && found.contains(&m.id) && !pending.contains(&m.id),
+        None => u > max_known || u >= min_known,
+    };
+    let mut fresh_uids: Vec<u32> = on_server.iter().copied().filter(|u| is_new(*u)).collect();
     fresh_uids.sort_unstable_by(|a, b| b.cmp(a));
     fresh_uids.truncate(BATCH);
     let fresh = fetch_headers(s, folder, uv, &fresh_uids).await?;
@@ -292,6 +299,7 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: b
         let mut st = db(store);
         st.upsert_emails(&changed)?;
         st.upsert_emails(&fresh)?;
+        prune_found(&st, folder, uv, fresh_uids.iter().copied().min().unwrap_or(u32::MAX).min(min_known))?;
     }
     let total = on_server.len() as u64;
     let unread = match s.uid_search("UNSEEN").await.map_err(imap_err) {
@@ -384,7 +392,11 @@ pub async fn sync_one(s: &mut ImapSession, store: &Db, folder: &str) -> Result<u
 pub async fn older(s: &mut ImapSession, store: &Db, folder: &str) -> Result<usize, Error> {
     let mbox = s.examine(folder).await.map_err(imap_err)?;
     let uv = mbox.uid_validity.unwrap_or(0);
-    let min_known = db(store).emails_in(folder, 1_000_000)?.iter().filter_map(|m| parse_id(&m.id)).filter(|(v, _, f)| *v == uv && *f == folder).map(|(_, u, _)| u).min();
+    let min_known = {
+        let st = db(store);
+        let found = found_ids(&st, folder)?;
+        st.emails_in(folder, 1_000_000)?.iter().filter(|m| !found.contains(&m.id)).filter_map(|m| parse_id(&m.id)).filter(|(v, _, f)| *v == uv && *f == folder).map(|(_, u, _)| u).min()
+    };
     let Some(min) = min_known else { return Ok(0) };
     if min <= 1 {
         return Ok(0);
@@ -393,7 +405,9 @@ pub async fn older(s: &mut ImapSession, store: &Db, folder: &str) -> Result<usiz
     uids.sort_unstable_by(|a, b| b.cmp(a));
     uids.truncate(BATCH);
     let list = fetch_headers(s, folder, uv, &uids).await?;
-    db(store).upsert_emails(&list)?;
+    let mut st = db(store);
+    st.upsert_emails(&list)?;
+    prune_found(&st, folder, uv, uids.last().copied().unwrap_or(min))?;
     Ok(list.len())
 }
 
@@ -613,34 +627,163 @@ async fn attachment_section(s: &mut ImapSession, id: &str, section: &str) -> Res
     Ok((leaf.name.unwrap_or_else(|| "lampiran".into()), leaf.mime, bytes))
 }
 
-/// Cari di server: TEXT di setiap folder yang bisa dipilih, hasil terbaru dulu.
-/// Belum dipakai: `search_advanced` untuk IMAP baru mencari di cache.
-pub async fn search(s: &mut ImapSession, store: &Db, query: &str) -> Result<Vec<Email>, Error> {
-    let q = query.replace(['"', '\\', '\r', '\n'], " ");
-    let q = q.trim();
-    if q.is_empty() {
-        return Ok(Vec::new());
+/// Email yang diambil per folder dan seluruhnya dalam satu pencarian.
+const FOUND_PER_FOLDER: usize = 100;
+const FOUND_MAX: usize = 300;
+
+/// Kriteria SEARCH untuk filter pencarian (folder dipilih terpisah). None: tidak bisa dinyatakan ke server IMAP.
+/// `literal`: server menerima literal tanpa menunggu (LITERAL+). Carbonio dan Zimbra menolak huruf di luar ASCII dalam tanda kutip.
+pub fn search_criteria(f: &crate::search::SearchFilter, literal: bool) -> Option<String> {
+    let quote = |v: &str| if literal && !v.is_ascii() { format!("{{{}+}}\r\n{v}", v.len()) } else { quote(v) };
+    let clean = |v: &str| v.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_string();
+    let field = |v: &Option<String>| v.as_deref().map(clean).filter(|v| !v.is_empty()).map(|v| quote(&v));
+    let mut out: Vec<String> = clean(&f.text).split_whitespace().take(10).map(|w| format!("TEXT {}", quote(w))).collect();
+    out.extend(field(&f.from).map(|v| format!("FROM {v}")));
+    out.extend(field(&f.to).map(|v| format!("OR TO {v} CC {v}")));
+    out.extend(field(&f.subject).map(|v| format!("SUBJECT {v}")));
+    if f.has_attachment {
+        // Penanda yang sama dengan `mime::has_attachment` saat hanya header yang diambil.
+        out.push("HEADER Content-Type \"multipart/mixed\"".into());
     }
-    let mut found = Vec::new();
-    let hide = crate::pim_folder::hidden(&db(store));
-    for f in folders(s).await?.into_iter().filter(|f| f.selectable && !hide.contains(&f.mailbox.id)) {
-        let folder = f.mailbox.id;
-        let Ok(mbox) = s.examine(&folder).await else { continue };
+    if f.unread {
+        out.push("UNSEEN".into());
+    }
+    if f.flagged {
+        out.push("FLAGGED".into());
+    }
+    for (key, day) in [("SINCE", &f.after), ("BEFORE", &f.before)] {
+        if let Some(d) = day.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            out.push(format!("{key} {}", chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()?.format("%-d-%b-%Y")));
+        }
+    }
+    if let Some(l) = f.label.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+        if !l.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+            return None;
+        }
+        out.push(format!("KEYWORD $label-{l}"));
+    }
+    if let Some(kb) = f.min_size_kb.filter(|kb| *kb > 0) {
+        out.push(format!("LARGER {}", kb.saturating_mul(1024).min(u32::MAX as u64) - 1));
+    }
+    if out.is_empty() {
+        return None;
+    }
+    let all = out.join(" ");
+    // Sebagian server menolak CHARSET, jadi hanya dikirim bila memang perlu.
+    Some(if all.is_ascii() { all } else { format!("CHARSET UTF-8 {all}") })
+}
+
+/// Cari di server, folder demi folder, termasuk isi email dan email yang belum ada di cache.
+/// `stale` diperiksa di antara folder: pencarian yang sudah diganti kata lain berhenti.
+pub async fn search(s: &mut ImapSession, store: &Db, f: &crate::search::SearchFilter, stale: impl Fn() -> bool) -> Result<Vec<Email>, Error> {
+    let literal = s.capabilities().await.map(|c| c.has_str("LITERAL+") || c.has_str("LITERAL-")).unwrap_or(false);
+    let Some(criteria) = search_criteria(f, literal) else { return Ok(Vec::new()) };
+    let order = {
+        let st = db(store);
+        let want = f.folder.as_deref().map(str::trim).filter(|v| !v.is_empty());
+        let boxes: Vec<(Mailbox, bool)> = st.mailboxes()?.into_iter().map(|m| {
+            let ok = want.is_none_or(|w| crate::search::is_folder(&m, w));
+            (m, ok)
+        }).collect();
+        crate::find_mail::search_order(&boxes, &crate::pim_folder::hidden(&st))
+    };
+    let (mut found, mut searched, mut refused) = (Vec::new(), 0, None);
+    for folder in order {
+        if stale() {
+            return Ok(Vec::new());
+        }
+        // Folder yang tidak bisa dibuka (mis. hanya wadah) dilewati; koneksi putus tidak.
+        let mbox = match s.examine(&folder).await.map_err(imap_err) {
+            Ok(m) => m,
+            Err(Error::Rejected(_)) => continue,
+            Err(e) => return Err(e),
+        };
+        if mbox.exists == 0 {
+            searched += 1;
+            continue;
+        }
+        let hits = match s.uid_search(&criteria).await.map_err(imap_err) {
+            Ok(h) => h,
+            Err(Error::Rejected(m)) => {
+                refused = Some(m);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        searched += 1;
         let uv = mbox.uid_validity.unwrap_or(0);
-        let Ok(hits) = s.uid_search(format!("CHARSET UTF-8 TEXT {}", quote(q))).await else { continue };
         let mut uids: Vec<u32> = hits.into_iter().collect();
         uids.sort_unstable_by(|a, b| b.cmp(a));
-        uids.truncate(50);
-        let cached: HashSet<String> = db(store).by_ids(&uids.iter().map(|u| email_id(uv, *u, &folder)).collect::<Vec<_>>())?.into_iter().map(|m| m.id).collect();
-        let missing: Vec<u32> = uids.iter().copied().filter(|u| !cached.contains(&email_id(uv, *u, &folder))).collect();
-        let fetched = fetch_headers(s, &folder, uv, &missing).await?;
-        db(store).upsert_emails(&fetched)?;
-        found.extend(uids.iter().map(|u| email_id(uv, *u, &folder)));
+        uids.truncate(FOUND_PER_FOLDER);
+        let missing: Vec<u32> = {
+            let st = db(store);
+            // Email yang sudah dihapus di sini tapi antreannya belum terkirim tidak dimunculkan lagi.
+            let pending = pending_ids(&st.ops()?);
+            let mut missing = Vec::new();
+            for uid in uids {
+                let id = email_id(uv, uid, &folder);
+                match st.email(&id)? {
+                    Some(m) => found.push(m),
+                    None if pending.contains(&id) => {}
+                    None => missing.push(uid),
+                }
+            }
+            missing
+        };
+        if !missing.is_empty() {
+            let list = fetch_headers(s, &folder, uv, &missing).await?;
+            cache_found(store, &folder, &list)?;
+            found.extend(list);
+        }
     }
-    let mut list = db(store).by_ids(&found)?;
-    list.sort_by(|a, b| b.received_at.cmp(&a.received_at));
-    list.truncate(100);
-    Ok(list)
+    if let (0, Some(m)) = (searched, refused) {
+        return Err(Error::Rejected(m));
+    }
+    found.sort_by(|a, b| b.received_at.cmp(&a.received_at));
+    found.truncate(FOUND_MAX);
+    Ok(found)
+}
+
+fn found_key(folder: &str) -> String {
+    format!("imap.found.{folder}")
+}
+
+/// Id email yang masuk cache lewat pencarian, di luar rentang yang disinkron.
+fn found_ids(st: &Store, folder: &str) -> Result<HashSet<String>, Error> {
+    Ok(st.meta(&found_key(folder))?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+}
+
+/// Simpan email hasil pencarian. Email ini dicatat, supaya sinkron tidak mengira semua email di antaranya
+/// belum diunduh, dan "muat lebih lama" tidak melompatinya.
+pub(crate) fn cache_found(store: &Db, folder: &str, list: &[Email]) -> Result<(), Error> {
+    let mut st = db(store);
+    let mut ids = found_ids(&st, folder)?;
+    for m in list {
+        if st.email(&m.id)?.is_none() {
+            ids.insert(m.id.clone());
+        }
+    }
+    st.set_meta(&found_key(folder), &serde_json::to_string(&ids).unwrap_or_default())?;
+    st.upsert_emails(list)?;
+    Ok(())
+}
+
+/// Catatan yang sudah masuk rentang sinkron (mulai dari UID `from`) atau tidak ada lagi dibuang.
+fn prune_found(st: &Store, folder: &str, uv: u32, from: u32) -> Result<(), Error> {
+    let old = found_ids(st, folder)?;
+    if old.is_empty() {
+        return Ok(());
+    }
+    let mut keep = HashSet::new();
+    for id in &old {
+        if parse_id(id).is_some_and(|(v, uid, _)| v == uv && uid < from) && st.email(id)?.is_some() {
+            keep.insert(id.clone());
+        }
+    }
+    if keep.len() != old.len() {
+        st.set_meta(&found_key(folder), &serde_json::to_string(&keep).unwrap_or_default())?;
+    }
+    Ok(())
 }
 
 // ---------- aksi dari antrean ----------
