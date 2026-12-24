@@ -67,25 +67,11 @@ pub fn hide_on_close(state: &AppState) -> bool {
     crate::desktop::should_hide(nilai.as_deref())
 }
 
-/// Ambil email yang baru dinotifikasi bila masih dalam 120 detik, sekaligus menghapus catatannya.
-pub fn take_recent_notification(state: &AppState) -> Option<(String, String)> {
-    let aktif = active(state).ok()?;
-    let (record, email) = {
-        let db = a_db(&aktif);
-        let record = db.meta("lastNotifiedEmail").ok().flatten();
-        if record.is_some() {
-            let _ = db.remove_meta("lastNotifiedEmail");
-        }
-        let id = record
-            .as_deref()
-            .and_then(|r| crate::desktop::recent_notification(r, chrono::Utc::now()));
-        let email = id.as_deref().and_then(|id| db.email(id).ok().flatten());
-        (record, email)
-    };
-    let _ = record;
-    let email = email?;
-    let mailbox = email.mailbox_ids.first().cloned().unwrap_or_default();
-    Some((email.id, mailbox))
+/// Folder pertama email yang notifikasinya diklik. `None` bila akun atau emailnya sudah tidak ada.
+pub fn mailbox_of(state: &AppState, account: &str, id: &str) -> Option<String> {
+    let a = named(state, account).ok()?;
+    let email = a_db(&a).email(id).ok().flatten()?;
+    Some(email.mailbox_ids.first().cloned().unwrap_or_default())
 }
 
 fn a_db(a: &Active) -> std::sync::MutexGuard<'_, crate::store::Store> {
@@ -374,9 +360,7 @@ fn notify(app: &AppHandle, a: &Active, fresh: &[Email]) {
 /// Notifikasi email. `id` dibuka saat notifikasinya diklik.
 fn announce(app: &AppHandle, a: &Active, title: &str, body: &str, id: &str) {
     let title = if account_count(app) > 1 { format!("{} · {title}", a.account.email) } else { title.to_string() };
-    crate::desktop::notify(app, &title, body);
-    let record = json!({ "id": id, "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true) });
-    let _ = a.db.lock().unwrap_or_else(|p| p.into_inner()).set_meta("lastNotifiedEmail", &record.to_string());
+    crate::desktop::notify(app, &title, body, Some((&a.account.email, id)));
 }
 
 /// Kirim email yang menunggu dan sinkron di latar.
@@ -471,7 +455,7 @@ async fn send_waiting(app: &AppHandle, a: &Arc<Active>) {
     }
     if let Some((title, body)) = crate::outbox::notice(&done).filter(|_| setting_on(a, "notifications", true)) {
         let title = if account_count(app) > 1 { format!("{} · {title}", a.account.email) } else { title };
-        crate::desktop::notify(app, &title, &body);
+        crate::desktop::notify(app, &title, &body, None);
     }
     let _ = app.emit(if is_current(app, &a.account.email) { "changed" } else { "accounts-changed" }, ());
     let problem = done.into_iter().find_map(|o| o.error).map(Error::Rejected).or(stopped);
@@ -2227,7 +2211,7 @@ fn check_reminders(app: &AppHandle, a: &Active, last_check: chrono::DateTime<chr
     let banyak = account_count(app) > 1;
     for d in due {
         let title = if banyak { format!("{} · {}", a.account.email, d.title) } else { d.title.clone() };
-        crate::desktop::notify(app, &title, &reminders::body(&d));
+        crate::desktop::notify(app, &title, &reminders::body(&d), None);
     }
 }
 

@@ -22,25 +22,6 @@ pub fn should_hide(setting: Option<&str>) -> bool {
     matches!(setting, Some(v) if v == "on")
 }
 
-/// Email yang baru saja dinotifikasi, kalau masih dalam 120 detik terakhir.
-pub fn recent_notification(record_json: &str, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
-    let v: Value = serde_json::from_str(record_json).ok()?;
-    let id = v["id"].as_str()?.to_string();
-    if id.is_empty() {
-        return None;
-    }
-    let at = v["at"].as_str()?;
-    let waktu = chrono::DateTime::parse_from_rfc3339(at).ok()?.with_timezone(&chrono::Utc);
-    let umur = now.signed_duration_since(waktu);
-    if umur.num_seconds() < -5 {
-        return None;
-    }
-    if umur.num_seconds() > 120 {
-        return None;
-    }
-    Some(id)
-}
-
 pub fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -189,14 +170,30 @@ pub fn notify_filter(fresh: &[Value], inbox_only: bool, inbox_id: &str, sparse: 
         .collect()
 }
 
-/// Notifikasi biasa, tanpa tombol.
-pub fn notify(app: &tauri::AppHandle, title: &str, body: &str) {
+/// Notifikasi biasa, tanpa tombol. `email` (akun dan id) dibuka kalau notifikasinya diklik.
+pub fn notify(app: &tauri::AppHandle, title: &str, body: &str, email: Option<(&str, &str)>) {
+    let (account, id) = email.unwrap_or_default();
     #[cfg(target_os = "macos")]
-    crate::mac_notify::plain(app, title, body);
+    {
+        let (handle, account, id) = (app.clone(), account.to_string(), id.to_string());
+        crate::mac_notify::plain(app, title, body, move || clicked(&handle, &account, &id));
+    }
     #[cfg(not(target_os = "macos"))]
     {
         use tauri_plugin_notification::NotificationExt;
-        let _ = app.notification().builder().title(title).body(body).show();
+        let _ = app.notification().builder().title(title).body(body).extra("account", account).extra("email", id).show();
+    }
+}
+
+/// Notifikasi biasa diklik: munculkan jendela, lalu buka emailnya kalau ada.
+pub fn clicked(app: &AppHandle, account: &str, id: &str) {
+    show_main(app);
+    if id.is_empty() {
+        return;
+    }
+    if let Some(mailbox) = crate::commands::mailbox_of(&app.state::<crate::commands::AppState>(), account, id) {
+        use tauri::Emitter;
+        let _ = app.emit("open-email", serde_json::json!({ "account": account, "id": id, "mailboxId": mailbox }));
     }
 }
 
@@ -259,20 +256,5 @@ mod tests {
         assert!(!should_hide(Some("ON")));
         assert!(!should_hide(Some("")));
         assert!(!should_hide(None));
-    }
-
-    #[test]
-    fn notifikasi_terbaru() {
-        let now = chrono::DateTime::parse_from_rfc3339("2026-12-02T10:00:00Z").unwrap().with_timezone(&chrono::Utc);
-        let rekam = |at: &str| format!(r#"{{"id":"e1","at":"{at}"}}"#);
-        assert_eq!(recent_notification(&rekam("2026-12-02T09:59:00Z"), now).as_deref(), Some("e1"));
-        assert_eq!(recent_notification(&rekam("2026-12-02T09:58:00Z"), now).as_deref(), Some("e1"));
-        assert_eq!(recent_notification(&rekam("2026-12-02T09:57:59Z"), now), None);
-        assert_eq!(recent_notification(&rekam("2026-12-02T10:00:03Z"), now).as_deref(), Some("e1"));
-        assert_eq!(recent_notification(&rekam("2026-12-02T10:00:10Z"), now), None);
-        assert_eq!(recent_notification("bukan json", now), None);
-        assert_eq!(recent_notification(r#"{"at":"2026-12-02T09:59:00Z"}"#, now), None);
-        assert_eq!(recent_notification(r#"{"id":"e1","at":"kemarin"}"#, now), None);
-        assert_eq!(recent_notification("", now), None);
     }
 }

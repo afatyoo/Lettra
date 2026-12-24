@@ -62,6 +62,9 @@ const ROLES: Record<string, { name: string; icon: typeof IconInbox; order: numbe
 
 const empty: Snapshot = { folders: [], emails: [], outbox: [], addresses: [] };
 
+/** Email dari notifikasi akun lain, dibuka setelah akunnya berganti. */
+let openAfterSwitch: { account: string; id: string; mailboxId: string } | null = null;
+
 export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAccount: (next: AccountInfo | null) => void }) {
   const backend = useMemo(() => routed(chosen), [chosen]);
   const [accounts, setAccounts] = useState<{ email: string; unread: number }[]>([]);
@@ -217,6 +220,13 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       onMailto: (draft) => { const d = draftFromMailto(draft); openDraft({ ...emptyDraft, ...d }); },
       onNew: () => compose(),
       onOpenEmail: (target) => {
+        if (target.account !== backend.account) {
+          // Akun lain dibuka dulu; emailnya menyusul setelah layarnya dimuat ulang. Jendela tulis tidak diganggu.
+          if (draftRef.current) return;
+          openAfterSwitch = target;
+          backend.switchAccount(target.account).then(onAccount).catch((e) => { openAfterSwitch = null; setToast({ text: errorText(e) }); });
+          return;
+        }
         const rencana = planOpenEmail(data.emails.map((m) => m.id), target);
         if (rencana.action === "select") {
           setSection("mail");
@@ -362,6 +372,15 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
 
   // Email yang dibuka lewat keyboard atau otomatis selalu terlihat di daftar.
   useEffect(() => { document.querySelector(".card.selected")?.scrollIntoView?.({ block: "nearest" }); }, [selectedId]);
+
+  // Notifikasi dari akun lain: akunnya baru saja dibuka.
+  useEffect(() => {
+    const target = openAfterSwitch;
+    openAfterSwitch = null;
+    if (target?.account !== backend.account) return;
+    pendingOpen.current = target.id;
+    go({ mailbox: target.mailboxId });
+  }, [backend]);
 
   // Email yang diminta dari notifikasi dibuka setelah folder tujuannya termuat.
   useEffect(() => {

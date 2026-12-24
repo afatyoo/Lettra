@@ -55,24 +55,23 @@ pub fn install(app: &AppHandle) {
     let _ = app.notification().on_action(move |p| {
         let extra = p.notification().map(|n| n.extra().clone()).unwrap_or_default();
         let text = |k: &str| extra.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
-        perform(&handle, p.action_id(), &text("account"), &text("task"), &text("key"));
+        let (account, uid) = (text("account"), text("task"));
+        if uid.is_empty() {
+            if step(p.action_id()) == Some(Step::Open) {
+                crate::desktop::clicked(&handle, &account, &text("email"));
+            }
+            return;
+        }
+        perform(&handle, p.action_id(), &account, &uid, &text("key"));
     });
 }
 
-/// Jalankan aksi dari notifikasi. `uid` kosong: notifikasi email atau acara.
+/// Jalankan aksi dari notifikasi tugas.
 fn perform(app: &AppHandle, action: &str, account: &str, uid: &str, base: &str) {
     let Some(step) = step(action) else { return };
-    if uid.is_empty() {
-        if step == Step::Open {
-            crate::desktop::show_main(app);
-        }
-        return;
-    }
     let Ok(a) = crate::commands::named(&app.state::<AppState>(), account) else { return };
     match step {
         Step::Open => {
-            // Email yang baru dinotifikasi tidak boleh ikut dibuka saat jendela mendapat fokus.
-            let _ = a.db.lock().unwrap_or_else(|p| p.into_inner()).remove_meta("lastNotifiedEmail");
             crate::desktop::show_main(app);
             let _ = app.emit("open-task", serde_json::json!({ "account": account, "uid": uid }));
         }

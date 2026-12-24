@@ -32,6 +32,8 @@ Full notes and installers for each version are on the [releases page](https://gi
 * Sending no longer waits for a sync, and snoozed mail returns on time while Lettra is open.
 * macOS asks for notification permission, and Settings shows when it is off.
 * Blank rows in the mail list on macOS, and links that did not open in the built app.
+* New mail no longer replaces the email you are reading when you return to the window. An email opens from a notification only when you click that notification, also for another account.
+* Updated `serde_json` to 1.0.157, which closes three published security advisories.
 * Signed emails without attachments no longer show the attachment icon on IMAP and POP3 accounts.
 * The date and sender above an email stay on one line in a narrow reading pane.
 * The account menu no longer runs past the sidebar, so unread counts and the active account are visible.

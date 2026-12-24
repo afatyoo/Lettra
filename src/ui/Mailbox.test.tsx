@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { demoBackend, type Email } from "../data/backend";
+import { demoBackend, type AccountInfo, type Backend, type Email } from "../data/backend";
 import { Mailbox } from "./Mailbox";
 
 async function buka() {
@@ -38,6 +38,30 @@ describe("Mailbox, pintasan keyboard", () => {
     await screen.findByText("Penawaran proyek migrasi email");
     tangkap.onNew?.();
     expect(await screen.findByRole("dialog", { name: "Email baru" })).toBeTruthy();
+  });
+
+  it("notifikasi membuka emailnya, dan berpindah akun dulu bila perlu", async () => {
+    const backend = demoBackend();
+    type Buka = NonNullable<Backend["subscribeDesktop"]> extends (h: infer H) => unknown ? H : never;
+    let h: Buka | undefined;
+    backend.subscribeDesktop = (x) => { h = x; return () => {}; };
+    const pindah = vi.fn(async (email: string) => ({ email }) as AccountInfo);
+    backend.switchAccount = pindah;
+    const onAccount = vi.fn();
+    const { unmount } = render(<Mailbox backend={backend} onAccount={onAccount} />);
+    await screen.findByText("Penawaran proyek migrasi email");
+    const email = (await backend.searchAdvanced({ text: "penawaran" }))[0];
+    const target = { id: email.id, mailboxId: email.mailboxIds[0] };
+
+    h!.onOpenEmail({ account: "lain@contoh.id", ...target });
+    await waitFor(() => expect(onAccount).toHaveBeenCalledWith({ email: "lain@contoh.id" }));
+    expect(document.querySelector(".card.selected")).toBeNull();
+    unmount();
+
+    const lain = demoBackend();
+    Object.defineProperty(lain, "account", { value: "lain@contoh.id" });
+    render(<Mailbox backend={lain} onAccount={() => {}} />);
+    await waitFor(() => expect(document.querySelector(".card.selected")?.textContent).toContain("Penawaran proyek migrasi email"));
   });
 
   it("mailto dari OS mengisi alamat, subjek, dan isi", async () => {

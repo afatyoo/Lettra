@@ -256,22 +256,13 @@ pub fn run() {
             });
             Ok(())
         })
-        .on_window_event(|window, event| match event {
-            tauri::WindowEvent::CloseRequested { api, .. } => {
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" && commands::hide_on_close(&window.state::<commands::AppState>()) {
                     api.prevent_close();
                     let _ = window.hide();
                 }
             }
-            tauri::WindowEvent::Focused(true) => {
-                if window.label() == "main" {
-                    if let Some((id, mailbox_id)) = commands::take_recent_notification(&window.state::<commands::AppState>()) {
-                        use tauri::Emitter;
-                        let _ = window.emit("open-email", serde_json::json!({ "id": id, "mailboxId": mailbox_id }));
-                    }
-                }
-            }
-            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("gagal menjalankan Lettra")

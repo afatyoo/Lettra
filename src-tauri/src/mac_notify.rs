@@ -1,12 +1,16 @@
 //! Notifikasi macOS. Menunggu klik lewat plugin memakan satu utas per notifikasi, dan utas utama
 //! memeriksa Notification Center dua kali per detik sampai notifikasinya ditutup, bisa berhari-hari.
-//! Karena itu notifikasi biasa tidak ditunggui, dan yang bertombol dibatasi jumlahnya.
+//! Karena itu notifikasi biasa tidak ditunggui: kliknya ditangkap langsung dari Notification Center.
+//! Yang bertombol tetap ditunggui, dan dibatasi jumlahnya.
 use block2::RcBlock;
 use notify_rust::{Notification, NotificationResponse};
-use objc2_foundation::{NSBundle, NSError};
+use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+#[allow(deprecated)]
+use objc2_foundation::{NSBundle, NSError, NSString, NSUserNotification, NSUserNotificationCenter};
 use objc2_user_notifications::{UNAlertStyle, UNAuthorizationOptions, UNAuthorizationStatus, UNNotificationSettings, UNUserNotificationCenter};
+use std::collections::VecDeque;
 use std::ptr::NonNull;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use tauri::AppHandle;
 
@@ -74,27 +78,99 @@ fn center() -> Option<objc2::rc::Retained<UNUserNotificationCenter>> {
     (bundle.bundleIdentifier().is_some() && bundle.bundlePath().to_string().ends_with(".app")).then(UNUserNotificationCenter::currentNotificationCenter)
 }
 
-fn build(app: &AppHandle, title: &str, body: &str) -> Notification {
+type OnClick = Box<dyn FnOnce() + Send>;
+
+/// Notifikasi biasa yang kliknya masih diingat. Yang lebih lama hanya memunculkan jendela.
+const MAX_CLICKS: usize = 50;
+static CLICKS: Mutex<VecDeque<(String, OnClick)>> = Mutex::new(VecDeque::new());
+static SENT: AtomicUsize = AtomicUsize::new(0);
+
+fn remember(list: &mut VecDeque<(String, OnClick)>, id: String, click: OnClick) {
+    if list.len() >= MAX_CLICKS {
+        list.pop_front();
+    }
+    list.push_back((id, click));
+}
+
+fn take(list: &mut VecDeque<(String, OnClick)>, id: &str) -> Option<OnClick> {
+    let at = list.iter().position(|(k, _)| k == id)?;
+    list.remove(at).map(|(_, click)| click)
+}
+
+#[allow(deprecated)]
+type Activated = extern "C-unwind" fn(&AnyObject, Sel, Option<&NSUserNotificationCenter>, &NSUserNotification);
+static LIBRARY: OnceLock<Option<Activated>> = OnceLock::new();
+
+/// Dipanggil macOS saat notifikasi diklik, sebelum diteruskan ke pustaka notifikasi.
+#[allow(deprecated)]
+extern "C-unwind" fn activated(this: &AnyObject, cmd: Sel, center: Option<&NSUserNotificationCenter>, n: &NSUserNotification) {
+    let id = n.identifier().map(|s| s.to_string()).unwrap_or_default();
+    if let Some(click) = take(&mut CLICKS.lock().unwrap_or_else(|p| p.into_inner()), &id) {
+        // Di utas lain: ini utas utama, dan kliknya membaca database.
+        std::thread::spawn(click);
+    }
+    if let Some(Some(library)) = LIBRARY.get() {
+        library(this, cmd, center, n);
+    }
+}
+
+/// Pasang `activated` di penerima milik pustaka notifikasi. `false` bila penerimanya tidak ditemukan.
+fn listen() -> bool {
+    let library = LIBRARY.get_or_init(|| {
+        let class = AnyClass::get(c"NotificationCenterDelegate")?;
+        let method = class.instance_method(objc2::sel!(userNotificationCenter:didActivateNotification:))?;
+        // Aman: tanda tangannya sama dengan metode aslinya, dan `sharedDelegate` mengembalikan satu objek tetap.
+        unsafe {
+            let _: *mut AnyObject = objc2::msg_send![class, sharedDelegate];
+            let old = method.set_implementation(std::mem::transmute::<Activated, Imp>(activated));
+            Some(std::mem::transmute::<Imp, Activated>(old))
+        }
+    });
+    library.is_some()
+}
+
+fn identify(app: &AppHandle) {
     // Build pengembangan tidak punya bundel sendiri: pinjam nama Lettra yang terpasang, supaya izinnya juga sama.
     // Tanpa itu dipakai Terminal, yang notifikasinya sering dimatikan di macOS. Namanya hanya bisa dipasang sekali.
     let borrowed = tauri::is_dev() && !std::path::Path::new("/Applications/lettra.app").exists();
     let _ = notify_rust::set_application(if borrowed { "com.apple.Terminal" } else { &app.config().identifier });
+}
+
+fn build(app: &AppHandle, title: &str, body: &str) -> Notification {
+    identify(app);
     let mut n = Notification::new();
     n.summary(title).body(body);
     n
 }
 
-/// Tampilkan tanpa menunggu. Klik tetap mengaktifkan aplikasi.
-pub fn plain(app: &AppHandle, title: &str, body: &str) {
-    let n = build(app, title, body);
+/// Tampilkan tanpa menunggu. `click` dijalankan kalau notifikasinya diklik.
+#[allow(deprecated)]
+pub fn plain(app: &AppHandle, title: &str, body: &str, click: impl FnOnce() + Send + 'static) {
+    let (app, title, body) = (app.clone(), title.to_string(), body.to_string());
     tauri::async_runtime::spawn_blocking(move || {
-        let _ = n.show();
+        identify(&app);
+        if !listen() {
+            let _ = build(&app, &title, &body).show();
+            return;
+        }
+        objc2::rc::autoreleasepool(|_| {
+            let id = format!("lettra-{}-{}", std::process::id(), SENT.fetch_add(1, SeqCst));
+            let n = NSUserNotification::new();
+            n.setIdentifier(Some(&NSString::from_str(&id)));
+            n.setTitle(Some(&NSString::from_str(&title)));
+            n.setInformativeText(Some(&NSString::from_str(&body)));
+            n.setHasActionButton(false);
+            remember(&mut CLICKS.lock().unwrap_or_else(|p| p.into_inner()), id, Box::new(click));
+            NSUserNotificationCenter::defaultUserNotificationCenter().deliverNotification(&n);
+        });
     });
 }
 
 /// Tampilkan dengan tombol (id dan judul). `act` menerima "tap" atau judul tombolnya.
 pub fn with_actions(app: &AppHandle, title: &str, body: &str, actions: &[(&str, &str)], act: impl FnOnce(&str) + Send + 'static) {
-    let Some(slot) = Slot::take(&WAITING) else { return plain(app, title, body) };
+    let Some(slot) = Slot::take(&WAITING) else {
+        return plain(app, title, body, move || act("tap"));
+    };
     let mut n = build(app, title, body);
     for (id, label) in actions {
         n.action(id, label);
@@ -128,6 +204,53 @@ mod tests {
         assert_eq!(level(UNAuthorizationStatus::Authorized, UNAlertStyle::Banner), "allowed");
         ask();
         assert_eq!(permission().await, None);
+    }
+
+    #[test]
+    fn klik_menjalankan_notifikasinya_sendiri() {
+        let hit = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let mut list = VecDeque::new();
+        for i in 0..MAX_CLICKS + 1 {
+            let hit = hit.clone();
+            remember(&mut list, format!("n{i}"), Box::new(move || hit.lock().unwrap().push(i)));
+        }
+        assert!(take(&mut list, "n0").is_none(), "yang paling lama dilupakan");
+        assert!(take(&mut list, "").is_none());
+        take(&mut list, "n7").unwrap()();
+        assert!(take(&mut list, "n7").is_none(), "satu notifikasi hanya sekali");
+        assert_eq!(*hit.lock().unwrap(), [7]);
+    }
+
+    /// Klik dikirim ke penerima pustaka, persis seperti yang dilakukan macOS.
+    #[test]
+    #[allow(deprecated)]
+    fn klik_dari_macos_sampai_ke_notifikasinya() {
+        assert!(listen());
+        assert!(listen(), "aman dipanggil lagi");
+        let (tx, rx) = std::sync::mpsc::channel();
+        for id in ["uji-a", "uji-b"] {
+            let tx = tx.clone();
+            remember(&mut CLICKS.lock().unwrap(), id.into(), Box::new(move || tx.send(id).unwrap()));
+        }
+        let class = AnyClass::get(c"NotificationCenterDelegate").unwrap();
+        // Di luar bundel aplikasi tidak ada Notification Center.
+        let center: Option<&NSUserNotificationCenter> = None;
+        let click = |id: &str| {
+            let n = NSUserNotification::new();
+            n.setIdentifier(Some(&NSString::from_str(id)));
+            // Aman: tanda tangan metode ini sama dengan yang dipanggil macOS.
+            unsafe {
+                let to: *mut AnyObject = objc2::msg_send![class, sharedDelegate];
+                let _: () = objc2::msg_send![to, userNotificationCenter: center, didActivateNotification: &*n];
+            }
+        };
+        let wait = std::time::Duration::from_secs(5);
+        click("bukan milik kita");
+        click("uji-b");
+        assert_eq!(rx.recv_timeout(wait), Ok("uji-b"));
+        click("uji-b");
+        click("uji-a");
+        assert_eq!(rx.recv_timeout(wait), Ok("uji-a"), "klik kedua pada notifikasi yang sama tidak dihitung");
     }
 
     #[test]

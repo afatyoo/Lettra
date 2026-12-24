@@ -185,7 +185,7 @@ export interface Backend extends TasksApi, NotesApi {
   sieveSave(rules: Rule[], replaceActive: boolean): Promise<void>;
   sieveBlockSender(email: string): Promise<void>;
   quota(): Promise<QuotaInfo[]>;
-  subscribeDesktop(handlers: { onMailto: (d: MailtoDraft) => void; onNew: () => void; onOpenEmail: (target: { id: string; mailboxId: string }) => void; onOpenTask?: (target: { account: string; uid: string }) => void }): () => void;
+  subscribeDesktop(handlers: { onMailto: (d: MailtoDraft) => void; onNew: () => void; onOpenEmail: (target: { account: string; id: string; mailboxId: string }) => void; onOpenTask?: (target: { account: string; uid: string }) => void }): () => void;
   /** Email asal tugas menurut Message-ID: cache dulu, lalu server. */
   openByMessageId(messageId: string): Promise<Email>;
   saveAttachment(emailId: string, blobId: string): Promise<string>;
@@ -341,7 +341,7 @@ export function liveBackend(account: string, server?: string): Backend {
       const offs = [
         listen("mailto-pending", ambil),
         listen("compose-new", () => onNew()),
-        listen<{ id: string; mailboxId: string }>("open-email", (e) => onOpenEmail(e.payload)),
+        listen<{ account: string; id: string; mailboxId: string }>("open-email", (e) => onOpenEmail(e.payload)),
         listen<{ account: string; uid: string }>("open-task", (e) => onOpenTask?.(e.payload)),
       ];
       ambil();
