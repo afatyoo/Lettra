@@ -3,15 +3,14 @@ import { useEffect, useRef, useState } from "react";
 import { IconBold, IconDots, IconItalic, IconLink, IconList, IconMaximize, IconMinus, IconPaperclip, IconSend, IconTrash, IconX } from "@tabler/icons-react";
 import type { Backend, Identity, Outgoing, Upload } from "../data/backend";
 import { extractCidImages, fileSizeLabel, mentionsAttachment } from "./composeHelpers";
+import { dropDraft, newDraftId, pushDraft, saveDraft, serverIdOf, type SaveResult } from "./draftStore";
 import { t } from "../i18n";
 
-export type Draft = { to: string; cc: string; bcc?: string; subject: string; html: string; inReplyTo: string | null; files?: Upload[]; /** Akun pengirim bila bukan akun yang sedang dipilih. */ account?: string }
+export type Draft = { to: string; cc: string; bcc?: string; subject: string; html: string; inReplyTo: string | null; files?: Upload[]; /** Akun pengirim bila bukan akun yang sedang dipilih. */ account?: string;
+  /** Kunci draft lokal. */ id?: string; /** Sudah ada di daftar draft lokal. */ saved?: boolean; /** Lampiran yang dulu tidak muat disimpan. */ missingFiles?: string[] }
   & Partial<Pick<Outgoing, "identityId" | "holdSeconds" | "requestReceipt" | "priority" | "replyTo">>;
 
 export const emptyDraft: Draft = { to: "", cc: "", subject: "", html: "", inReplyTo: null };
-export const draftKey = (account: string) => `lettra.draft.${account}`;
-/** Id email draft di server, disimpan terpisah dari isi draft. */
-export const draftServerKey = (account: string) => `lettra.draft.server.${account}`;
 
 const MAX_ATTACH = 20 * 1024 * 1024;
 const MAX_IMAGE = 2 * 1024 * 1024;
@@ -89,40 +88,52 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
   const range = useRef<Range | null>(null);
   const body = useRef(draft.html);
 
-  const save = () => localStorage.setItem(draftKey(backend.account), JSON.stringify({ to, cc, bcc, subject, html: body.current, inReplyTo: draft.inReplyTo }));
-  const discard = () => { localStorage.removeItem(draftKey(backend.account)); onClose(); };
+  const text = useRef("");
+  const [draftId] = useState(() => draft.id ?? newDraftId());
+  const [stored, setStored] = useState<SaveResult>("ok");
+  const [firstFiles] = useState(files);
+  /** Isi email sudah disentuh pengguna. */
+  const typed = useRef(false);
+  /** Terkirim atau dibuang: jangan disimpan lagi. */
+  const done = useRef(false);
 
-  /** Simpan draft ke folder Draft di server supaya muncul di klien lain. */
-  async function saveToServer() {
-    try {
-      const id = await backend.saveDraft({
-        id: localStorage.getItem(draftServerKey(backend.account)),
-        to, cc, bcc, subject,
-        html: editor.current?.innerHTML ?? body.current,
-        text: editor.current?.innerText ?? "",
-        attachments: files,
-      });
-      localStorage.setItem(draftServerKey(backend.account), id);
-    } catch (e) {
-      // Tanpa koneksi draft tetap ada di localStorage; dicoba lagi saat ditutup berikutnya.
-      console.warn("draft server gagal:", e);
+  const edited = () => typed.current || to !== draft.to || cc !== draft.cc || bcc !== (draft.bcc ?? "") || subject !== draft.subject
+    || files !== firstFiles || replyTo !== (draft.replyTo ?? "") || receipt !== !!draft.requestReceipt || priority !== (draft.priority || "normal");
+  /** Jendela yang belum diisi apa pun tidak meninggalkan draft kosong. */
+  const save = () => {
+    if (done.current || (!draft.saved && !edited())) return;
+    setStored(saveDraft(backend.account, draftId, {
+      to, cc, bcc, subject, html: body.current, inReplyTo: draft.inReplyTo, files,
+      identityId: fromId || null, requestReceipt: receipt, priority, replyTo, holdSeconds: holdPicked.current ? hold : undefined,
+    }));
+  };
+  const holdPicked = useRef(draft.holdSeconds !== undefined);
+  const readBody = () => { body.current = editor.current!.innerHTML; text.current = editor.current!.innerText ?? ""; };
+  // Dipakai juga oleh kode yang selesai belakangan, jadi isian lain harus yang terbaru.
+  const latestSave = useRef(save);
+  latestSave.current = save;
+  const touched = () => { typed.current = true; readBody(); latestSave.current(); };
+  const discard = () => { done.current = true; dropDraft(backend, draftId); onClose(); };
+
+  // Jendela bisa hilang karena ditutup, diganti email lain, atau pindah akun: semuanya lewat sini.
+  const leave = useRef(() => {});
+  leave.current = () => {
+    if (done.current || (!draft.saved && !edited())) return;
+    save();
+    if (edited() || !serverIdOf(backend.account, draftId)) {
+      void pushDraft(backend, draftId, { to, cc, bcc, subject, html: body.current, text: text.current, attachments: files });
     }
-  }
-
-  async function discardEverywhere() {
-    const id = localStorage.getItem(draftServerKey(backend.account));
-    localStorage.removeItem(draftServerKey(backend.account));
-    if (id) await backend.discardDraft(id).catch(() => {});
-    discard();
-  }
+  };
+  useEffect(() => () => leave.current(), []);
 
   useEffect(() => {
     if (editor.current) {
       editor.current.innerHTML = draft.html;
+      text.current = editor.current.innerText ?? "";
       if (draft.to) editor.current.focus();
     }
   }, [draft]);
-  useEffect(() => { save(); }, [to, cc, bcc, subject]);
+  useEffect(() => { save(); }, [to, cc, bcc, subject, files, fromId, receipt, priority, replyTo, hold]);
 
   useEffect(() => {
     backend.identities().then((list) => {
@@ -130,7 +141,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
       if (list.length > 0) setFromId((old) => old || list[0].id);
       // Identitas pertama punya pilihan tanda tangan sendiri: pakai itu, bukan pilihan umum.
       const first = list[0];
-      if (first && library.byIdentity?.[first.id] && !localStorage.getItem(draftKey(backend.account))) gantiBlok(signatureBlock(signatureFor(library, kind, first.id)));
+      if (first && library.byIdentity?.[first.id] && !draft.saved && !typed.current) gantiBlok(signatureBlock(signatureFor(library, kind, first.id)));
     }).catch(() => {});
     backend.settings().then((s) => {
       const detik = Number(s.holdSeconds ?? DEFAULT_HOLD);
@@ -143,17 +154,18 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
     const el = editor.current;
     if (!el) return;
     const blok = el.querySelector("[data-signature]");
-    if (!html) { blok?.remove(); body.current = el.innerHTML; return; }
+    if (!html) { blok?.remove(); readBody(); latestSave.current(); return; }
     if (blok) blok.outerHTML = html;
     else el.insertAdjacentHTML("beforeend", `<p><br></p>${html}`);
-    body.current = el.innerHTML;
+    readBody();
+    latestSave.current();
   }
   /** Tanda tangan teks dari identitas server (akun lama tanpa kumpulan tanda tangan). */
   function pasangTandaTangan(teks: string) {
     gantiBlok(teks.trim() ? `<div data-signature>--<br>${escapeHtml(teks.trim()).replace(/\n/g, "<br>")}</div>` : "");
   }
 
-  const format = (cmd: string, value?: string) => { editor.current?.focus(); document.execCommand(cmd, false, value); body.current = editor.current!.innerHTML; save(); };
+  const format = (cmd: string, value?: string) => { editor.current?.focus(); document.execCommand(cmd, false, value); touched(); };
 
   function applyLink() {
     const url = link?.trim() ?? "";
@@ -209,10 +221,6 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
         priority,
         replyTo,
       });
-      const draftId = localStorage.getItem(draftServerKey(backend.account));
-      localStorage.removeItem(draftServerKey(backend.account));
-      // Tidak ditunggu: waktu untuk membatalkan sudah berjalan.
-      if (draftId) void backend.discardDraft(draftId).catch(() => {});
       if (hold > 0) onHeld?.(id, subject, until);
       discard();
     } catch (e) {
@@ -228,7 +236,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
         <b>{t("Email baru")}<small>{t("dari {account}", { account: backend.account })}</small></b>
         <button className="icon-btn" aria-label={t("Kecilkan")} onClick={() => setMin(!min)}><IconMinus size={16} /></button>
         <button className="icon-btn" aria-label={t("Perbesar")} onClick={() => { setBig(!big); setMin(false); }}><IconMaximize size={15} /></button>
-        <button className="icon-btn" aria-label={t("Tutup, draft disimpan")} title={t("Tutup, draft disimpan")} onClick={() => { save(); void saveToServer(); onClose(); }}><IconX size={16} /></button>
+        <button className="icon-btn" aria-label={t("Tutup, draft disimpan")} title={t("Tutup, draft disimpan")} onClick={onClose}><IconX size={16} /></button>
       </div>
       <Recipients id="to" label={t("Kepada")} value={to} onChange={setTo} addresses={addresses} autoFocus={!draft.to}
         extra={!showCc && <button className="cc" onClick={() => setShowCc(true)}>{t("Cc Bcc")}</button>} />
@@ -238,7 +246,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
       </>}
       <div className="field"><label htmlFor="subj">{t("Subjek")}</label><input id="subj" value={subject} onChange={(e) => setSubject(e.target.value)} /></div>
       <div ref={editor} className="editor" contentEditable role="textbox" aria-multiline="true" aria-label={t("Isi email")}
-        onInput={() => { body.current = editor.current!.innerHTML; save(); }}
+        onInput={touched}
         onDrop={(e) => e.preventDefault()}
         onPaste={(e) => {
           const gambar = Array.from(e.clipboardData.items).find((i) => i.type.startsWith("image/"));
@@ -251,7 +259,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
             void readBase64(berkas).then((data) => {
               const cid = `img-${Date.now()}`;
               document.execCommand("insertHTML", false, `<img data-cid="${cid}" src="data:${berkas.type};base64,${data}">`);
-              body.current = editor.current!.innerHTML;
+              touched();
               setImages((old) => [...old, { name: `gambar-${old.length + 1}.png`, mime: berkas.type, data, cid }]);
               setSize((n) => n + berkas.size);
             });
@@ -300,7 +308,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
         )}
         {showOpts && <>
         <label className="opt">{t("Tunda kirim")}
-          <select value={hold} aria-label={t("Tunda kirim")} onChange={(e) => setHold(Number(e.target.value))}>
+          <select value={hold} aria-label={t("Tunda kirim")} onChange={(e) => { holdPicked.current = true; setHold(Number(e.target.value)); }}>
             {HOLDS.map((h) => <option key={h.value} value={h.value}>{t(h.text)}</option>)}
           </select>
         </label>
@@ -323,6 +331,9 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
           <button className="btn-line" onClick={() => setAskAttachment(false)}>{t("Kembali")}</button>
         </div>
       )}
+      {!!draft.missingFiles?.length && <p className="note composer-error" role="status">{t("Lampiran ini tidak ikut tersimpan, lampirkan lagi: {names}", { names: draft.missingFiles.join(", ") })}</p>}
+      {stored === "noFiles" && <p className="note composer-error" role="status">{t("Lampiran terlalu besar untuk disimpan bersama draft. Kalau Lettra ditutup sebelum email ini dikirim, lampirkan lagi.")}</p>}
+      {stored === "memory" && <p className="error composer-error" role="alert">{t("Penyimpanan penuh, jadi draft ini belum tersimpan di komputer. Kirim emailnya atau buang draft lain sebelum menutup Lettra.")}</p>}
       {error && <p className="error composer-error" role="alert">{error}</p>}
       <div className="composer-foot">
         <button className="send" onClick={send} disabled={busy}>{t("Kirim")}{" "}<IconSend size={15} /></button>
@@ -339,7 +350,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
         </label>
         <button className={`icon-btn ${showOpts ? "on" : ""}`} aria-label={t("Opsi kirim")} title={t("Opsi kirim")} aria-expanded={showOpts} onClick={() => setShowOpts(!showOpts)}><IconDots size={17} /></button>
         <span className="grow" />
-        <button className="icon-btn" aria-label={t("Buang draft")} title={t("Buang draft")} onClick={() => void discardEverywhere()}><IconTrash size={17} /></button>
+        <button className="icon-btn" aria-label={t("Buang draft")} title={t("Buang draft")} onClick={discard}><IconTrash size={17} /></button>
       </div>
     </div>
   );

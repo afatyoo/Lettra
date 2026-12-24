@@ -6,7 +6,7 @@ import {
 } from "@tabler/icons-react";
 import type { AccountInfo, Backend, Capabilities, Email, LabelDef, Opened, SavedSearch, Snapshot, Status, UnifiedPart, View } from "../data/backend";
 import { joinId, mergeInbox, routed, splitId, tagEmails, tagPart } from "../data/unified";
-import { Composer, draftKey, draftServerKey, emptyDraft, escapeHtml, type Draft } from "./Composer";
+import { Composer, emptyDraft, escapeHtml, type Draft } from "./Composer";
 import { Avatar, Reader } from "./Reader";
 import { Today } from "./Today";
 import { dayText } from "./taskLists";
@@ -25,6 +25,8 @@ import { AdvancedSearch } from "./AdvancedSearch";
 import { chips as searchChips, formatSearch, parseSearch } from "./searchQuery";
 import { readableTextColor } from "./labels";
 import { draftFromMailto, draftFromOutgoing } from "./drafts";
+import { dropDraft, loadDraft, newDraftId, saveDraft, type DraftInfo } from "./draftStore";
+import { LocalDrafts } from "./LocalDrafts";
 import { planOpenEmail } from "./openEmail";
 import { SettingsDialog, type SettingsSection } from "./SettingsDialog";
 import { CommandPalette } from "./CommandPalette";
@@ -202,7 +204,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     const bawa = backend.subscribeDesktop;
     if (!bawa) return;
     return bawa.call(backend, {
-      onMailto: (draft) => { const d = draftFromMailto(draft); setDraft({ ...emptyDraft, ...d }); },
+      onMailto: (draft) => { const d = draftFromMailto(draft); openDraft({ ...emptyDraft, ...d }); },
       onNew: () => compose(),
       onOpenEmail: (target) => {
         const rencana = planOpenEmail(data.emails.map((m) => m.id), target);
@@ -511,9 +513,25 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   }
 
 
+  /** Isi jendela tulis diganti; email yang tadi terbuka sudah tersimpan di daftar draft. */
+  function openDraft(next: Draft, lib: SignatureLibrary | null = null) {
+    setDraftLib(lib);
+    setDraft({ ...next, id: next.id ?? newDraftId() });
+  }
   function compose() {
-    const saved = localStorage.getItem(draftKey(backend.account));
-    setDraft(saved ? JSON.parse(saved) : { ...emptyDraft, html: signatureHtml() });
+    openDraft({ ...emptyDraft, html: signatureHtml() });
+  }
+  async function resumeDraft(d: DraftInfo) {
+    const account = d.account === backend.account ? undefined : d.account;
+    try {
+      const lib = await libraryOf(account);
+      const stored = loadDraft(d.account, d.id);
+      if (stored) openDraft({ ...stored, account }, lib);
+    } catch (e) { setToast({ text: errorText(e) }); }
+  }
+  function discardDraft(d: DraftInfo) {
+    const old = dropDraft(mailer(d.account), d.id);
+    setToast({ text: t("Draft dibuang."), undo: old ? () => { saveDraft(d.account, d.id, old); setToast(null); } : undefined });
   }
   const dropHeld = (id: number, account?: string) => setHeld((old) => old.filter((h) => h.id !== id || h.account !== account));
   const mailer = (account?: string) => (account && account !== backend.account ? backend.forAccount!(account) : backend);
@@ -527,11 +545,13 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
         setToast({ text: t("Email tidak dikirim. Tutup dulu jendela tulis, lalu pilih Ubah di Kotak Keluar.") });
         return;
       }
-      // Draft lain yang tersimpan di server tidak boleh tertimpa email ini.
-      localStorage.removeItem(draftServerKey(account ?? backend.account));
-      setDraftLib(await libraryOf(account));
-      setDraft({ ...draftFromOutgoing(message), account });
-      mailer(account).outbox(id, false).catch(fail);
+      const lib = await libraryOf(account);
+      const next = { ...draftFromOutgoing(message), account, id: newDraftId(), saved: true };
+      const kept = saveDraft(account ?? backend.account, next.id, next);
+      openDraft(next, lib);
+      // Baris di Kotak Keluar baru dibuang kalau isinya sudah aman sebagai draft.
+      if (kept === "ok") mailer(account).outbox(id, false).catch(fail);
+      else setToast({ text: t("Penyimpanan penuh, jadi salinan email ini tetap di Kotak Keluar sampai Anda membuangnya.") });
     } catch (e) {
       setToast({ text: errorText(e) });
     }
@@ -554,15 +574,14 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       const me = (account ?? backend.account).toLowerCase();
       const notMe = (s: string) => s.split(",").map((x) => x.trim()).filter((x) => x && !x.toLowerCase().includes(me));
       const mine = m.fromEmail.toLowerCase() === me;
-      setDraftLib(lib);
-      setDraft({
+      openDraft({
         to: mine ? m.to : m.replyTo || m.fromEmail,
         cc: all ? [...(mine ? [] : notMe(m.to)), ...notMe(m.cc)].join(", ") : "",
         subject: /^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`,
         html: signatureHtml("reply", lib) + quoted(m, o?.text ?? ""),
         inReplyTo: o?.messageId || null,
         account,
-      });
+      }, lib);
     } catch (e) { fail(e); }
   }
   async function forward(m = selected) {
@@ -574,8 +593,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       // Lampiran asli ikut diteruskan. Blob-nya sudah ada di akun yang sama,
       // jadi cukup kirim blobId-nya dan server memakai ulang tanpa upload lagi.
       const files = (o?.attachments ?? []).map((a) => ({ name: a.name, mime: a.mime, data: "", blobId: a.blobId }));
-      setDraftLib(lib);
-      setDraft({ ...emptyDraft, subject: `Fwd: ${m.subject}`, html: signatureHtml("reply", lib) + quoted(m, o?.text ?? ""), files, account });
+      openDraft({ ...emptyDraft, subject: `Fwd: ${m.subject}`, html: signatureHtml("reply", lib) + quoted(m, o?.text ?? ""), files, account }, lib);
     } catch (e) { fail(e); }
   }
 
@@ -861,6 +879,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
         </>}
 
         <div className="side-foot">
+          <LocalDrafts accounts={accounts.map((a) => a.email)} current={backend.account} openId={draft?.id} collapsed={collapsed}
+            onExpand={() => setCollapsed(false)} onOpen={(d) => void resumeDraft(d)} onDiscard={discardDraft} />
           {outboxCount > 0 && (
             <div className="outbox">
               <b>{t("Kotak Keluar (")}{outboxCount})</b>
@@ -886,7 +906,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       </aside>
 
       {section === "contacts" ? (
-        <Contacts empty={today(t("Pilih kontak untuk dilihat"))} backend={backend} readOnly={!!caps?.contactsReadOnly} onCompose={(email) => { setSection("mail"); setDraft({ ...emptyDraft, to: email, html: signatureHtml() }); }} />
+        <Contacts empty={today(t("Pilih kontak untuk dilihat"))} backend={backend} readOnly={!!caps?.contactsReadOnly} onCompose={(email) => { setSection("mail"); openDraft({ ...emptyDraft, to: email, html: signatureHtml() }); }} />
       ) : section === "tasks" ? (
         <Tasks empty={today(t("Pilih tugas untuk dilihat"), false)} backend={backend} refresh={pimTick} initialUid={taskUid} onOpenEmail={(id) => void openLinked(id)} accountNote={caps?.pimLocal ? t("Hanya disimpan di komputer ini") : undefined} />
       ) : section === "notes" ? (
@@ -1233,7 +1253,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
           )}
         </div>
       )}
-      {draft && <Composer key={draft.subject + draft.to + draft.inReplyTo} draft={draft} backend={mailer(draft.account)} library={draft.account && draftLib ? draftLib : sigLib} addresses={data.addresses} onClose={() => setDraft(null)} onHeld={(id, subject, until) => setHeld((old) => [...old, { id, subject, until, account: draft.account }])} />}
+      {draft && <Composer key={draft.id} draft={draft} backend={mailer(draft.account)} library={draft.account && draftLib ? draftLib : sigLib} addresses={data.addresses} onClose={() => setDraft((now) => (now?.id === draft.id ? null : now))} onHeld={(id, subject, until) => setHeld((old) => [...old, { id, subject, until, account: draft.account }])} />}
     </div>
   );
 }

@@ -280,19 +280,21 @@ pub async fn draft_save(s: &Session, drafts: &str, d: &DraftSave<'_>) -> Result<
     } else {
         email.as_object_mut().map(|o| o.remove("hasAttachment"));
     }
-    match d.id {
-        Some(id) if !id.is_empty() => {
-            let r = s.call("Email/set", json!({ "update": { id: email } })).await?;
-            if r["notUpdated"].get(id).is_some() {
-                return Err(Error::Rejected("Draft gagal diperbarui".into()));
-            }
-            Ok(id.to_string())
-        }
-        _ => {
-            let r = s.call("Email/set", json!({ "create": { "d": email } })).await?;
-            r["created"]["d"]["id"].as_str().map(str::to_string).ok_or_else(|| Error::Rejected("Draft gagal dibuat".into()))
+    let old = d.id.filter(|id| !id.is_empty());
+    if let Some(id) = old {
+        let r = s.call("Email/set", json!({ "update": { id: email.clone() } })).await?;
+        if r["notUpdated"].get(id).is_none() {
+            return Ok(id.to_string());
         }
     }
+    // Isi email di JMAP boleh tidak bisa diubah (RFC 8621), dan draft lama bisa sudah dihapus di klien lain:
+    // buat yang baru dulu, baru buang yang lama.
+    let r = s.call("Email/set", json!({ "create": { "d": email } })).await?;
+    let id = r["created"]["d"]["id"].as_str().map(str::to_string).ok_or_else(|| Error::Rejected("Draft gagal dibuat".into()))?;
+    if let Some(old) = old {
+        let _ = draft_destroy(s, old).await;
+    }
+    Ok(id)
 }
 
 /// Hapus draft di server, mis. setelah terkirim atau dibuang.

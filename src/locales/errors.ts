@@ -87,6 +87,7 @@ export const RUST_EN: [string, string][] = [
   ["Grup kontak belum tersedia untuk akun Exchange", "Contact groups are not available for Exchange accounts yet"],
   ["Folder tujuan tidak ada", "The target folder does not exist"],
   ["Draft gagal disimpan", "The draft could not be saved"],
+  ["Draft gagal dibuat", "The draft could not be created"],
   ["Server menolak akses ke alamat ini (403). Mungkin bukan alamat EWS.", "The server refused access to this address (403). It may not be an EWS address."],
   ["Isi email tidak bisa dibaca", "The email content could not be read"],
   ["Server menjawab HTTP {status}", "The server answered HTTP {status}"],
