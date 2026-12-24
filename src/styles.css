@@ -91,6 +91,8 @@ input, textarea { font: inherit; color: inherit; }
 .brand { display: flex; align-items: center; gap: 10px; padding: 0 6px; height: 32px; margin-bottom: 18px; }
 .brand-mark { width: 26px; height: 26px; border-radius: 7px; background: var(--ink); color: var(--on-ink); display: grid; place-items: center; }
 .brand-name { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; flex: 1; }
+/* Isi yang tidak muat digulir, bukan digepengkan. */
+.side > * { flex-shrink: 0; }
 .compose-btn { height: 38px; border-radius: 8px; background: var(--accent); color: var(--on-accent); font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 8px; margin-bottom: 14px; }
 .compose-btn:hover { opacity: 0.88; }
 .nav-item { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: 8px; color: var(--text-2); width: 100%; text-align: left; }
@@ -279,7 +281,7 @@ input, textarea { font: inherit; color: inherit; }
 .reply-main svg { flex: none; }
 .reply-main span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reply-bar .btn-line { width: auto; flex: none; height: 38px; padding: 0 14px; display: inline-flex; align-items: center; gap: 6px; }
-.outbox { font-size: 12px; border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin-bottom: 10px; max-height: 220px; overflow-y: auto; }
+.outbox { font-size: 12px; border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin-bottom: 10px; max-height: min(220px, 20vh); overflow-y: auto; }
 .outbox div { margin-top: 8px; }
 .outbox span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .outbox small { display: block; color: var(--text-3); overflow-wrap: anywhere; }
