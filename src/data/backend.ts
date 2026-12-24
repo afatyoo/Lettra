@@ -210,7 +210,7 @@ export function liveBackend(account: string, server?: string): Backend {
     server,
     live: true,
     labels: [],
-    snapshot: (v, limit) => invoke("snapshot", { mailbox: v.mailbox, starred: !!v.starred, limit: limit ?? null }),
+    snapshot: (v, limit) => invoke("snapshot", { mailbox: v.mailbox, starred: !!v.starred, label: v.label ?? null, limit: limit ?? null }),
     subscribe(onChange, onStatus) {
       const offs = [listen("changed", onChange), listen<Status>("status", (e) => onStatus({ ...e.payload, message: e.payload.message ? translateRust(e.payload.message) : null }))];
       return () => offs.forEach((p) => p.then((off) => off()));
@@ -511,7 +511,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
           total: emails.filter((m) => m.mailboxIds.includes(f.id) && !hidden(m, f.id)).length,
         })),
         emails: emails
-          .filter((m) => (v.starred ? m.flagged : v.label ? m.labels?.includes(v.label) : m.mailboxIds.includes(mailbox) && !hidden(m, mailbox)))
+          .filter((m) => (v.starred ? m.flagged : v.label ? m.labels?.includes(v.label) || m.keywords?.includes(`$label-${v.label}`) : m.mailboxIds.includes(mailbox) && !hidden(m, mailbox)))
           .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt))
           .slice(0, limit ?? 500),
         outbox: outbox.map((o) => ({ id: o.id, to: o.message.to, subject: o.message.subject, kind: "email", sendAt: o.message.sendAt, error: o.stopped ? "Pengiriman dibatalkan" : Date.now() < o.until ? null : t(NOT_SENT) })),

@@ -663,7 +663,7 @@ pub async fn logout(app: AppHandle, state: State<'_, AppState>) -> Result<Option
 }
 
 #[tauri::command]
-pub fn snapshot(state: State<'_, AppState>, mailbox: Option<String>, starred: bool, limit: Option<u32>) -> Result<Snapshot, String> {
+pub fn snapshot(state: State<'_, AppState>, mailbox: Option<String>, starred: bool, label: Option<String>, limit: Option<u32>) -> Result<Snapshot, String> {
     let a = active(&state)?;
     let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
     let folders = crate::snooze::mailboxes(&db)?;
@@ -673,6 +673,7 @@ pub fn snapshot(state: State<'_, AppState>, mailbox: Option<String>, starred: bo
     let limit = limit.unwrap_or(500).clamp(50, 20_000) as usize;
     let emails = match (starred, mailbox) {
         (true, _) => db.flagged(limit)?,
+        _ if label.is_some() => db.emails_with_keyword(label.as_deref().unwrap_or_default(), limit)?,
         (false, Some(id)) if inbox.as_ref() == Some(&id) => crate::snooze::inbox_list(&db, &id, limit)?,
         (false, Some(id)) => db.emails_in(&id, limit)?,
         (false, None) => Vec::new(),

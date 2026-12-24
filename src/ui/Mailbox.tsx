@@ -655,6 +655,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       folders: folders.map(place), labels: labelDefs, saved, targets: foldersFor(ids).map(place), mailLabels: oneAccount ? labelsFor(ids[0]) : [],
       canMove: (role) => mails.some((m) => { const to = roleFor(m.id, role); return !!to && !m.mailboxIds.includes(to); }),
       // Tanpa panel baca, konfirmasi hapus permanen untuk banyak email tidak terlihat.
+      canSnooze: canSnooze(ids),
       canDelete: !(picked && inTrash && prefs.pane === "off"),
       go,
       show: (next) => { setSection(next); setNotice(""); },
@@ -671,7 +672,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       },
       flag: (value) => (picked ? flagIds("flag", ids, value) : act("flag", mails[0], value)),
       seen: (value) => (picked ? flagIds("seen", ids, value) : act("seen", mails[0], value)),
-      label: applyLabel, labelMenu: () => setLabelMenu(true), compose, sync: syncNow,
+      label: applyLabel, labelMenu: () => setLabelMenu(true), snooze: () => askSnooze(ids), compose, sync: syncNow,
       switchAccount: (email) => { backend.switchAccount(email).then(onAccount).catch((e) => setToast({ text: errorText(e) })); },
       settings: (tab) => { setSettingsTab(tab); setSettingsOpen(true); },
       help: () => setShortcutsOpen(true),

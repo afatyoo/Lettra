@@ -32,6 +32,7 @@ export type CommandContext = {
   mailLabels: LabelDef[];
   canMove: (role: "archive" | "junk") => boolean;
   canDelete: boolean;
+  canSnooze: boolean;
   go: (view: View) => void;
   show: (screen: Screen) => void;
   search: (query: string) => void;
@@ -44,6 +45,7 @@ export type CommandContext = {
   seen: (value: boolean) => void;
   label: (slug: string, value: boolean) => void;
   labelMenu: () => void;
+  snooze: () => void;
   compose: () => void;
   sync: () => void;
   switchAccount: (email: string) => void;
@@ -67,6 +69,7 @@ export function buildCommands(c: CommandContext, typed: string): Command[] {
       add("forward", t("Teruskan"), () => c.forward(mails[0]), key("F"));
     }
     if (c.canMove("archive")) add("archive", t("Arsipkan"), () => c.moveRole("archive"), { keys: "E" });
+    if (c.canSnooze) add("snooze", t("Tunda…"), c.snooze, { keys: "Z" });
     if (c.canDelete) add("delete", t("Hapus"), c.remove, { keys: "#" });
     if (mails.some((m) => !m.flagged)) add("star", t("Beri bintang"), () => c.flag(true), key("S"));
     if (mails.some((m) => m.flagged)) add("unstar", t("Hapus bintang"), () => c.flag(false), key("S"));
