@@ -818,7 +818,7 @@ pub async fn open_email(state: State<'_, AppState>, account: Option<String>, id:
         has_remote,
         html,
         text: body.text,
-        attachments: body.attachments,
+        attachments: body.attachments.into_iter().map(|f| Attachment { name: plain_name(&f.name), ..f }).collect(),
         message_id: body.message_id,
         receipt_requested: body.receipt_requested && !answered,
         unsubscribe: body.unsubscribe,
@@ -1098,9 +1098,29 @@ pub async fn load_older(app: AppHandle, state: State<'_, AppState>, account: Opt
 }
 
 fn safe_name(name: &str) -> String {
-    let cleaned: String = name.chars().filter(|c| !c.is_control() && !"/\\:*?\"<>|".contains(*c)).collect();
+    let cleaned: String = plain_name(name).chars().filter(|c| !c.is_control() && !"/\\:*?\"<>|".contains(*c)).collect();
     let cleaned = cleaned.trim().trim_start_matches('.').chars().take(180).collect::<String>();
     if cleaned.is_empty() { "lampiran".into() } else { cleaned }
+}
+
+/// Tanpa karakter pengatur arah teks, yang bisa membuat `.app` terlihat seperti `.pdf`.
+fn plain_name(name: &str) -> String {
+    name.chars().filter(|c| !matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect()
+}
+
+/// Simpan berkas dari email dengan tanda "dari internet", supaya macOS dan Windows memeriksanya sebelum dibuka.
+/// Disk yang tidak mendukung tanda itu tetap boleh dipakai.
+fn write_download(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+    std::fs::write(path, data).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    let _ = xattr::set(path, "com.apple.quarantine", format!("0081;{:x};Lettra;", chrono::Utc::now().timestamp()).as_bytes());
+    #[cfg(target_os = "windows")]
+    {
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        let _ = std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    Ok(())
 }
 
 /// Nama berkas yang belum dipakai di folder itu, mis. `laporan.pdf`, `1-laporan.pdf`.
@@ -1123,7 +1143,7 @@ pub async fn save_attachment(app: AppHandle, state: State<'_, AppState>, account
     let data = download_blob(&a, &att.blob_id, &safe_name(&att.name), &att.mime).await?;
     let dir = app.path().download_dir().map_err(|e| e.to_string())?;
     let path = unique_download_path(&dir, &safe_name(&att.name));
-    std::fs::write(&path, data).map_err(|e| e.to_string())?;
+    write_download(&path, &data)?;
     let _ = app.opener().reveal_item_in_dir(&path);
     Ok(path.display().to_string())
 }
@@ -1387,7 +1407,7 @@ pub async fn save_eml(app: AppHandle, state: State<'_, AppState>, account: Optio
     let subject = subject_of(&a, &email_id);
     let base = if subject.trim().is_empty() { "email".to_string() } else { safe_name(&subject) };
     let path = unique_download_path(&dir, &format!("{base}.eml"));
-    std::fs::write(&path, data).map_err(|e| e.to_string())?;
+    write_download(&path, &data)?;
     let _ = app.opener().reveal_item_in_dir(&path);
     Ok(path.display().to_string())
 }
@@ -1456,7 +1476,7 @@ pub async fn save_all_attachments(app: AppHandle, state: State<'_, AppState>, ac
             Err(_) => { dilewati += 1; continue }
         };
         let path = unique_download_path(&folder, &safe_name(&att.name));
-        if std::fs::write(&path, data).is_ok() {
+        if write_download(&path, &data).is_ok() {
             count += 1;
         } else {
             dilewati += 1;
@@ -3563,7 +3583,7 @@ mod pst_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_setting, safe_name, stored_settings};
+    use super::{check_setting, safe_name, stored_settings, write_download};
     use crate::store::Store;
 
     #[test]
@@ -3595,6 +3615,19 @@ mod tests {
         assert_eq!(safe_name("../../.zshrc"), "zshrc");
         assert_eq!(safe_name("a/b\\c.pdf"), "abc.pdf");
         assert_eq!(safe_name(".."), "lampiran");
+        assert_eq!(safe_name("faktur\u{202e}fdp.app"), "fakturfdp.app");
+    }
+
+    #[test]
+    fn berkas_dari_email_ditandai_dari_internet() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.command");
+        write_download(&path, b"isi").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"isi");
+        #[cfg(target_os = "macos")]
+        assert!(String::from_utf8(xattr::get(&path, "com.apple.quarantine").unwrap().unwrap()).unwrap().starts_with("0081;"));
+        #[cfg(target_os = "windows")]
+        assert!(std::fs::read_to_string(format!("{}:Zone.Identifier", path.display())).unwrap().contains("ZoneId=3"));
     }
 }
 

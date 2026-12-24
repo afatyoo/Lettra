@@ -3,6 +3,9 @@ on:
   push:
     branches: [main, "feat/**"]
   pull_request:
+permissions:
+  contents: read
+
 jobs:
   build:
     strategy:
@@ -11,12 +14,14 @@ jobs:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with: { version: 10 }
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with: { node-version: 22, cache: pnpm }
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm test
@@ -24,7 +29,7 @@ jobs:
       # MSI menolak versi pre-release seperti 0.1.0-beta.1, jadi Windows hanya NSIS.
       # Build CI tidak punya kunci updater, jadi paket pembaruan bertanda tangan tidak dibuat di sini.
       - run: pnpm tauri build --debug --config src-tauri/tauri.no-updater.conf.json ${{ matrix.os == 'windows-latest' && '--bundles nsis' || '' }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: lettra-${{ matrix.os }}
           path: |
@@ -38,8 +43,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev libssl-dev

@@ -68,6 +68,8 @@ pub fn uid_set(uids: &[u32]) -> String {
 
 /// String IMAP berkutip untuk perintah mentah (SEARCH). Perintah async-imap untuk folder sudah mengutip sendiri.
 pub fn quote(name: &str) -> String {
+    // Baris baru di dalam tanda kutip akan dibaca server sebagai perintah berikutnya.
+    let name = name.replace(['\r', '\n', '\0'], "");
     format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
@@ -1188,6 +1190,7 @@ mod tests {
     #[test]
     fn nama_folder_dikutip_dan_diurai() {
         assert_eq!(quote(r#"A"b\c"#), r#""A\"b\\c""#);
+        assert_eq!(quote("a\r\nA1 DELETE x"), r#""aA1 DELETE x""#);
         assert_eq!(display_name("INBOX.Proyek", Some(".")), "INBOX/Proyek");
         assert_eq!(display_name("Entw&APw-rfe", Some("/")), "Entwürfe");
     }
