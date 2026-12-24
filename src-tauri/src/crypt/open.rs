@@ -75,7 +75,7 @@ pub fn looks_encrypted(b: &crate::store::Body) -> bool {
     b.attachments.iter().any(|a| {
         let mime = a.mime.to_ascii_lowercase();
         mime == "application/pgp-encrypted" || is_cms(&mime) || a.name.to_ascii_lowercase().ends_with(".p7m")
-    }) || b.text.trim_start().starts_with("-----BEGIN PGP MESSAGE-----")
+    }) || crate::mime::is_inline_pgp(&b.text)
 }
 
 /// Apakah email ini perlu dibaca utuh untuk dibuka atau diperiksa, dilihat dari isinya di cache.

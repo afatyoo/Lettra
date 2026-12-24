@@ -1,6 +1,7 @@
 //! Exchange Web Services (EWS): klien SOAP kecil di atas reqwest, Autodiscover, dan tes login.
 //! Target: Exchange on-premise (2010 SP2 sampai Subscription Edition) dan server yang kompatibel
 //! seperti Stalwart. Login Basic (username dan password).
+use crate::mime::Wrap;
 use crate::jmap::Error;
 use crate::mailconf::{MailConf, Protocol, Security, ServerConf};
 use quick_xml::events::Event;
@@ -525,8 +526,9 @@ pub(crate) const ITEM_PROPS: &str = concat!(
     r#"<t:FieldURI FieldURI="item:ConversationId"/><t:FieldURI FieldURI="message:From"/>"#,
     r#"<t:FieldURI FieldURI="message:ToRecipients"/><t:FieldURI FieldURI="message:CcRecipients"/>"#,
     r#"<t:FieldURI FieldURI="message:ReplyTo"/><t:FieldURI FieldURI="message:IsRead"/>"#,
-    r#"<t:FieldURI FieldURI="message:InternetMessageId"/>"#,
-    r#"<t:ExtendedFieldURI PropertyTag="0x1090" PropertyType="Integer"/>"#
+    r#"<t:FieldURI FieldURI="message:InternetMessageId"/><t:FieldURI FieldURI="item:ItemClass"/>"#,
+    r#"<t:ExtendedFieldURI PropertyTag="0x1090" PropertyType="Integer"/>"#,
+    r#"<t:ExtendedFieldURI DistinguishedPropertySetId="InternetHeaders" PropertyName="Content-Type" PropertyType="String"/>"#
 );
 
 fn mailboxes_of(n: Option<&Node>) -> Vec<(String, String)> {
@@ -547,12 +549,65 @@ fn join(list: &[(String, String)]) -> String {
         .join(", ")
 }
 
+fn content_type(n: &Node) -> String {
+    n.all("ExtendedProperty").find(|e| e.find("ExtendedFieldURI").and_then(|f| f.attr("PropertyName")).is_some_and(|p| p.eq_ignore_ascii_case("Content-Type"))).map(|e| e.text_of("Value")).unwrap_or_default()
+}
+
+/// Perlindungan email dari header aslinya, atau dari kelas itemnya (S/MIME) bila headernya tidak disimpan Exchange.
+fn wrap_of_item(n: &Node) -> Wrap {
+    match (crate::mime::wrap_of(&content_type(n)), n.text_of("ItemClass").to_ascii_lowercase().as_str()) {
+        (Wrap::None, "ipm.note.smime.multipartsigned") => Wrap::Signed,
+        (Wrap::None, "ipm.note.smime") => Wrap::Encrypted,
+        (w, _) => w,
+    }
+}
+
+/// Email yang tampak berlampiran padahal bisa jadi hanya tanda tangan atau isi terenkripsi: lihat daftar lampirannya.
+/// Kegagalan di sini tidak menggagalkan sinkron; paling jauh ikon lampirannya berlebih.
+async fn check_seals(ews: &Ews, unsure: &[String], list: &mut [crate::store::Email]) {
+    for ids in unsure.chunks(50) {
+        let Ok(items) = get_items(ews, ids, r#"<t:FieldURI FieldURI="item:Attachments"/>"#).await else { return };
+        for (id, item) in ids.iter().zip(items) {
+            let wrap = item.find("Attachments").map(seals_of).unwrap_or(Wrap::None);
+            if let Some(m) = list.iter_mut().find(|m| &m.id == id).filter(|_| wrap != Wrap::None) {
+                m.has_attachment = false;
+                m.encrypted = wrap == Wrap::Encrypted;
+            }
+        }
+    }
+}
+
+/// `None`: ada lampiran sungguhan. Selain itu, semua lampirannya milik tanda tangan atau enkripsi.
+fn seals_of(attachments: &Node) -> Wrap {
+    let files: Vec<(String, String)> = attachments.children.iter().map(|f| (f.text_of("ContentType").to_ascii_lowercase(), f.text_of("Name").to_ascii_lowercase())).collect();
+    if files.iter().any(|(mime, _)| mime == "application/pgp-encrypted") {
+        return Wrap::Encrypted;
+    }
+    match files.as_slice() {
+        [(mime, _)] if ["application/pkcs7-mime", "application/x-pkcs7-mime"].contains(&mime.split(';').next().unwrap_or_default()) => {
+            if mime.contains("signed-data") { Wrap::SignedInside } else { Wrap::Encrypted }
+        }
+        [] => Wrap::None,
+        _ if files.iter().all(|(mime, name)| crate::mime::is_seal_part(mime) || name.ends_with(".p7s") || name == "smime.p7m" || name == "signature.asc") => Wrap::Signed,
+        _ => Wrap::None,
+    }
+}
+
+/// Id email berlampiran yang perlu diperiksa: bertanda tangan, atau servernya tidak memberi header Content-Type.
+fn unsure_ids<'a>(items: impl Iterator<Item = &'a Node>) -> Vec<String> {
+    items
+        .filter(|i| i.text_of("HasAttachments") == "true" && (wrap_of_item(i) == Wrap::Signed || content_type(i).is_empty() && wrap_of_item(i) == Wrap::None))
+        .filter_map(|i| i.child("ItemId")?.attr("Id").map(str::to_string))
+        .collect()
+}
+
 /// Email dari elemen `Message` EWS.
 pub fn email_of(n: &Node, folder: &str) -> Option<crate::store::Email> {
     let id = n.child("ItemId")?.attr("Id")?.to_string();
     let read = n.text_of("IsRead") == "true";
     // PidTagFlagStatus: 2 = ditandai.
     let flagged = n.all("ExtendedProperty").any(|e| e.text_of("Value") == "2");
+    let wrap = wrap_of_item(n);
     let mut keywords = Vec::new();
     if read {
         keywords.push("$seen".to_string());
@@ -585,7 +640,8 @@ pub fn email_of(n: &Node, folder: &str) -> Option<crate::store::Email> {
         received_at: received,
         unread: !read,
         flagged,
-        has_attachment: n.text_of("HasAttachments") == "true",
+        has_attachment: n.text_of("HasAttachments") == "true" && !matches!(wrap, Wrap::Encrypted | Wrap::SignedInside),
+        encrypted: wrap == Wrap::Encrypted,
         size: n.text_of("Size").parse().unwrap_or(0),
         mailbox_ids: vec![folder.to_string()],
         keywords,
@@ -642,6 +698,8 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
                 }
             }
         }
+        let unsure = unsure_ids(changes.iter().flat_map(|c| &c.children).flat_map(|ch| &ch.children));
+        check_seals(ews, &unsure, &mut upserts).await;
         {
             let mut st = db(store);
             for m in upserts.iter_mut() {
@@ -912,7 +970,10 @@ pub async fn search(ews: &Ews, store: &crate::sync::Db, f: &crate::search::Searc
         }
         let ids: Vec<String> = chunk.iter().map(|(_, id)| id.clone()).collect();
         // Email yang baru saja hilang dari server menjawab Error dan dilewati.
-        let list: Vec<_> = get_items(ews, &ids, ITEM_PROPS).await?.iter().zip(chunk).filter_map(|(m, (folder, _))| m.child("Items")?.children.iter().find_map(|i| email_of(i, folder))).collect();
+        let items = get_items(ews, &ids, ITEM_PROPS).await?;
+        let mut list: Vec<_> = items.iter().zip(chunk).filter_map(|(m, (folder, _))| m.child("Items")?.children.iter().find_map(|i| email_of(i, folder))).collect();
+        let unsure = unsure_ids(items.iter().filter_map(|m| m.child("Items")).flat_map(|i| &i.children));
+        check_seals(ews, &unsure, &mut list).await;
         cache_found(store, &list)?;
         found.extend(list);
     }
@@ -1417,6 +1478,31 @@ mod tests {
         let conf = conf_for("https://autodiscover.vaulty.id/EWS/Exchange.asmx", &email).unwrap();
         println!("tes: {:?}", test(&conf, "password-salah-sengaja").await);
         println!("discover: {:?}", discover(&email, "password-salah-sengaja").await.map(|f| (f.source, f.conf.ews_url)));
+    }
+
+    #[test]
+    fn email_terenkripsi_dan_bertanda_tangan_dikenali() {
+        let one = |extra: &str| {
+            let n = parse_tree(&format!(r#"<t:Message xmlns:t="t"><t:ItemId Id="A"/><t:HasAttachments>true</t:HasAttachments>{extra}</t:Message>"#));
+            let n = if n.name == "Message" { n } else { n.find("Message").unwrap().clone() };
+            (email_of(&n, "F").map(|m| (m.encrypted, m.has_attachment, m.flagged)).unwrap(), unsure_ids(std::iter::once(&n)).len())
+        };
+        let header = |v: &str| format!(r#"<t:ExtendedProperty><t:ExtendedFieldURI DistinguishedPropertySetId="InternetHeaders" PropertyName="Content-Type" PropertyType="String"/><t:Value>{v}</t:Value></t:ExtendedProperty>"#);
+        assert_eq!(one(&header("multipart/encrypted; boundary=b")), ((true, false, false), 0));
+        assert_eq!(one(&header("multipart/signed; boundary=b")), ((false, true, false), 1));
+        assert_eq!(one("<t:ItemClass>IPM.Note.SMIME</t:ItemClass>"), ((true, false, false), 0));
+        assert_eq!(one("<t:ItemClass>IPM.Note.SMIME.MultipartSigned</t:ItemClass>"), ((false, true, false), 1));
+        assert_eq!(one("<t:ItemClass>IPM.Note</t:ItemClass>"), ((false, true, false), 1), "tanpa header: diperiksa");
+        assert_eq!(one(&header("multipart/mixed; boundary=b")), ((false, true, false), 0));
+        let files = |l: &[(&str, &str)]| {
+            let x: String = l.iter().map(|(n, c)| format!("<t:FileAttachment><t:Name>{n}</t:Name><t:ContentType>{c}</t:ContentType></t:FileAttachment>")).collect();
+            seals_of(parse_tree(&format!(r#"<r xmlns:t="t"><t:Attachments>{x}</t:Attachments></r>"#)).find("Attachments").unwrap())
+        };
+        assert_eq!(files(&[("signature.asc", "application/pgp-signature")]), Wrap::Signed);
+        assert_eq!(files(&[("a.pdf", "application/pdf"), ("signature.asc", "application/pgp-signature")]), Wrap::None);
+        assert_eq!(files(&[("", "application/pgp-encrypted"), ("encrypted.asc", "application/octet-stream")]), Wrap::Encrypted);
+        assert_eq!(files(&[("smime.p7m", "application/pkcs7-mime")]), Wrap::Encrypted);
+        assert_eq!(files(&[("kunci.asc", "application/pgp-keys")]), Wrap::None);
     }
 
     #[test]

@@ -224,18 +224,18 @@ fn collect_rule(rule: &Rule, start: NaiveDateTime, out: &mut Vec<NaiveDateTime>)
 }
 
 /// Satu kejadian setelah perubahan khususnya diterapkan.
-struct One {
-    title: String,
-    start: NaiveDateTime,
-    duration: String,
-    zone: Option<String>,
-    all_day: bool,
-    location: Option<String>,
+pub(crate) struct One {
+    pub title: String,
+    pub start: NaiveDateTime,
+    pub duration: String,
+    pub zone: Option<String>,
+    pub all_day: bool,
+    pub location: Option<String>,
 }
 
 /// Terapkan `recurrenceOverrides` (RFC 8984 4.3.5) pada satu kejadian. Bagian yang tidak disebut mengikuti seri,
 /// nilai yang tidak terbaca diabaikan.
-fn changed(event: &Event, patch: &serde_json::Value, original: NaiveDateTime) -> One {
+pub(crate) fn one(event: &Event, patch: &serde_json::Value, original: NaiveDateTime) -> One {
     let text = |k: &str| patch[k].as_str().map(str::to_string);
     let location = patch.as_object().into_iter().flatten().find_map(|(k, v)| match k.as_str() {
         "locations" => Some(v.as_object().and_then(|m| m.values().next()).and_then(|l| l["name"].as_str()).unwrap_or_default()),
@@ -290,7 +290,7 @@ pub(crate) fn expand_in(event: &Event, from: DateTime<Utc>, to: DateTime<Utc>, m
         if excluded.contains(key.as_str()) || event.overrides[&key]["excluded"].as_bool() == Some(true) {
             continue;
         }
-        let one = changed(event, &event.overrides[&key], original);
+        let one = one(event, &event.overrides[&key], original);
         let own = one.zone.as_deref().and_then(|name| name.parse::<Tz>().ok());
         let tz = if one.all_day && one.start.time() == chrono::NaiveTime::MIN { machine.or(own) } else { own };
         let Some(length) = parse_duration(&one.duration) else { continue };

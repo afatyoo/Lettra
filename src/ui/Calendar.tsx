@@ -64,10 +64,14 @@ type FormState = {
   alert: string;
   /** Pengulangan saat form dibuka; null untuk acara baru. */
   series: Series | null;
-  /** Satu kejadian dari seri Exchange: pengulangannya tidak bisa diubah dari sini. */
+  /** Satu kejadian dari seri: pengulangan dan kalendernya tidak bisa diubah dari sini. */
   seriesPart: boolean;
+  /** Rapat buatan sendiri: pesertanya dikabari bila jam atau tempat berubah. */
+  own: boolean;
+  /** Seluruh seri di Exchange, dibuka lewat salah satu kejadiannya: tanpa jam, tanggal, dan peserta. */
+  wholeSeries: boolean;
   /** Isi asli saat form dibuka; null untuk acara baru. `loaded` null: cache lama, tidak diketahui. */
-  original: { description: string; location: string; timeZone: string; loaded: boolean | null; alert: string; attendees: { email: string; optional: boolean }[] | null; attendeesMissing: boolean; when: string } | null;
+  original: { title: string; description: string; location: string; timeZone: string; loaded: boolean | null; alert: string; attendees: { email: string; optional: boolean }[] | null; attendeesMissing: boolean; when: string } | null;
 };
 
 const REPEAT_OPTIONS: { value: string; text: string }[] = [
@@ -142,7 +146,7 @@ function whenOf(f: Pick<FormState, "allDay" | "startDate" | "startTime" | "endDa
 
 /** Peserta acara lama akan dikirimi perubahan bila disimpan sekarang. */
 function tellsPeople(f: FormState): boolean {
-  return !!f.original && f.canEditAttendees && f.attendees.trim() !== "" && (whenOf(f) !== f.original.when || f.location !== f.original.location);
+  return !!f.original && f.own && f.attendees.trim() !== "" && (whenOf(f) !== f.original.when || f.location !== f.original.location);
 }
 
 function mulaiForm(form: FormState): string {
@@ -202,7 +206,7 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
   /** Menunggu pilihan: kejadian ini saja, atau seluruh seri. */
   const [choose, setChoose] = useState<"edit" | "delete" | null>(null);
   /** Yang dihapus hanya kejadian yang dibuka. */
-  const [only, setOnly] = useState(false);
+  const [only, setOnly] = useState<boolean | null>(null);
   const [addresses, setAddresses] = useState<string[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
   const handled = useRef<number | null>(null);
@@ -340,6 +344,8 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
       alert: "",
       series: null,
       seriesPart: false,
+      wholeSeries: false,
+      own: true,
       original: null,
     };
   }
@@ -362,14 +368,15 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request]);
 
-  async function ubah(occurrence: Occurrence, one = false) {
+  async function ubah(occurrence: Occurrence, one = false, whole = false) {
     // Tanpa rincian, form akan kosong dan menimpa pengulangan, peserta, dan deskripsi.
-    let ev = detailEvent;
+    // Satu kejadian bisa punya judul, jam, atau tempat sendiri, jadi rinciannya dibaca terpisah.
+    let ev = one ? null : detailEvent;
     if (!ev) {
       setBusy(true);
       setError("");
       try {
-        ev = await backend.getEvent(occurrence.eventId);
+        ev = await backend.getEvent(one ? partId(occurrence) : occurrence.eventId);
       } catch (e) {
         setError(String(e));
         return;
@@ -377,11 +384,11 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
         setBusy(false);
       }
     }
-    if (one) formUbah({ ...occurrence, eventId: partId(occurrence) }, { ...ev, id: partId(occurrence), start: occurrence.localStart, rules: [], excluded: [], overrides: null, rulesPartial: false, seriesPart: true });
-    else formUbah(occurrence, ev);
+    if (one) formUbah({ ...occurrence, eventId: partId(occurrence) }, ev);
+    else formUbah(occurrence, ev, whole);
   }
 
-  function formUbah(occurrence: Occurrence, ev: CalendarEvent) {
+  function formUbah(occurrence: Occurrence, ev: CalendarEvent, whole = false) {
     // Form mengubah seluruh seri, jadi pakai awal seri (waktu di zona acara), bukan kejadian yang diklik.
     const start = ev.start || occurrence.localStart;
     const lama = new Date(occurrence.endUtc).getTime() - new Date(occurrence.startUtc).getTime();
@@ -410,11 +417,14 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
       description: ev.description ?? "",
       calendarId: occurrence.calendarId,
       attendees: people.map((p) => p.email).join(", "),
-      canEditAttendees: own,
+      own,
+      // JMAP: daftar peserta milik serinya, jadi tidak diubah per kejadian.
+      canEditAttendees: own && !whole && !(invites == null && occurrence.eventId.includes("#")),
       alert: alertValue(ev),
       series,
       seriesPart: ev.seriesPart ?? false,
-      original: { description: ev.description ?? "", location: ev.location ?? "", timeZone, loaded: ev.descriptionLoaded ?? null, alert: alertValue(ev), attendees: own ? people.map((p) => ({ email: p.email, optional: p.role === "optional" })) : null, attendeesMissing: ev.attendeesLoaded === false, when: whenOf(when) },
+      wholeSeries: whole,
+      original: { title: ev.title ?? occurrence.title, description: ev.description ?? "", location: ev.location ?? "", timeZone, loaded: ev.descriptionLoaded ?? null, alert: alertValue(ev), attendees: own ? people.map((p) => ({ email: p.email, optional: p.role === "optional" })) : null, attendeesMissing: ev.attendeesLoaded === false, when: whenOf(when) },
     });
     setDetail(null);
     setError("");
@@ -453,6 +463,7 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
       ...(form.original && {
         descriptionChanged: form.description !== form.original.description,
         locationChanged: form.location !== form.original.location,
+        ...(form.wholeSeries && { wholeSeries: true, titleChanged: form.title.trim() !== form.original.title.trim() }),
         timeChanged: whenOf(form) !== form.original.when,
         descriptionLoaded: form.original.loaded === true,
         timeZoneChanged: form.timeZone.trim() !== form.original.timeZone,
@@ -481,7 +492,9 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
     setBusy(true);
     setError("");
     try {
-      await backend.deleteEvent(only ? partId(occurrence) : occurrence.eventId, notify);
+      // Tanpa pilihan yang jelas, jangan pernah menghapus seluruh seri.
+      if (tukar) await backend.deleteEvent(occurrence.eventId, notify, only === false);
+      else await backend.deleteEvent(only ? partId(occurrence) : occurrence.eventId, notify);
       setDetail(null);
       setConfirm(false);
       load();
@@ -519,7 +532,7 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
     setDetail(o);
     setConfirm(false);
     setChoose(null);
-    setOnly(false);
+    setOnly(null);
     setError("");
   }
 
@@ -531,8 +544,10 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
 
   // Kalender orang lain yang dibagikan bisa hanya untuk dibaca.
   const tetap = readOnly || calendars.find((c) => c.id === detail?.calendarId)?.canWrite === false;
-  // Hanya CalDAV yang bisa memisahkan satu kejadian, dan serinya harus sudah ada di server.
-  const satuan = !!detail?.recurring && invites != null && !detail.eventId.startsWith("local-");
+  // Exchange memecah seri per kejadian; seluruh serinya ditunjuk lewat kejadian yang dibuka.
+  const tukar = invites == null && !!detail && !!detailEvent?.seriesPart;
+  // Serinya harus sudah ada di server sebelum satu kejadiannya bisa dipisah.
+  const satuan = tukar || (!!detail?.recurring && !detail.eventId.startsWith("local-"));
   const undang = !!form && form.canEditAttendees && invites !== false;
 
   return (
@@ -664,7 +679,7 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
                   {[true, false].map((one) => (
                     <button key={String(one)} className="btn-line" disabled={busy} onClick={() => {
                       setChoose(null);
-                      if (choose === "edit") void ubah(detail, one);
+                      if (choose === "edit") void ubah(detail, one && !tukar, !one && tukar);
                       else { setOnly(one); setConfirm(true); }
                     }}>{one ? t("Kejadian ini saja") : t("Seluruh seri")}</button>
                   ))}
@@ -672,7 +687,7 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
                 </>
               ) : confirm ? (
                 <>
-                  <span className="note">{batal ? t("Kabari peserta bahwa rapat ini batal?") : only ? t("Hapus kejadian ini saja?") : satuan ? t("Hapus seluruh seri?") : t("Yakin hapus?")}</span>
+                  <span className="note">{batal ? t("Kabari peserta bahwa rapat ini batal?") : only ? t("Hapus kejadian ini saja?") : only === false ? t("Hapus seluruh seri?") : t("Yakin hapus?")}</span>
                   <button className="btn-line danger" disabled={busy} onClick={() => void hapus(detail, batal)}>{batal ? t("Hapus dan kabari") : t("Ya, hapus")}</button>
                   {/* Server CalDAV selalu mengabari bila satu kejadian dari seri dihapus. */}
                   {batal && !(invites && (only || detailEvent?.seriesPart)) && <button className="btn-line" disabled={busy} onClick={() => void hapus(detail, false)}>{t("Hapus tanpa mengabari")}</button>}
@@ -696,7 +711,7 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
               <label htmlFor="ev-title">{t("Judul")}</label>
               <input id="ev-title" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
             </div>
-            <label className="cal-check">
+            {!form.wholeSeries && <label className="cal-check">
               <input type="checkbox" checked={form.allDay}
                 onChange={(e) => {
                   const allDay = e.target.checked;
@@ -706,12 +721,13 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
                 }} />
               
               {t("Semua hari")}
-            </label>
+            </label>}
             {form.series && form.series.rules.length > 0 && (
               <p className="note cal-hint">{t("Perubahan berlaku untuk seluruh seri.")} {t("Mulai dan selesai adalah kejadian pertama seri ini.")}</p>
             )}
-            {form.seriesPart && <p className="note cal-hint">{t("Acara ini bagian dari seri. Hanya kejadian ini yang diubah.")}</p>}
-            <div className="cal-row">
+            {form.wholeSeries ? <p className="note cal-hint">{t("Perubahan berlaku untuk seluruh seri.")} {t("Jam dan tanggal diubah per kejadian.")} {tellsPeople(form) && t("Semua peserta akan dikirimi perubahan jam atau tempat ini.")}</p>
+              : form.seriesPart && <p className="note cal-hint">{t("Acara ini bagian dari seri. Hanya kejadian ini yang diubah.")}</p>}
+            {!form.wholeSeries && <><div className="cal-row">
               <div className="field">
                 <label htmlFor="ev-start">{t("Mulai")}</label>
                 <input id="ev-start" type="date" required value={form.startDate} onChange={(e) => setForm({ ...form, startDate: e.target.value, endDate: form.endDate < e.target.value ? e.target.value : form.endDate })} />
@@ -735,11 +751,12 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
                 </div>
               )}
             </div>
+            </>}
             <div className="field">
               <label htmlFor="ev-loc">{t("Lokasi")}</label>
               <input id="ev-loc" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} />
             </div>
-            <div className="field">
+            {!form.wholeSeries && <><div className="field">
               <label htmlFor="ev-people">{t("Peserta")}</label>
               <input id="ev-people" list="ev-people-list" value={form.attendees} disabled={!undang}
                 placeholder={t("alamat@contoh.co.id, dipisah koma")}
@@ -751,7 +768,8 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
                 })}
               </datalist>
             </div>
-            <p className="note cal-hint">{invites === false ? t("Server ini tidak mengirim undangan, jadi peserta tidak bisa diatur dari sini.") : invites && form.original && form.canEditAttendees && form.attendees.trim() ? t("Server mengabari semua peserta setiap kali acara ini diubah, termasuk judulnya.") : tellsPeople(form) ? t("Semua peserta akan dikirimi perubahan jam atau tempat ini.") : form.canEditAttendees ? t("Server yang akan mengirim undangan.") : form.original?.attendeesMissing ? t("Peserta belum berhasil dimuat, jadi belum bisa diubah.") : t("Peserta diatur oleh penyelenggara.")}</p>
+            <p className="note cal-hint">{invites === false ? t("Server ini tidak mengirim undangan, jadi peserta tidak bisa diatur dari sini.") : invites && form.original && form.canEditAttendees && form.attendees.trim() ? t("Server mengabari semua peserta setiap kali acara ini diubah, termasuk judulnya.") : tellsPeople(form) ? t("Semua peserta akan dikirimi perubahan jam atau tempat ini.") : form.canEditAttendees ? t("Server yang akan mengirim undangan.") : form.own && form.seriesPart ? t("Peserta diubah lewat seluruh seri.") : form.original?.attendeesMissing ? t("Peserta belum berhasil dimuat, jadi belum bisa diubah.") : t("Peserta diatur oleh penyelenggara.")}</p>
+            </>}
             <div className="field">
               <label htmlFor="ev-desc">{t("Deskripsi")}</label>
               <textarea id="ev-desc" rows={3} value={form.description} disabled={form.original?.loaded === false}
@@ -793,10 +811,10 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
                 {ALERT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{t(o.text)}</option>)}
               </select>
             </div>
-            <div className="cal-row">
+            {!form.wholeSeries && <div className="cal-row">
               <div className="field">
                 <label htmlFor="ev-cal">{t("Kalender")}</label>
-                <select id="ev-cal" value={form.calendarId} onChange={(e) => setForm({ ...form, calendarId: e.target.value })}>
+                <select id="ev-cal" disabled={form.seriesPart} value={form.calendarId} onChange={(e) => setForm({ ...form, calendarId: e.target.value })}>
                   {calendars.filter((c) => c.canWrite).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                 </select>
               </div>
@@ -804,7 +822,7 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
                 <label htmlFor="ev-zone">{t("Zona waktu")}</label>
                 <input id="ev-zone" value={form.timeZone} onChange={(e) => setForm({ ...form, timeZone: e.target.value })} />
               </div>
-            </div>
+            </div>}
             {error && <p className="error" role="alert">{error}</p>}
             <div className="cal-dialog-foot">
               <button className="btn-dark" disabled={busy} onClick={() => void simpan()}>{t("Simpan")}</button>

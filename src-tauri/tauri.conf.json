@@ -15,6 +15,8 @@
         "title": "Lettra",
         "width": 1100,
         "height": 720,
+        "minWidth": 900,
+        "minHeight": 560,
         "dragDropEnabled": false
       }
     ],

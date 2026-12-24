@@ -822,6 +822,14 @@ pub(crate) async fn view(a: &Active, id: &str) -> Result<(crate::store::Body, Op
     };
     let from = sender_of(a, id)?;
     let Some(o) = crate::crypt::open::open(&raw, &from, crate::crypt::ring::global()?) else { return Ok((body, None)) };
+    if o.protection.encrypted {
+        // Email yang tersimpan sebelum Lettra mengenali enkripsi ikut diberi tanda di daftar.
+        let mut db = a_db(a);
+        if let Some(mut m) = db.email(id)?.filter(|m| !m.encrypted) {
+            (m.encrypted, m.has_attachment, m.preview) = (true, false, String::new());
+            db.upsert_emails(&[m])?;
+        }
+    }
     let inner = o.inner.as_deref().and_then(|i| crate::mime::body_from(i, &format!("{SEALED}{id}:")));
     match inner {
         Some(i) => {
@@ -2087,10 +2095,8 @@ pub fn calendar_range(state: State<'_, AppState>, from: String, to: String) -> R
 #[tauri::command]
 pub fn event_get(state: State<'_, AppState>, id: String) -> Result<Event, String> {
     let a = active(&state)?;
-    a.db.lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .event(&id)?
-        .ok_or_else(|| "Acara tidak ditemukan".to_string())
+    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    crate::occurrence::find(&db, &id)?.ok_or_else(|| "Acara tidak ditemukan".to_string())
 }
 
 #[tauri::command]
@@ -2108,17 +2114,24 @@ pub fn event_save(app: AppHandle, state: State<'_, AppState>, input: EventInput)
             return Err("Peserta acara belum dimuat dari Exchange. Sinkronkan dulu, lalu ubah lagi".into());
         }
     }
+    if input.whole_series {
+        let old = a.db.lock().unwrap_or_else(|p| p.into_inner()).event(input.id.as_deref().unwrap_or_default())?;
+        let old = old.filter(|e| a.is_ews() && e.series_part).ok_or("Acara tidak ditemukan")?;
+        input.tell_people = calendar::people_to_tell(&old, &input.organizer_email);
+    }
     let id = queue_save(&a, "event_save", serde_json::to_value(&input).map_err(|e| e.to_string())?)?;
-    let event = a.db.lock().unwrap_or_else(|p| p.into_inner()).event(&id)?.ok_or("Acara tidak ditemukan")?;
+    let event = crate::occurrence::find(&a.db.lock().unwrap_or_else(|p| p.into_inner()), &id)?.ok_or("Acara tidak ditemukan")?;
     let _ = app.emit("changed", ());
     kick(&app, a);
     Ok(event)
 }
 
 #[tauri::command]
-pub fn event_delete(app: AppHandle, state: State<'_, AppState>, id: String, notify: Option<bool>) -> Result<(), String> {
+pub fn event_delete(app: AppHandle, state: State<'_, AppState>, id: String, notify: Option<bool>, series: Option<bool>) -> Result<(), String> {
     let a = active(&state)?;
-    queue_delete(&a, "event_save", "event_delete", json!({ "id": id, "notify": notify.unwrap_or(false) }))?;
+    // Hanya Exchange: seluruh seri, ditunjuk lewat salah satu kejadiannya.
+    let series = series.unwrap_or(false) && a.is_ews();
+    queue_delete(&a, "event_save", "event_delete", json!({ "id": id, "notify": notify.unwrap_or(false), "series": series }))?;
     let _ = app.emit("changed", ());
     kick(&app, a);
     Ok(())
@@ -2190,10 +2203,20 @@ fn check_reminders(app: &AppHandle, a: &Active, last_check: chrono::DateTime<chr
     let mut alerts = std::collections::HashMap::new();
     let mut occurrences = Vec::new();
     let from = now - chrono::Duration::minutes(2) - (now - last_check);
-    for e in events.iter().filter(|e| !e.alerts.is_empty()) {
+    for e in &events {
         alerts.insert(e.id.clone(), e.alerts.clone());
+        let own = crate::occurrence::own_alerts(e);
+        if e.alerts.is_empty() && own.is_empty() {
+            continue;
+        }
         // Pengingat paling jauh 7 hari sebelum mulai, jadi cari acara sampai 7 hari ke depan.
-        occurrences.extend(recurrence::expand(e, from, now + chrono::Duration::days(8)));
+        occurrences.extend(recurrence::expand(e, from, now + chrono::Duration::days(8)).into_iter().map(|mut o| {
+            if own.contains_key(&o.local_start) {
+                o.event_id = format!("{}#{}", e.id, o.local_start);
+            }
+            o
+        }));
+        alerts.extend(own.into_iter().map(|(key, a)| (format!("{}#{key}", e.id), a)));
     }
     let due = reminders::due_alerts(&occurrences, &alerts, last_check, now, &fired);
     let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
@@ -2361,6 +2384,11 @@ fn unsent_part(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Exchange memecah seri menjadi satu acara per kejadian. Selama itu belum tersinkron, kejadiannya belum punya id.
+fn only_jmap(a: &Active) -> Result<(), String> {
+    if a.is_ews() { Err("Acara ini belum sampai ke server. Coba lagi setelah tersinkron".into()) } else { Ok(()) }
+}
+
 /// Simpan kontak atau acara lewat antrean: terapkan di cache dulu, kirim saat tersambung.
 /// Mengubah item yang masih sementara memperbarui antrean pembuatannya, bukan menambah aksi baru.
 pub(crate) fn queue_save(a: &Active, kind: &str, input: Value) -> Result<String, String> {
@@ -2410,6 +2438,9 @@ pub(crate) fn queue_save(a: &Active, kind: &str, input: Value) -> Result<String,
     }
     if a.is_imap() && kind == "event_save" {
         crate::dav_events::prepare(&mut db, &id, &mut payload)?;
+    } else if kind == "event_save" && crate::occurrence::split(&id).is_some() {
+        only_jmap(a)?;
+        crate::occurrence::prepare(&db, &id, &mut payload)?;
     }
     ops::apply_local(&mut db, kind, &payload)?;
     db.push_op(kind, &payload)?;
@@ -2430,6 +2461,8 @@ pub(crate) fn queue_delete(a: &Active, save_kind: &str, delete_kind: &str, paylo
     }
     if a.is_imap() && delete_kind == "event_delete" {
         crate::dav_events::hide(&mut db, id)?;
+    } else if delete_kind == "event_delete" && crate::occurrence::split(id).is_some() {
+        only_jmap(a)?;
     }
     ops::apply_local(&mut db, delete_kind, &payload)?;
     db.push_op(delete_kind, &payload)?;

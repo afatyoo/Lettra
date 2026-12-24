@@ -17,7 +17,7 @@ export type Folder = { id: string; name: string; role: string | null; unread: nu
 export type Email = {
   id: string; threadId: string; fromName: string; fromEmail: string; to: string; cc: string; replyTo: string;
   subject: string; preview: string; receivedAt: string; unread: boolean; flagged: boolean;
-  hasAttachment: boolean; size?: number; mailboxIds: string[]; labels?: string[]; keywords?: string[];
+  hasAttachment: boolean; /** Isinya terenkripsi, jadi tanpa pratinjau. */ encrypted?: boolean; size?: number; mailboxIds: string[]; labels?: string[]; keywords?: string[];
 };
 
 export type Attachment = { blobId: string; name: string; mime: string; size: number; cid?: string };
@@ -49,7 +49,7 @@ export type Occurrence = { eventId: string; calendarId: string; title: string; s
 /** Aturan pengulangan; `nth` dengan beberapa `byDay` berarti posisi dalam himpunan (-1 = terakhir). */
 export type RepeatRule = { frequency: string; interval?: number; count?: number | null; until?: string | null; byDay?: string[]; nth?: number | null };
 /** `recurrence` pada acara lama: keep = jangan sentuh aturan, adjust = kirim `rules` tetapi pengecualian tetap, replace = ganti semuanya. */
-export type EventInput = { id?: string | null; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; repeat: string; repeatCount: number | null; attendees?: string[]; alertMinutes?: number | null; recurrence?: "keep" | "adjust" | "replace"; rules?: RepeatRule[]; excluded?: string[]; overrides?: Record<string, unknown>; descriptionChanged?: boolean; locationChanged?: boolean; timeChanged?: boolean; descriptionLoaded?: boolean; timeZoneChanged?: boolean; alertChanged?: boolean; attendeesBefore?: { email: string; optional: boolean }[] };
+export type EventInput = { id?: string | null; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; repeat: string; repeatCount: number | null; attendees?: string[]; alertMinutes?: number | null; recurrence?: "keep" | "adjust" | "replace"; rules?: RepeatRule[]; excluded?: string[]; overrides?: Record<string, unknown>; descriptionChanged?: boolean; titleChanged?: boolean; wholeSeries?: boolean; locationChanged?: boolean; timeChanged?: boolean; descriptionLoaded?: boolean; timeZoneChanged?: boolean; alertChanged?: boolean; attendeesBefore?: { email: string; optional: boolean }[] };
 export type CalendarEvent = { id: string; uid?: string; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; rules: unknown[]; rulesPartial?: boolean; seriesPart?: boolean; descriptionLoaded?: boolean | null; attendeesLoaded?: boolean | null; excluded: string[]; overrides: unknown; participants?: Participant[]; organizerEmail?: string; alerts?: EventAlert[] };
 export type Vacation = { enabled: boolean; fromDate: string | null; toDate: string | null; subject: string; textBody: string };
 export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean; /** Server memberi tahu pemakaian penyimpanan. */ quota?: boolean; /** Tugas dan catatan tidak disimpan di server (POP3). */ pimLocal?: boolean; /** Tidak ada kalender yang boleh ditulis (akun IMAP). */ calendarReadOnly?: boolean; /** Akun IMAP: true bila server mengabari peserta tiap acara berubah, false bila tidak mengirim undangan. Kosong untuk jenis akun lain. */ calendarInvites?: boolean | null; /** Tidak ada buku alamat yang boleh ditulis (akun IMAP). */ contactsReadOnly?: boolean };
@@ -133,7 +133,8 @@ export interface Backend extends TasksApi, NotesApi {
   getEvent(id: string): Promise<CalendarEvent>;
   saveEvent(input: EventInput): Promise<CalendarEvent>;
   /** `notify`: kirim pembatalan ke peserta. */
-  deleteEvent(id: string, notify: boolean): Promise<void>;
+  /** `series`: Exchange saja, hapus seluruh seri dari kejadian ini. */
+  deleteEvent(id: string, notify: boolean, series?: boolean): Promise<void>;
   /** Jawab undangan di email: accepted, tentative, declined. */
   invitationRespond(blobId: string, status: string): Promise<CalendarEvent>;
   /** Impor isi berkas .ics (base64). Mengembalikan jumlah acara yang dibuat. */
@@ -278,7 +279,7 @@ export function liveBackend(account: string, server?: string): Backend {
     calendarRange: (from, to) => invoke("calendar_range", { from, to }),
     getEvent: (id) => invoke("event_get", { id }),
     saveEvent: (input) => invoke("event_save", { input }),
-    deleteEvent: (id, notify) => invoke("event_delete", { id, notify }),
+    deleteEvent: (id, notify, series) => invoke("event_delete", { id, notify, series: series ?? false }),
     invitationRespond: (blobId, status) => invoke("invitation_respond", { account, blobId, status }),
     importIcs: (dataBase64) => invoke("import_ics_data", { dataBase64 }),
     pstPick: () => invoke("pst_pick"),
@@ -406,10 +407,12 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     if (!b) { b = demoBackend(email); b.subscribe(() => changed(), () => {}); others.set(email, b); }
     return b;
   };
+  /** Contoh email bertanda tangan (m1) dan terenkripsi (m5). */
+  const demoProtected = (id: string) => samples === sampleMessages && (id === "m1" || id === "m5");
   let emails: Email[] = samples.map((m) => ({
     id: m.id, threadId: m.subject.replace(/^Re: /, ""), fromName: m.from.name, fromEmail: m.from.email, to: m.to, cc: "", replyTo: "",
-    subject: m.subject, preview: m.preview, receivedAt: m.date, unread: m.unread, flagged: m.flagged,
-    hasAttachment: m.attachments.length > 0, size: demoSize(m), mailboxIds: [m.folderId], labels: m.labels,
+    subject: m.subject, preview: m.id === "m5" && demoProtected(m.id) ? "" : m.preview, encrypted: m.id === "m5" && demoProtected(m.id), receivedAt: m.date, unread: m.unread, flagged: m.flagged,
+    hasAttachment: m.attachments.length > 0 && !(m.id === "m5" && demoProtected(m.id)), size: demoSize(m), mailboxIds: [m.folderId], labels: m.labels,
   }));
   let changed = () => {};
   const english = getLang() === "en";
@@ -447,42 +450,59 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
   const demoCalendars: Calendar[] = [
     { id: "cal1", name: "Pribadi", color: "#4f6bed", canWrite: true },
   ];
+  /** Tanggal lokal `n` hari dari hari ini, supaya kalender contoh tidak pernah basi. */
+  const demoDay = (n: number) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+  const demoTuesday = ((2 - new Date().getDay() + 7) % 7) - 21;
   // Acara contoh: satu berulang mingguan, supaya demo browser tidak kosong.
   let demoEvents: CalendarEvent[] = [
-    { id: "ev1", calendarId: "cal1", title: "Rapat mingguan", description: "Bahas rilis versi 2.\n\nAgenda:\n1. Hasil uji\n2. Catatan rilis\n\nBahan: https://contoh.test/rapat", location: "Ruang 2", start: "2026-12-01T09:00:00", timeZone: "Asia/Jakarta", duration: "PT1H", allDay: false, rules: [{ frequency: "weekly", count: 4 }], excluded: [], overrides: null },
-    { id: "ev2", calendarId: "cal1", title: "Makan siang", description: "", location: "", start: "2026-12-03T12:00:00", timeZone: "Asia/Jakarta", duration: "PT1H", allDay: false, rules: [], excluded: [], overrides: null },
-    { id: "ev3", calendarId: "cal1", title: "Cuti bersama", description: "", location: "", start: "2026-12-24T00:00:00", timeZone: "Asia/Jakarta", duration: "P1D", allDay: true, rules: [], excluded: [], overrides: null },
-    { id: "ev4", calendarId: "cal1", title: "Review bulanan", description: "", location: "", start: "2026-12-28T14:00:00", timeZone: "Asia/Jakarta", duration: "PT90M", allDay: false, rules: [], excluded: [], overrides: null },
+    { id: "ev1", calendarId: "cal1", title: "Rapat mingguan", description: "Bahas rilis versi 2.\n\nAgenda:\n1. Hasil uji\n2. Catatan rilis\n\nBahan: https://contoh.test/rapat", location: "Ruang 2", start: `${demoDay(demoTuesday)}T09:00:00`, timeZone: "Asia/Jakarta", duration: "PT1H", allDay: false, rules: [{ frequency: "weekly", count: 10 }], excluded: [], overrides: null },
+    { id: "ev2", calendarId: "cal1", title: "Makan siang", description: "", location: "", start: `${demoDay(1)}T12:00:00`, timeZone: "Asia/Jakarta", duration: "PT1H", allDay: false, rules: [], excluded: [], overrides: null },
+    { id: "ev3", calendarId: "cal1", title: "Cuti bersama", description: "", location: "", start: `${demoDay(3)}T00:00:00`, timeZone: "Asia/Jakarta", duration: "P1D", allDay: true, rules: [], excluded: [], overrides: null },
+    { id: "ev4", calendarId: "cal1", title: "Review bulanan", description: "", location: "", start: `${demoDay(6)}T14:00:00`, timeZone: "Asia/Jakarta", duration: "PT90M", allDay: false, rules: [], excluded: [], overrides: null },
   ];
+
+  const menitDemo = (duration: string) => {
+    const hari = /P(\d+)D/.exec(duration);
+    return (duration.match(/(\d+)([HM])/g) ?? []).reduce((total, part) => total + Number(part.slice(0, -1)) * (part.endsWith("H") ? 60 : 1), 0) + (hari ? Number(hari[1]) * 1440 : 0);
+  };
+  const lokalDemo = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+  const demoOverrides = (ev?: CalendarEvent) => (ev?.overrides ?? {}) as Record<string, Partial<CalendarEvent>>;
+  /** Satu kejadian: `idSeri#waktuAsli`. */
+  const demoPart = (id: string): CalendarEvent | undefined => {
+    const [seri, kunci] = id.split("#");
+    const ev = demoEvents.find((e) => e.id === seri);
+    if (!ev || !kunci) return ev;
+    return ev.excluded.includes(kunci) ? undefined : { ...ev, start: kunci, ...demoOverrides(ev)[kunci], id, rules: [], excluded: [], overrides: null, seriesPart: true };
+  };
 
   const expandDemo = (from: string, to: string): Occurrence[] => {
     const mulai = new Date(from).getTime();
     const selesai = new Date(to).getTime();
     const out: Occurrence[] = [];
     for (const ev of demoEvents) {
-      const hari = /P(\d+)D/.exec(ev.duration);
-      const durasiMenit = (ev.duration.match(/(\d+)([HM])/g) ?? []).reduce((total, part) => {
-        const jumlah = Number(part.replace(/[HM]/, ""));
-        return total + (part.endsWith("H") ? jumlah * 60 : jumlah);
-      }, 0) + (hari ? Number(hari[1]) * 1440 : 0);
-      const starts: string[] = [];
-      const dasar = new Date(ev.start + "Z").getTime();
-      const mingguan = (ev.rules as { frequency?: string; count?: number }[]).some((r) => r.frequency === "weekly");
-      const batas = mingguan ? 12 : 1;
+      const durasiMenit = menitDemo(ev.duration);
+      const [aturan] = ev.rules as { frequency?: string; count?: number | null }[];
+      const langkah = { daily: 1, weekly: 7 }[aturan?.frequency ?? ""] ?? 0;
+      const batas = langkah ? aturan.count ?? 400 : 1;
       for (let i = 0; i < batas; i += 1) {
-        const waktu = dasar + (mingguan ? i * 7 * 86400000 : 0);
-        if (waktu + durasiMenit * 60000 < mulai) continue;
-        if (waktu > selesai) break;
-        if (ev.excluded.includes(new Date(waktu).toISOString().slice(0, 19))) continue;
-        starts.push(new Date(waktu).toISOString());
-      }
-      for (const startIso of starts) {
-        const endIso = new Date(new Date(startIso).getTime() + durasiMenit * 60000).toISOString();
+        // Jam contoh dianggap jam komputer ini, jadi "makan siang" selalu tampil jam 12.
+        const waktu = new Date(ev.start);
+        waktu.setDate(waktu.getDate() + i * langkah);
+        const kunci = lokalDemo(waktu);
+        if (waktu.getTime() > selesai) break;
+        if (waktu.getTime() + durasiMenit * 60000 < mulai || ev.excluded.includes(kunci)) continue;
         out.push({
-          eventId: ev.id, calendarId: ev.calendarId, title: ev.title, startUtc: startIso, endUtc: endIso,
-          allDay: ev.allDay, color: demoCalendars[0].color, recurring: mingguan, localStart: ev.start,
+          eventId: ev.id, calendarId: ev.calendarId, title: ev.title, startUtc: waktu.toISOString(), endUtc: new Date(waktu.getTime() + durasiMenit * 60000).toISOString(),
+          allDay: ev.allDay, color: demoCalendars[0].color, recurring: langkah > 0, localStart: kunci,
         });
       }
+    }
+    // Kejadian yang diubah sendiri tampil dengan perubahannya.
+    for (const o of out) {
+      const part = demoOverrides(demoEvents.find((e) => e.id === o.eventId))[o.localStart];
+      if (!part?.start || !part.duration) continue;
+      const mulai = new Date(part.start).getTime();
+      Object.assign(o, { title: part.title, location: part.location, allDay: part.allDay, startUtc: new Date(mulai).toISOString(), endUtc: new Date(mulai + menitDemo(part.duration) * 60000).toISOString() });
     }
     return out.sort((a, b) => a.startUtc.localeCompare(b.startUtc));
   };
@@ -560,7 +580,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
         html: m.html, text: m.html.replace(/<\/p>|<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").trim() || m.preview, hasRemote: false, messageId: demoMessageId(id),
         attachments: m.attachments.map((a) => ({ blobId: a.name, name: a.name, mime: "", size: parseInt(a.size, 10) * 1024 })),
         invitations: m.attachments.filter((a) => a.name.toLowerCase().endsWith(".ics")).map((a) => demoInvitation(a.name)),
-        ...(id === "m1" ? { protection: { method: "pgp" as const, encrypted: false, opened: false, signature: "valid" as const, signer: "Budi Santoso <budi@contoh.test>", fingerprint: demoKeys.find((k) => !k.mine)?.id ?? "", problem: null, offer: null } } : {}),
+        ...(demoProtected(id) ? { protection: { method: "pgp" as const, encrypted: id === "m5", opened: id === "m5", signature: "valid" as const, signer: `${m.from.name} <${m.from.email}>`, fingerprint: demoKeys.find((k) => !k.mine)?.id ?? "", problem: null, offer: null } } : {}),
       };
     },
     async action(kind, id, value, mailbox) {
@@ -660,11 +680,21 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     async calendars() { return demoCalendars; },
     async calendarRange(from, to) { return expandDemo(from, to); },
     async getEvent(id) {
-      const ev = demoEvents.find((e) => e.id === id);
+      const ev = demoPart(id);
       if (!ev) throw "Acara tidak ditemukan";
       return ev;
     },
     async saveEvent(input) {
+      const [seri, kunci] = (input.id ?? "").split("#");
+      if (kunci) {
+        const lama = demoPart(input.id!);
+        if (!lama) throw "Kejadian ini sudah tidak ada. Muat ulang kalendernya";
+        const part: CalendarEvent = { ...lama, title: input.title, description: input.description, location: input.location, start: input.start, timeZone: input.timeZone, duration: input.duration, allDay: input.allDay,
+          ...(input.alertChanged && { alerts: input.alertMinutes == null ? [] : [{ id: "a1", offsetSeconds: -input.alertMinutes * 60, absolute: null }] }) };
+        demoEvents = demoEvents.map((e) => (e.id === seri ? { ...e, overrides: { ...demoOverrides(e), [kunci]: part } } : e));
+        changed();
+        return part;
+      }
       const id = input.id ?? `ev${demoEvents.length + 1}`;
       const lama = demoEvents.find((e) => e.id === id);
       const tetap = input.recurrence === "keep" || input.recurrence === "adjust";
@@ -683,7 +713,11 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
       changed();
       return saved;
     },
-    async deleteEvent(id) { demoEvents = demoEvents.filter((e) => e.id !== id); changed(); },
+    async deleteEvent(id) {
+      const [seri, kunci] = id.split("#");
+      demoEvents = kunci ? demoEvents.map((e) => (e.id === seri ? { ...e, excluded: [...e.excluded, kunci] } : e)) : demoEvents.filter((e) => e.id !== id);
+      changed();
+    },
     async invitationRespond(blobId, status) {
       if (!["accepted", "tentative", "declined"].includes(status)) throw "Jawaban tidak dikenal";
       const inv = demoInvitation(blobId);

@@ -31,6 +31,7 @@ pub mod label_rules;
 pub mod labels;
 pub mod lang;
 pub mod notes;
+mod occurrence;
 pub mod ops;
 pub mod outbox;
 pub mod pim_folder;

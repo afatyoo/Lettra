@@ -30,7 +30,7 @@ export function ThreadItem({ backend, email, onOpen, onRead }: { backend: Backen
     <div className={`thread-item ${expanded ? "open" : ""} ${email.unread ? "unread" : ""}`}>
       <button className="thread-head" aria-expanded={expanded} onClick={() => { if (!expanded && email.unread) onRead?.(); setExpanded(!expanded); }}>
         <Avatar name={name} size={28} />
-        <span className="thread-text"><b>{name}</b><span>{expanded ? `${t("Kepada:")} ${email.to}` : email.preview}</span></span>
+        <span className="thread-text"><b>{name}</b><span>{expanded ? `${t("Kepada:")} ${email.to}` : email.preview || (email.encrypted ? t("Email terenkripsi") : "")}</span></span>
         {email.hasAttachment && <IconPaperclip size={13} />}
         <time>{expanded ? longTime(email.receivedAt) : shortTime(email.receivedAt)}</time>
         <IconChevronDown size={15} className="thread-chevron" />

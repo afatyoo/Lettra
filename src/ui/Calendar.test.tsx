@@ -325,10 +325,11 @@ describe("Calendar", () => {
       excluded: ["2026-02-27T09:00:00"], overrides: { "2026-02-27T09:00:00": { excluded: true } }, ...extra,
     }) as CalendarEvent;
     const terkirim = (b: Backend) => (b.saveEvent as ReturnType<typeof vi.fn>).mock.calls[0][0] as EventInput;
-    async function buka(ev: CalendarEvent) {
+    async function buka(ev: CalendarEvent, pilihan = "Seluruh seri") {
       const backend = setup([{ ...occurrence("Seri", new Date(), 9), recurring: true }], { getEvent: vi.fn(async () => ev) });
       fireEvent.click((await screen.findAllByText("Seri"))[0]);
       fireEvent.click(screen.getByRole("button", { name: "Ubah" }));
+      fireEvent.click(screen.getByRole("button", { name: pilihan }));
       await screen.findByRole("dialog", { name: "Ubah acara" });
       return backend;
     }
@@ -354,6 +355,7 @@ describe("Calendar", () => {
       fireEvent.click((await screen.findAllByText("Pindah"))[0]);
       expect(await screen.findByText("Ruang 9")).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Ubah" }));
+      fireEvent.click(screen.getByRole("button", { name: "Seluruh seri" }));
       await screen.findByRole("dialog", { name: "Ubah acara" });
       expect(await simpan(b)).toMatchObject({ title: "Seri", location: "Ruang 1", start: "2026-01-30T09:00:00", recurrence: "keep" });
     });
@@ -384,7 +386,7 @@ describe("Calendar", () => {
     });
 
     it("kejadian seri Exchange tidak menawarkan pengulangan", async () => {
-      const b = await buka(seri({ rules: [], excluded: [], overrides: null, seriesPart: true }));
+      const b = await buka(seri({ rules: [], excluded: [], overrides: null, seriesPart: true }), "Kejadian ini saja");
       expect(screen.queryByLabelText("Ulangi")).toBeNull();
       expect(screen.getByText("Acara ini bagian dari seri. Hanya kejadian ini yang diubah.")).toBeTruthy();
       expect(await simpan(b)).toMatchObject({ repeat: "none", recurrence: "keep" });
@@ -492,11 +494,11 @@ describe("Calendar", () => {
     expect(screen.queryAllByRole("button", { name: "Hapus tanpa mengabari" })).toHaveLength(n);
   });
 
-  describe("acara berulang di akun IMAP", () => {
+  describe("satu kejadian atau seluruh seri", () => {
     const o = { ...occurrence("Standup", new Date(Date.now() + 86400000), 9), recurring: true, localStart: "2027-01-06T09:00:00" };
     const ev = { id: o.eventId, calendarId: "cal1", title: "Standup", description: "Isi", location: "", start: "2027-01-04T09:00:00", timeZone: "Asia/Jakarta", duration: "PT30M", allDay: false, rules: [{ frequency: "daily", interval: 1, count: 5, until: null, byDay: [], nth: null }], excluded: [], overrides: null } as unknown as CalendarEvent;
-    async function buka(invites: boolean | null = false, item = o) {
-      const b = setup([item], { getEvent: vi.fn(async () => ev) });
+    async function buka(invites: boolean | null = false, item = o, part: Partial<CalendarEvent> = {}, whole: Partial<CalendarEvent> = {}) {
+      const b = setup([item], { getEvent: vi.fn(async (id: string) => (id.includes("#") ? { ...ev, id, start: id.split("#")[1], rules: [], seriesPart: true, ...part } : { ...ev, ...whole })) });
       cleanup();
       render(<Calendar backend={b} invites={invites} />);
       fireEvent.click((await screen.findAllByText("Standup"))[0]);
@@ -539,12 +541,48 @@ describe("Calendar", () => {
       await waitFor(() => expect(b.deleteEvent).toHaveBeenCalledWith(id, false));
     });
 
-    it("tanpa pilihan di protokol lain dan pada seri yang belum terkirim", async () => {
-      await buka(null);
-      expect(screen.getByText("Perubahan berlaku untuk seluruh seri.")).toBeTruthy();
+    const orang = [{ id: "1", name: "", email: "budi@contoh.test", role: "attendee", status: "accepted" }] as CalendarEvent["participants"];
+
+    it("JMAP: kejadian yang sudah pernah diubah dibuka dengan isinya sendiri", async () => {
+      const b = await buka(null, o, { title: "Khusus", start: "2027-01-06T13:00:00", participants: orang, organizerEmail: "" });
       klik("Ubah");
-      expect(screen.queryByText("Ubah yang mana?")).toBeNull();
-      cleanup();
+      klik("Kejadian ini saja");
+      await screen.findByRole("dialog", { name: "Ubah acara" });
+      expect((screen.getByLabelText("Judul") as HTMLInputElement).value).toBe("Khusus");
+      expect((screen.getByLabelText("Jam mulai") as HTMLInputElement).value).toBe("13:00");
+      expect((screen.getByLabelText("Kalender", { selector: "select" }) as HTMLSelectElement).disabled).toBe(true);
+      expect((screen.getByLabelText("Peserta", { selector: "input" }) as HTMLInputElement).disabled).toBe(true);
+      expect(screen.getByText("Peserta diubah lewat seluruh seri.")).toBeTruthy();
+      fireEvent.change(screen.getByLabelText("Lokasi"), { target: { value: "Ruang 2" } });
+      expect(screen.getByText("Semua peserta akan dikirimi perubahan jam atau tempat ini.")).toBeTruthy();
+      klik("Simpan");
+      await waitFor(() => expect(b.saveEvent).toHaveBeenCalledTimes(1));
+      expect((b.saveEvent as ReturnType<typeof vi.fn>).mock.calls[0][0]).toMatchObject({ id: `${o.eventId}#2027-01-06T09:00:00`, locationChanged: true, timeChanged: false });
+    });
+
+    const tukar = { seriesPart: true, rules: [], descriptionLoaded: true } as Partial<CalendarEvent>;
+
+    it("Exchange: seluruh seri hanya mengirim yang diubah, tanpa jam", async () => {
+      const b = await buka(null, { ...o, recurring: false }, {}, tukar);
+      klik("Ubah");
+      klik("Seluruh seri");
+      await screen.findByRole("dialog", { name: "Ubah acara" });
+      for (const label of ["Mulai", "Jam mulai", "Peserta", "Ulangi", "Zona waktu"]) expect(screen.queryByLabelText(label)).toBeNull();
+      fireEvent.change(screen.getByLabelText("Judul"), { target: { value: "Baru" } });
+      klik("Simpan");
+      await waitFor(() => expect(b.saveEvent).toHaveBeenCalledTimes(1));
+      expect((b.saveEvent as ReturnType<typeof vi.fn>).mock.calls[0][0]).toMatchObject({ id: o.eventId, wholeSeries: true, titleChanged: true, locationChanged: false, descriptionChanged: false });
+    });
+
+    it.each([["Kejadian ini saja", false], ["Seluruh seri", true]])("Exchange: menghapus %s", async (pilihan, seri) => {
+      const b = await buka(null, { ...o, recurring: false }, {}, tukar);
+      klik(/Hapus$/);
+      klik(pilihan as string);
+      klik("Ya, hapus");
+      await waitFor(() => expect(b.deleteEvent).toHaveBeenCalledWith(o.eventId, false, seri));
+    });
+
+    it("tanpa pilihan pada seri yang belum terkirim", async () => {
       await buka(true, { ...o, eventId: "local-1" });
       klik("Ubah");
       expect(screen.queryByText("Ubah yang mana?")).toBeNull();

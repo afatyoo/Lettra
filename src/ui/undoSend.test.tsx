@@ -34,7 +34,7 @@ describe("Urungkan kirim", () => {
     fireEvent.click(within(satu).getByRole("button", { name: "Urungkan" }));
     const d = await dialog();
     expect((within(d).getByLabelText("Subjek") as HTMLInputElement).value).toBe("Satu");
-    expect((within(d).getByLabelText("Kepada") as HTMLInputElement).value).toBe("budi@contoh.test");
+    expect(within(d).getByRole("button", { name: "Hapus budi@contoh.test" })).toBeTruthy();
     await waitFor(async () => expect(await antrean(backend)).toEqual([["Dua", null]]));
     expect(screen.queryByText("Mengirim: Satu")).toBeNull();
     expect(screen.getByText("Mengirim: Dua")).toBeTruthy();

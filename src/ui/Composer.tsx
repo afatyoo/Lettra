@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { IconBold, IconClock, IconDots, IconItalic, IconLink, IconList, IconLock, IconLockOpen, IconMaximize, IconMinus, IconPaperclip, IconSend, IconTemplate, IconTrash, IconX } from "@tabler/icons-react";
 import type { Backend, CryptChoice, CryptMethod, Identity, Outgoing, Upload } from "../data/backend";
 import { methodName } from "./Protection";
+import { Recipients, wrongAddresses } from "./Recipients";
 import { extractCidImages, fileSizeLabel, mentionsAttachment, readBase64 } from "./composeHelpers";
 import { dropDraft, dropServerCopy, newDraftId, pushDraft, saveDraft, serverIdOf, type SaveResult } from "./draftStore";
 import { scheduleLabel } from "./schedule";
@@ -31,31 +32,7 @@ const HOLDS: { value: number; text: string }[] = [
 
 export const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-function Recipients({ id, label, value, onChange, addresses, autoFocus, extra }: {
-  id: string; label: string; value: string; onChange: (v: string) => void; addresses: string[]; autoFocus?: boolean; extra?: React.ReactNode;
-}) {
-  const [focus, setFocus] = useState(false);
-  const parts = value.split(",");
-  const last = parts[parts.length - 1].trim().toLowerCase();
-  const hits = focus && last.length > 0 ? addresses.filter((a) => a.toLowerCase().includes(last) && a.toLowerCase() !== last).slice(0, 5) : [];
-  return (
-    <div className="field">
-      <label htmlFor={id}>{label}</label>
-      <input id={id} value={value} autoFocus={autoFocus} autoComplete="off" onChange={(e) => onChange(e.target.value)}
-        onFocus={() => setFocus(true)} onBlur={() => setFocus(false)} />
-      {extra}
-      {hits.length > 0 && (
-        <div className="suggest">
-          {hits.map((a) => (
-            <button key={a} onMouseDown={(e) => { e.preventDefault(); onChange([...parts.slice(0, -1).map((p) => p.trim()), a, ""].join(", ")); }}>{a}</button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function Composer({ draft, backend, addresses, onClose, onHeld, onScheduled, library = EMPTY_LIBRARY }: { draft: Draft; backend: Backend; addresses: string[]; onClose: () => void; onHeld?: (id: number, subject: string, until: number) => void; onScheduled?: (id: number, at: string) => void; library?: SignatureLibrary }) {
+export function Composer({ draft, backend, addresses, onClose, onHeld, onScheduled, library = EMPTY_LIBRARY, onKeys, keysOpen }: { draft: Draft; backend: Backend; addresses: string[]; onClose: () => void; onHeld?: (id: number, subject: string, until: number) => void; onScheduled?: (id: number, at: string) => void; library?: SignatureLibrary; /** Buka Pengaturan di bagian Enkripsi. */ onKeys?: () => void; /** Pengaturan sedang terbuka; setelah ditutup, kunci diperiksa lagi. */ keysOpen?: boolean }) {
   const signatures = library.list;
   const kind: "new" | "reply" = draft.inReplyTo || /^fwd?:/i.test(draft.subject) ? "reply" : "new";
   const [to, setTo] = useState(draft.to);
@@ -86,7 +63,10 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
   const [encrypt, setEncrypt] = useState(!!draft.protect?.encrypt);
   /** Pilihan pengguna atau draft tidak ditimpa setelan bawaan. */
   const cryptPicked = useRef(!!draft.protect);
-  const [askAttachment, setAskAttachment] = useState(false);
+  /** Yang perlu ditanyakan sebelum kirim. Selama ini tampil, Kirim berarti tetap kirim. */
+  const [ask, setAsk] = useState<{ attachment: boolean; subject: boolean } | null>(null);
+  const [dropping, setDropping] = useState(false);
+  useEffect(() => setAsk(null), [subject, files.length]);
   const [images, setImages] = useState<Upload[]>([]);
   const editor = useRef<HTMLDivElement>(null);
   const range = useRef<Range | null>(null);
@@ -151,9 +131,13 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
       backend.cryptCheck!(fromId || null, `${to},${cc}`).then((list) => { if (live) setChoices(list); }).catch(() => {});
     }, 250);
     return () => { live = false; clearTimeout(wait); };
-  }, [backend, fromId, to, cc]);
+  }, [backend, fromId, to, cc, keysOpen]);
   const usable = choices.filter((c) => c.canSign || c.canEncrypt);
   const choice = choices.find((c) => c.method === method);
+  /** Enkripsi diminta tetapi kuncinya belum lengkap. */
+  const noKeys = encrypt && !!choice && (!choice.canEncrypt || choice.missing.length > 0);
+  const [stopped, setStopped] = useState(false);
+  useEffect(() => { if (!noKeys) setStopped(false); }, [noKeys]);
   useEffect(() => {
     // Cara yang kuncinya ada; selama belum dipilih sendiri, yang bisa dipakai ke semua penerima didahulukan.
     if (cryptPicked.current || usable.length === 0) return;
@@ -221,29 +205,37 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
     format(range.current.collapsed ? "insertHTML" : "createLink", range.current.collapsed ? `<a href="${escapeHtml(url).replace(/"/g, "&quot;")}">${escapeHtml(url)}</a>` : url);
   }
 
-  async function attach(list: FileList | null) {
-    if (!list) return;
-    let total = size;
+  async function attach(list: File[]) {
+    if (!list.length) return;
+    const extra = list.reduce((n, f) => n + f.size, 0);
+    if (size + extra > MAX_ATTACH) { setError(t("Total lampiran maksimal 20 MB.")); return; }
     const added: Upload[] = [];
-    for (const f of Array.from(list)) {
-      total += f.size;
-      if (total > MAX_ATTACH) { setError(t("Total lampiran maksimal 20 MB.")); return; }
-      added.push({ name: f.name, mime: f.type || "application/octet-stream", data: await readBase64(f) });
+    try {
+      for (const f of list) added.push({ name: f.name, mime: f.type || "application/octet-stream", data: await readBase64(f) });
+    } catch {
+      setError(t("Berkas tidak bisa dibaca. Folder tidak bisa dilampirkan, jadikan zip dulu."));
+      return;
     }
-    setSize(total);
+    setError("");
+    setSize((n) => n + extra);
     setFiles((old) => [...old, ...added]);
   }
 
   async function send() {
     if (busy) return;
+    const wrong = wrongAddresses(to, cc, bcc);
+    if (wrong.length) { setError(t("Alamat ini belum benar: {names}", { names: wrong.join(", ") })); return; }
+    // Penjelasannya sudah tampil di atas tombol, jadi cukup ditegaskan.
+    if (noKeys) { setError(""); setStopped(true); return; }
     if (sendAt && Date.parse(sendAt) <= Date.now()) { setError(t("Waktu kirim sudah lewat. Pilih waktu lain.")); setPanel("schedule"); return; }
-    if (!askAttachment && files.length === 0 && images.length === 0 && mentionsAttachment(editor.current?.innerText ?? "")) {
-      setAskAttachment(true);
-      return;
-    }
+    const doubt = {
+      attachment: files.length === 0 && images.length === 0 && mentionsAttachment(editor.current?.innerText ?? ""),
+      subject: !subject.trim(),
+    };
+    if (!ask && (doubt.attachment || doubt.subject)) { setAsk(doubt); return; }
     setBusy(true);
     setError("");
-    setAskAttachment(false);
+    setAsk(null);
     try {
       const pecah = extractCidImages(editor.current?.innerHTML ?? "");
       const until = Date.now() + hold * 1000;
@@ -271,8 +263,13 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
       else if (hold > 0) onHeld?.(id, subject, until);
       discard();
     } catch (e) {
-      setError(String(e));
       setBusy(false);
+      // Kunci hilang setelah pemeriksaan terakhir: periksa lagi, penjelasannya tampil bersama tombolnya.
+      const now = encrypt ? await backend.cryptCheck?.(fromId || null, `${to},${cc}`).catch(() => null) : null;
+      if (now) setChoices(now);
+      const c = now?.find((x) => x.method === method);
+      if (c && (!c.canEncrypt || c.missing.length > 0)) setStopped(true);
+      else setError(String(e));
     }
   }
 
@@ -286,6 +283,14 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
 
   return (
     <div className={`composer ${min ? "min" : ""} ${big ? "big" : ""}`} role="dialog" aria-label={t("Email baru")}
+      onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDropping(true); } }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false); }}
+      onDrop={(e) => {
+        // Hanya berkas yang diterima; HTML seret tidak melewati sanitasi.
+        e.preventDefault();
+        setDropping(false);
+        void attach(Array.from(e.dataTransfer.files));
+      }}
       onKeyDown={(e) => {
         if ((e.metaKey || e.ctrlKey) && e.key === "Enter") send();
         // Esc menutup yang paling atas dulu: menu, saran alamat, lalu jendelanya (draft tersimpan).
@@ -294,22 +299,22 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
           else if (!e.currentTarget.querySelector(".suggest")) onClose();
         }
       }}>
+      {dropping && <div className="composer-drop"><IconPaperclip size={20} />{t("Lepas untuk melampirkan")}</div>}
       <div className="composer-head">
         <b>{t("Email baru")}<small>{t("dari {account}", { account: backend.account })}</small></b>
         <button className="icon-btn" aria-label={t("Kecilkan")} onClick={() => setMin(!min)}><IconMinus size={16} /></button>
         <button className="icon-btn" aria-label={t("Perbesar")} onClick={() => { setBig(!big); setMin(false); }}><IconMaximize size={15} /></button>
         <button className="icon-btn" aria-label={t("Tutup, draft disimpan")} title={t("Tutup, draft disimpan")} onClick={onClose}><IconX size={16} /></button>
       </div>
-      <Recipients id="to" label={t("Kepada")} value={to} onChange={setTo} addresses={addresses} autoFocus={!draft.to}
+      <Recipients id="to" locked={encrypt ? choice?.missing : undefined} label={t("Kepada")} value={to} onChange={setTo} addresses={addresses} autoFocus={!draft.to}
         extra={!showCc && <button className="cc" onClick={() => setShowCc(true)}>{t("Cc Bcc")}</button>} />
       {showCc && <>
-        <Recipients id="cc" label={t("Cc")} value={cc} onChange={setCc} addresses={addresses} />
+        <Recipients id="cc" locked={encrypt ? choice?.missing : undefined} label={t("Cc")} value={cc} onChange={setCc} addresses={addresses} />
         <Recipients id="bcc" label={t("Bcc")} value={bcc} onChange={setBcc} addresses={addresses} />
       </>}
       <div className="field"><label htmlFor="subj">{t("Subjek")}</label><input id="subj" value={subject} onChange={(e) => setSubject(e.target.value)} /></div>
       <div ref={editor} className="editor" contentEditable role="textbox" aria-multiline="true" aria-label={t("Isi email")}
         onInput={touched}
-        onDrop={(e) => e.preventDefault()}
         onPaste={(e) => {
           const gambar = Array.from(e.clipboardData.items).find((i) => i.type.startsWith("image/"));
           if (gambar) {
@@ -353,10 +358,12 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
         </div>
       )}
       {encrypt && choice && (
-        <div className="composer-confirm" role="status">
+        <div key={stopped ? "stop" : "info"} className={`composer-confirm ${noKeys ? "nokeys" : ""} ${stopped && noKeys ? "stop" : ""}`} role={stopped && noKeys ? "alert" : "status"}>
           <span>{!choice.canEncrypt ? t("Anda belum punya kunci {method} untuk alamat pengirim ini.", { method: methodName(method) })
-            : choice.missing.length ? t("Belum ada kunci {method} untuk {names}. Simpan dulu kuncinya di Pengaturan, bagian Enkripsi.", { method: methodName(method), names: choice.missing.join(", ") })
+            : choice.missing.length ? t("Belum ada kunci {method} untuk {names}, jadi belum bisa dienkripsi.", { method: methodName(method), names: choice.missing.join(", ") })
             : t("Isi dan lampiran dienkripsi dengan {method}. Subjeknya tetap terbaca di jalan.", { method: methodName(method) })}</span>
+          {noKeys && onKeys && <button className="btn-line" onClick={onKeys}>{t("Buka Pengaturan Enkripsi")}</button>}
+          {noKeys && <button className="btn-line" onClick={toggleEncrypt}>{t("Matikan enkripsi")}</button>}
         </div>
       )}
       {!encrypt && draft.protect?.encrypt && (
@@ -413,11 +420,11 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
           <input id="reply-to" value={replyTo} onChange={(e) => setReplyTo(e.target.value)} placeholder={t("nama@contoh.test")} />
         </div>
       )}
-      {askAttachment && (
+      {ask && (
         <div className="composer-confirm" role="alert">
-          <span>{t("Anda menyebut lampiran tapi belum melampirkan berkas.")}</span>
-          <button className="btn-line" onClick={() => { setAskAttachment(false); void send(); }}>{t("Kirim tanpa lampiran")}</button>
-          <button className="btn-line" onClick={() => setAskAttachment(false)}>{t("Kembali")}</button>
+          <span>{ask.subject && t("Subjeknya masih kosong.")}{ask.subject && ask.attachment && " "}{ask.attachment && t("Anda menyebut lampiran tapi belum melampirkan berkas.")}</span>
+          <button className="btn-line" onClick={() => void send()}>{ask.subject && ask.attachment ? t("Tetap kirim") : ask.subject ? t("Kirim tanpa subjek") : t("Kirim tanpa lampiran")}</button>
+          <button className="btn-line" onClick={() => setAsk(null)}>{t("Kembali")}</button>
         </div>
       )}
       {!!draft.missingFiles?.length && <p className="note composer-error" role="status">{t("Lampiran ini tidak ikut tersimpan, lampirkan lagi: {names}", { names: draft.missingFiles.join(", ") })}</p>}
@@ -435,7 +442,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
           if (range.current) setLink("");
         }}><IconLink size={17} /></button>
         <label className="icon-btn" aria-label={t("Lampirkan berkas")} title={t("Lampirkan berkas")}>
-          <IconPaperclip size={17} /><input type="file" multiple hidden onChange={(e) => { attach(e.target.files); e.target.value = ""; }} />
+          <IconPaperclip size={17} /><input type="file" multiple hidden onChange={(e) => { void attach(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
         </label>
         <button className={`icon-btn ${panel === "schedule" || sendAt ? "on" : ""}`} aria-label={t("Jadwalkan kirim")} title={t("Jadwalkan kirim")} aria-expanded={panel === "schedule"}
           onClick={() => togglePanel("schedule")}><IconClock size={17} /></button>

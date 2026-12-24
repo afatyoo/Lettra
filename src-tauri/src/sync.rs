@@ -1,4 +1,5 @@
 //! Menyamakan store dengan server.
+use crate::mime::{is_inline_pgp, wrap_of, Wrap};
 use crate::jmap::{Error, Session};
 use crate::store::{Attachment, Body, Email, Mailbox, Store};
 use serde_json::{json, Value};
@@ -13,8 +14,11 @@ fn db(d: &Db) -> std::sync::MutexGuard<'_, Store> {
     d.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// Header mentah, untuk mengenali email yang dienkripsi atau ditandatangani.
+const CONTENT_TYPE: &str = "header:Content-Type";
+
 fn props() -> Value {
-    json!(["id", "threadId", "mailboxIds", "keywords", "from", "to", "cc", "replyTo", "subject", "preview", "receivedAt", "hasAttachment", "size"])
+    json!(["id", "threadId", "mailboxIds", "keywords", "from", "to", "cc", "replyTo", "subject", "preview", "receivedAt", "hasAttachment", "size", CONTENT_TYPE])
 }
 
 fn text(v: &Value) -> String {
@@ -35,6 +39,9 @@ fn addresses(v: &Value) -> String {
 pub fn parse_email(v: &Value) -> Email {
     let from = &v["from"][0];
     let from_email = text(&from["email"]);
+    let preview = text(&v["preview"]);
+    let wrap = wrap_of(v[CONTENT_TYPE].as_str().unwrap_or_default());
+    let encrypted = wrap == Wrap::Encrypted || is_inline_pgp(&preview);
     Email {
         id: text(&v["id"]),
         thread_id: text(&v["threadId"]),
@@ -44,11 +51,12 @@ pub fn parse_email(v: &Value) -> Email {
         cc: addresses(&v["cc"]),
         reply_to: addresses(&v["replyTo"]),
         subject: text(&v["subject"]),
-        preview: text(&v["preview"]),
+        preview: if encrypted { String::new() } else { preview },
+        encrypted,
         received_at: text(&v["receivedAt"]),
         unread: v["keywords"]["$seen"] != json!(true),
         flagged: v["keywords"]["$flagged"] == json!(true),
-        has_attachment: v["hasAttachment"] == json!(true),
+        has_attachment: v["hasAttachment"] == json!(true) && !matches!(wrap, Wrap::Encrypted | Wrap::SignedInside),
         size: v["size"].as_u64().unwrap_or(0),
         mailbox_ids: v["mailboxIds"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default(),
         keywords: v["keywords"].as_object().map(|o| o.iter().filter(|(_, on)| **on == json!(true)).map(|(k, _)| k.clone()).collect()).unwrap_or_default(),
@@ -102,9 +110,25 @@ async fn get_emails(s: &Session, list: &[String]) -> Result<Vec<Email>, Error> {
     let mut out = Vec::new();
     for chunk in list.chunks(PAGE) {
         let r = s.call("Email/get", json!({ "ids": chunk, "properties": props() })).await?;
-        out.extend(r["list"].as_array().into_iter().flatten().map(parse_email));
+        let list = r["list"].as_array().map(Vec::as_slice).unwrap_or_default();
+        // Server menghitung tanda tangan sebagai lampiran. Untuk email yang ditandatangani, lihat isinya.
+        let signed: Vec<&Value> = list.iter().filter(|m| m["hasAttachment"] == json!(true) && wrap_of(m[CONTENT_TYPE].as_str().unwrap_or_default()) == Wrap::Signed).map(|m| &m["id"]).collect();
+        let mut bare = std::collections::HashSet::new();
+        if !signed.is_empty() {
+            let r = s.call("Email/get", json!({ "ids": signed, "properties": ["id", "attachments"], "bodyProperties": ["type"] })).await?;
+            bare.extend(r["list"].as_array().into_iter().flatten().filter(|m| only_seals(&m["attachments"])).map(|m| text(&m["id"])));
+        }
+        out.extend(list.iter().map(parse_email).map(|mut m| {
+            m.has_attachment &= !bare.contains(&m.id);
+            m
+        }));
     }
     Ok(out)
+}
+
+/// Yang terlampir hanya tanda tangannya.
+fn only_seals(attachments: &Value) -> bool {
+    attachments.as_array().is_some_and(|l| l.iter().all(|p| crate::mime::is_seal_part(p["type"].as_str().unwrap_or_default())))
 }
 
 /// Seluruh percakapan, termasuk email yang ada di folder lain (mis. balasan kita di Terkirim).

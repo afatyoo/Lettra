@@ -21,8 +21,15 @@ fn mailboxes(list: &str) -> Result<Option<Mailboxes>, Error> {
     }
     let mut out = Mailboxes::new();
     for item in list.split([',', ';']).map(str::trim).filter(|s| !s.is_empty()) {
-        let m: Mailbox = item.parse().map_err(|_| Error::Rejected(format!("Alamat tidak valid: {item}")))?;
-        out.push(m);
+        let wrong = |_| Error::Rejected(format!("Alamat tidak valid: {item}"));
+        // Nama dipisah sendiri: nama seperti "Budi (IT) @ Kantor" ditolak pembaca header, padahal alamatnya benar.
+        out.push(match item.rsplit_once('<') {
+            Some((name, email)) => {
+                let name = name.trim().trim_matches('"').trim();
+                Mailbox::new(Some(name.to_string()).filter(|n| !n.is_empty()), email.trim().trim_end_matches('>').trim().parse().map_err(wrong)?)
+            }
+            None => Mailbox::new(None, item.parse().map_err(wrong)?),
+        });
     }
     Ok(Some(out))
 }
@@ -251,6 +258,19 @@ mod tests {
             priority: "high".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn nama_dengan_tanda_baca_tetap_diterima() {
+        let list = mailboxes("Budi (IT) @ Kantor <budi@contoh.test>; \"Tim. Uji\" <uji@contoh.test>, sari@contoh.test,").unwrap().unwrap();
+        let got: Vec<_> = list.iter().map(|m| (m.name.clone().unwrap_or_default(), m.email.to_string())).collect();
+        let want = [("Budi (IT) @ Kantor", "budi@contoh.test"), ("Tim. Uji", "uji@contoh.test"), ("", "sari@contoh.test")];
+        assert_eq!(got, want.map(|(n, e)| (n.to_string(), e.to_string())));
+        assert!(mailboxes("bukan-email").is_err() && mailboxes("Budi <budi@>").is_err());
+        let mail = Message::builder().from("a@contoh.test".parse().unwrap()).mailbox(lettre::message::header::To::from(list)).body(String::new()).unwrap();
+        let raw = mail.formatted();
+        let back = crate::mime::email_from(&raw, "x", "INBOX", "", 0, vec![]);
+        assert_eq!(back.to, "Budi (IT) @ Kantor <budi@contoh.test>, Tim. Uji <uji@contoh.test>, sari@contoh.test");
     }
 
     #[test]

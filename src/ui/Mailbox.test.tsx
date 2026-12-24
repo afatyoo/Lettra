@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { demoBackend, type AccountInfo, type Backend, type Email } from "../data/backend";
 import { Mailbox } from "./Mailbox";
@@ -77,7 +77,7 @@ describe("Mailbox, pintasan keyboard", () => {
     tangkap.onMailto?.({ to: "a@b.test", cc: "", bcc: "", subject: "Halo", body: "baris satu\nbaris dua" });
     const dialog = await screen.findByRole("dialog", { name: "Email baru" });
     await waitFor(() => expect(dialog.querySelector(".editor")?.innerHTML).toContain("baris satu<br>baris dua"));
-    expect((screen.getByLabelText("Kepada") as HTMLInputElement).value).toBe("a@b.test");
+    expect(screen.getByRole("button", { name: "Hapus a@b.test" })).toBeTruthy();
   });
 });
 
@@ -219,5 +219,20 @@ describe("Mailbox, ubah dan hapus label", () => {
     fireEvent.click(screen.getByText("Hapus", { selector: ".label-row .link" }));
     fireEvent.click(screen.getByRole("button", { name: "Ya, hapus" }));
     await waitFor(() => expect(screen.getByTitle("Kotak Masuk").className).toContain("active"));
+  });
+});
+
+describe("Mailbox, jendela sempit", () => {
+  const lebar = (n: number) => { window.innerWidth = n; fireEvent(window, new Event("resize")); };
+  afterEach(() => { window.innerWidth = 1280; });
+
+  it("sidebar menciut sendiri, bisa dilebarkan, dan kembali saat jendela lebar", async () => {
+    await buka();
+    expect(screen.getByRole("button", { name: "Ciutkan sidebar" })).toBeTruthy();
+    lebar(900);
+    fireEvent.click(await screen.findByRole("button", { name: "Lebarkan sidebar" }));
+    expect(await screen.findByRole("button", { name: "Ciutkan sidebar" })).toBeTruthy();
+    lebar(1280);
+    await waitFor(() => expect(document.querySelector(".app.collapsed")).toBeNull());
   });
 });

@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  IconAddressBook, IconAlertOctagon, IconCalendar, IconArchive, IconBookmark, IconFileText, IconInbox, IconStack2, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
+  IconAddressBook, IconAlertOctagon, IconCalendar, IconArchive, IconBookmark, IconFileText, IconInbox, IconStack2, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconLock, IconMail, IconMailOpened,
   IconAdjustmentsHorizontal, IconCheck, IconChecks, IconPaperclip, IconPencil, IconPlus, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
   IconArrowLeft, IconSquareCheck, IconNotes, IconClock,
 } from "@tabler/icons-react";
@@ -60,6 +60,7 @@ const ROLES: Record<string, { name: string; icon: typeof IconInbox; order: numbe
   trash: { name: "Sampah", icon: IconTrash, order: 5 },
 };
 
+const NARROW = 1060;
 const empty: Snapshot = { folders: [], emails: [], outbox: [], addresses: [] };
 
 /** Email dari notifikasi akun lain, dibuka setelah akunnya berganti. */
@@ -88,7 +89,16 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   const [sigLib, setSigLib] = useState<SignatureLibrary>({ list: [], newId: null, replyId: null });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsSection>("umum");
-  const [collapsed, setCollapsed] = useState(false);
+  /** Jendela sempit menciutkan sidebar sendiri supaya email tetap terbaca. Pilihan pengguna menang sampai lebarnya berubah lagi. */
+  const [narrow, setNarrow] = useState(() => window.innerWidth <= NARROW);
+  const [sidePick, setCollapsed] = useState<boolean | null>(null);
+  const collapsed = sidePick ?? narrow;
+  useEffect(() => {
+    const check = () => setNarrow(window.innerWidth <= NARROW);
+    window.addEventListener("resize", check);
+    return () => window.removeEventListener("resize", check);
+  }, []);
+  useEffect(() => setCollapsed(null), [narrow]);
   const [confirm, setConfirm] = useState<"destroy" | "destroyBulk" | "logout" | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [limit, setLimit] = useState(500);
@@ -1171,7 +1181,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
                   {canSnooze([m.id]) && <button aria-label={t("Tunda")} title={t("Tunda (Z)")} onClick={() => askSnooze([m.id])}><IconClock size={15} /></button>}
                 </div>
                 <div className="card-subject">{m.subject || t("(tanpa subjek)")}</div>
-                <div className="card-preview">{m.preview}</div>
+                <div className="card-preview">{m.encrypted && !m.preview ? <span className="sealed"><IconLock size={12} />{t("Email terenkripsi")}</span> : m.preview}</div>
                 {wait && (
                   <div className="card-snooze"><IconClock size={13} /> <span>{t("Kembali {time}", { time: whenText(wait) })}</span>
                     {view.snoozed && <button className="link" onClick={(e) => { e.stopPropagation(); snoozeIds([m.id], null).catch(fail); }} onKeyDown={(e) => e.stopPropagation()}>{t("Kembalikan sekarang")}</button>}
@@ -1393,7 +1403,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
           )}
         </div>
       )}
-      {draft && <Composer key={draft.id} draft={draft} backend={mailer(draft.account)} library={draft.account && draftLib ? draftLib : sigLib} addresses={data.addresses} onClose={() => setDraft((now) => (now?.id === draft.id ? null : now))} onHeld={(id, subject, until) => setHeld((old) => [...old, { id, subject, until, account: draft.account }])}
+      {draft && <Composer key={draft.id} draft={draft} backend={mailer(draft.account)} library={draft.account && draftLib ? draftLib : sigLib} addresses={data.addresses} keysOpen={settingsOpen} onKeys={() => { setSettingsTab("enkripsi"); setSettingsOpen(true); }} onClose={() => setDraft((now) => (now?.id === draft.id ? null : now))} onHeld={(id, subject, until) => setHeld((old) => [...old, { id, subject, until, account: draft.account }])}
         onScheduled={(id, at) => setToast({ text: t("Email dijadwalkan {time}.", { time: scheduleLabel(at) }), undo: () => { setToast(null); void reopenSend(id, draft.account, true); } })} />}
     </div>
   );

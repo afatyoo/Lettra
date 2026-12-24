@@ -148,7 +148,14 @@ pub fn apply_local(store: &mut Store, kind: &str, p: &Value) -> Result<(), Strin
         "event_save" => {
             let input: crate::calendar::EventInput = serde_json::from_value(p.clone()).map_err(|e| e.to_string())?;
             let id = local_id(p);
+            if input.whole_series {
+                return crate::ews_pim::apply_series(store, &id, p);
+            }
             let existing = store.event(&id)?;
+            // Akun JMAP: satu kejadian disimpan di serinya.
+            if existing.is_none() && crate::occurrence::split(&id).is_some() {
+                return crate::occurrence::apply(store, &id, p);
+            }
             store.upsert_events(&[crate::calendar::local_event(&input, &id, existing.as_ref())])
         }
         "event_answer" => {
@@ -159,7 +166,13 @@ pub fn apply_local(store: &mut Store, kind: &str, p: &Value) -> Result<(), Strin
             }
             store.upsert_events(&[e])
         }
-        "event_delete" => store.delete_events(&[id]),
+        "event_delete" => {
+            if p["series"] == true {
+                return crate::ews_pim::hide_series(store, &id);
+            }
+            crate::occurrence::hide(store, &id)?;
+            store.delete_events(&[id])
+        }
         _ => Ok(()),
     }
 }
@@ -545,12 +558,19 @@ pub async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
         "event_save" => {
             let input: crate::calendar::EventInput = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
             let account = s.account_for(crate::jmap::CALENDARS).unwrap_or(&s.account_id).to_string();
+            if crate::occurrence::split(id).is_some() {
+                return crate::occurrence::save(s, store, &account, &op.payload).await;
+            }
             crate::calendar::save(s, store, &account, &input).await?;
             drop_temp(store, &op.payload)
         }
         "event_delete" => {
             let account = s.account_for(crate::jmap::CALENDARS).unwrap_or(&s.account_id).to_string();
-            crate::calendar::delete(s, store, &account, id, op.payload["notify"].as_bool().unwrap_or(false)).await
+            let tell = op.payload["notify"].as_bool().unwrap_or(false);
+            if crate::occurrence::split(id).is_some() {
+                return crate::occurrence::delete(s, store, &account, id, tell).await;
+            }
+            crate::calendar::delete(s, store, &account, id, tell).await
         }
         other => Err(Error::Rejected(format!("Aksi tidak dikenal: {other}"))),
     }

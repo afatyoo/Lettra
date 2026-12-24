@@ -47,6 +47,9 @@ pub struct Email {
     pub unread: bool,
     pub flagged: bool,
     pub has_attachment: bool,
+    /// Isinya terenkripsi, jadi tidak ada pratinjau.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub encrypted: bool,
     /// Ukuran email dalam byte (JMAP `size`), untuk urutan berdasarkan ukuran.
     #[serde(default)]
     pub size: u64,

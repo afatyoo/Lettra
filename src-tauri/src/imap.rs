@@ -193,6 +193,7 @@ fn flag_strings(f: &async_imap::types::Fetch) -> Vec<String> {
 
 pub(crate) async fn fetch_headers(s: &mut ImapSession, folder: &str, uv: u32, uids: &[u32]) -> Result<Vec<Email>, Error> {
     let mut out = Vec::new();
+    let mut signed = Vec::new();
     for chunk in uids.chunks(100) {
         let query = format!("(UID FLAGS INTERNALDATE RFC822.SIZE {HEADERS})");
         let list: Vec<_> = s.uid_fetch(uid_set(chunk), &query).await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
@@ -203,7 +204,22 @@ pub(crate) async fn fetch_headers(s: &mut ImapSession, folder: &str, uv: u32, ui
                 continue;
             }
             let raw = f.header().or_else(|| f.body()).unwrap_or_default();
+            if crate::mime::is_signed(raw) {
+                signed.push(uid);
+            }
             out.push(crate::mime::email_from(raw, &email_id(uv, uid, folder), folder, &rfc3339(f.internal_date()), f.size.unwrap_or(0) as u64, keywords(flags.into_iter())));
+        }
+    }
+    // Email bertanda tangan: ada tidaknya lampiran terlihat dari bagian pertamanya, bukan dari kepala emailnya.
+    for chunk in signed.chunks(100) {
+        let list: Vec<_> = s.uid_fetch(uid_set(chunk), "(UID BODY.PEEK[1.MIME])").await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+        for f in &list {
+            let part = async_imap::imap_proto::SectionPath::Part(vec![1], Some(async_imap::imap_proto::MessageSection::Mime));
+            let (Some(uid), Some(head)) = (f.uid, f.section(&part)) else { continue };
+            let id = email_id(uv, uid, folder);
+            if let Some(m) = out.iter_mut().find(|m| m.id == id) {
+                m.has_attachment = crate::mime::head_has_attachment(head);
+            }
         }
     }
     Ok(out)
@@ -615,8 +631,11 @@ pub async fn body(s: &mut ImapSession, store: &Db, id: &str) -> Result<Body, Err
     let mut st = db(store);
     st.set_body(id, &b)?;
     if let Some(mut m) = st.email(id)? {
-        if m.preview.is_empty() {
+        if m.preview.is_empty() && !m.encrypted {
             m.preview = crate::mime::preview_of(&b.text);
+            if crate::mime::is_inline_pgp(&m.preview) {
+                (m.encrypted, m.preview) = (true, String::new());
+            }
             st.upsert_emails(&[m])?;
         }
     }
