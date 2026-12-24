@@ -16,6 +16,14 @@ async function buka(rules: Rule[]) {
 const hapus = () => fireEvent.click(screen.getByText("Hapus", { selector: ".label-row .link" }));
 const ya = () => fireEvent.click(screen.getByRole("button", { name: "Ya, hapus" }));
 
+it("menu label tertutup saat pindah tampilan", async () => {
+  render(<Mailbox backend={demoBackend()} onAccount={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Label baru" }));
+  expect(document.querySelector(".label-menu")).toBeTruthy();
+  fireEvent.click(screen.getByTitle("Berbintang"));
+  await waitFor(() => expect(document.querySelector(".label-menu")).toBeNull());
+});
+
 describe("hapus label yang dipakai aturan", () => {
   it("memberi tahu aturannya sebelum dan sesudah, dan mematikan yang kosong", async () => {
     const backend = await buka([rule("satu", [label, { kind: "flag" }]), rule("dua", [label]), rule("tiga", [{ kind: "markRead" }])]);

@@ -304,6 +304,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     return list.filter((f) => (view.unified || view.snoozed ? f.role !== "inbox" : f.id !== activeId));
   };
   const labelsFor = (id?: string) => (id && partOf(id)?.labels) || labelDefs;
+  // Menu label milik email atau tampilan tadi, jadi tidak ikut pindah.
+  useEffect(() => setLabelMenu(false), [view, selectedId]);
   const activeId = view.starred || view.label || view.unified || view.snoozed ? null : view.mailbox ?? roleId("inbox") ?? null;
   const current = folders.find((f) => f.id === activeId);
   useEffect(() => {
