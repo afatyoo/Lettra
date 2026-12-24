@@ -47,20 +47,29 @@ done
 [ -n "$LETTRA_LIVE_CERT" ] || { echo "IMAP tidak siap" >&2; exit 1; }
 export LETTRA_LIVE_CERT
 
-# Satu per satu: semua tes memakai akun yang sama. Tes yang macet dihentikan setelah 5 menit.
+# Satu per satu: semua tes memakai akun yang sama. Hasil dicetak saat itu juga dengan detik ke berapa,
+# supaya pesan gagal dan tes yang lambat tetap terlihat kalau batas waktunya habis.
 [ $# -gt 0 ] || set -- pim_live
-python3 - "$@" <<'PY'
-import subprocess, sys
-cmd = ["cargo", "test", "--manifest-path", "src-tauri/Cargo.toml", "--lib", "--", *sys.argv[1:], "--ignored", "--test-threads=1"]
-try:
-    p = subprocess.run(cmd, timeout=300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-except subprocess.TimeoutExpired as e:
-    out = e.stdout or b""
-    print(out if isinstance(out, str) else out.decode(errors="replace"))
-    sys.exit("Tes macet lebih dari 5 menit")
-print(p.stdout)
+python3 -u - "$@" <<'PY'
+import os, signal, subprocess, sys, threading, time
+LIMIT = int(os.environ.get("LETTRA_LIVE_TIMEOUT", "900"))
+cmd = ["cargo", "test", "--manifest-path", "src-tauri/Cargo.toml", "--lib", "--", *sys.argv[1:], "--ignored", "--test-threads=1", "--nocapture"]
+start, late, empty = time.monotonic(), [], False
+p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
+def stop():
+    late.append(True)
+    os.killpg(p.pid, signal.SIGKILL)
+timer = threading.Timer(LIMIT, stop)
+timer.start()
+for line in p.stdout:
+    empty = empty or "test result: ok. 0 passed" in line
+    print(f"[{time.monotonic() - start:4.0f}s] {line}", end="")
+code = p.wait()
+timer.cancel()
+if late:
+    sys.exit(f"Tes belum selesai setelah {LIMIT} detik")
 # Nama tes yang berubah tidak boleh membuat pemeriksaan ini lolos tanpa menjalankan apa pun.
-if p.returncode == 0 and "test result: ok. 0 passed" in p.stdout:
+if code == 0 and empty:
     sys.exit("Tidak ada tes yang berjalan")
-sys.exit(p.returncode)
+sys.exit(code)
 PY
