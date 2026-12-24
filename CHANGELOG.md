@@ -28,6 +28,8 @@ Full notes and installers for each version are on the [releases page](https://gi
 * Sending no longer waits for a sync, and snoozed mail returns on time while Lettra is open.
 * macOS asks for notification permission, and Settings shows when it is off.
 * Blank rows in the mail list on macOS, and links that did not open in the built app.
+* The account menu no longer runs past the sidebar, so unread counts and the active account are visible.
+* Folders created by an Outlook import are named "Import" when Lettra is in English.
 * Keyboard shortcuts keep working after ticking the box of an email.
 
 ### Security

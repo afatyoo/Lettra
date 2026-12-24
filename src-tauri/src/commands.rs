@@ -3138,10 +3138,11 @@ async fn pst_import_items(app: &AppHandle, a: &Arc<Active>, path: &str, f: &crat
     }
 }
 
-/// Nama folder induk impor: nama berkas plus waktu, supaya impor ulang tidak tercampur.
-pub fn pst_root_name(path: &str, now: chrono::DateTime<chrono::Local>) -> String {
+/// Nama folder induk impor: awalan sesuai bahasa tampilan, nama berkas, lalu waktu, supaya impor ulang tidak tercampur.
+pub fn pst_root_name(prefix: Option<&str>, path: &str, now: chrono::DateTime<chrono::Local>) -> String {
     let stem = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "PST".into());
-    format!("Impor {} {}", stem.replace('/', "-"), now.format("%Y-%m-%d %H.%M"))
+    let prefix = prefix.map(str::trim).filter(|p| !p.is_empty()).unwrap_or("Impor");
+    format!("{prefix} {} {}", stem.replace('/', "-"), now.format("%Y-%m-%d %H.%M"))
 }
 
 const PST_BATCH: usize = 10;
@@ -3217,7 +3218,7 @@ async fn pst_upload(a: &Active, folder: &str, list: &[crate::pst::PstMail]) -> (
 /// Impor folder terpilih dari berkas PST ke folder baru "Impor <berkas> <waktu>" di akun aktif,
 /// dengan susunan subfolder seperti di PST. Kemajuan dikirim lewat event "pst-progress".
 #[tauri::command]
-pub async fn pst_import(app: AppHandle, state: State<'_, AppState>, path: String, folders: Vec<String>, target: Option<String>, new_name: Option<String>) -> Result<PstResult, String> {
+pub async fn pst_import(app: AppHandle, state: State<'_, AppState>, path: String, folders: Vec<String>, target: Option<String>, new_name: Option<String>, prefix: Option<String>) -> Result<PstResult, String> {
     let a = active(&state)?;
     PST_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
     let p = path.clone();
@@ -3276,7 +3277,7 @@ pub async fn pst_import(app: AppHandle, state: State<'_, AppState>, path: String
             id
         }
         None => {
-            let name = new_name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| pst_root_name(&path, chrono::Local::now()));
+            let name = new_name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| pst_root_name(prefix.as_deref(), &path, chrono::Local::now()));
             let id = pst_create(&a, None, &name).await?;
             out.folder = Some(name);
             created_root = true;
@@ -3565,8 +3566,10 @@ mod pst_tests {
     #[test]
     fn root_name_uses_file_stem_and_time() {
         let now = chrono::Local.with_ymd_and_hms(2026, 12, 10, 14, 5, 0).unwrap();
-        assert_eq!(super::pst_root_name("/Users/a/Downloads/backup.pst", now), "Impor backup 2026-12-10 14.05");
-        assert_eq!(super::pst_root_name("C:\\x\\arsip kantor.pst", now).ends_with("2026-12-10 14.05"), true);
+        assert_eq!(super::pst_root_name(None, "/Users/a/Downloads/backup.pst", now), "Impor backup 2026-12-10 14.05");
+        assert_eq!(super::pst_root_name(Some("Import"), "/Users/a/Downloads/backup.pst", now), "Import backup 2026-12-10 14.05");
+        assert_eq!(super::pst_root_name(Some("  "), "/Users/a/Downloads/backup.pst", now), "Impor backup 2026-12-10 14.05");
+        assert_eq!(super::pst_root_name(None, "C:\\x\\arsip kantor.pst", now).ends_with("2026-12-10 14.05"), true);
     }
 }
 

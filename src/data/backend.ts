@@ -263,7 +263,7 @@ export function liveBackend(account: string, server?: string): Backend {
     pstImport: async (path, folders, dest, onProgress) => {
       const off = await listen<PstProgress>("pst-progress", (e) => onProgress(e.payload));
       try {
-        return await invoke<PstResult>("pst_import", { path, folders, target: dest.target ?? null, newName: dest.newName ?? null });
+        return await invoke<PstResult>("pst_import", { path, folders, target: dest.target ?? null, newName: dest.newName ?? null, prefix: t("Impor") });
       } finally {
         off();
       }
