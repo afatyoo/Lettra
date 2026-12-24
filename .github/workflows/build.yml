@@ -34,7 +34,6 @@ jobs:
           name: lettra-${{ matrix.os }}
           path: |
             src-tauri/target/debug/bundle/**/*.dmg
-            src-tauri/target/debug/bundle/**/*.msi
             src-tauri/target/debug/bundle/**/*.exe
 
   # Tugas, catatan, kalender, dan sinkron IMAP ke Stalwart sungguhan. Linux, karena runner macOS dan

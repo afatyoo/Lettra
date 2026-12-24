@@ -50,8 +50,8 @@ export function signatureFor(lib: SignatureLibrary, kind: "new" | "reply", ident
   return lib.list.find((s) => s.id === id) ?? null;
 }
 
-export function signatureText(lib: SignatureLibrary, kind: "new" | "reply", identityId?: string | null): string {
-  return signatureFor(lib, kind, identityId)?.text ?? "";
+export function signatureText(lib: SignatureLibrary, kind: "new" | "reply"): string {
+  return signatureFor(lib, kind)?.text ?? "";
 }
 
 export function newSignatureId(): string {

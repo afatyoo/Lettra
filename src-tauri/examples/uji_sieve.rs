@@ -1,5 +1,5 @@
 //! Uji aturan Sieve dan kuota ke Stalwart lokal: simpan aturan, skrip aktif, email benar-benar terfilter.
-//! Jalankan: set -a; . dev/secrets.local; set +a; cargo run --example uji_sieve
+//! Jalankan: set -a; . ../dev/secrets.local; set +a; cargo run --example uji_sieve
 use base64::{engine::general_purpose::STANDARD, Engine};
 use lettra_lib::{jmap::Session, ops, outbox, quota, sieve, sieve_remote, store::Store, sync};
 use serde_json::{json, Value};

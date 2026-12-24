@@ -22,8 +22,6 @@ pub struct PstFolder {
     pub name: String,
     pub depth: u32,
     pub count: u32,
-    /// Peran folder tujuan yang cocok (inbox, sent, ...), kalau namanya dikenali.
-    pub role: Option<String>,
     /// Folder berisi email (bukan kontak, kalender, tugas).
     pub mail: bool,
     /// "mail", "contacts", "calendar", "tasks", "notes", atau "other" (jurnal dan lainnya).
@@ -166,19 +164,6 @@ pub fn charset(cp: Option<i32>) -> &'static str {
     }
 }
 
-/// Peran folder tujuan dari nama folder Outlook (Inggris dan Indonesia).
-pub fn role_for(name: &str) -> Option<&'static str> {
-    match name.trim().to_lowercase().as_str() {
-        "inbox" | "kotak masuk" => Some("inbox"),
-        "sent items" | "sent" | "sent mail" | "item terkirim" | "terkirim" => Some("sent"),
-        "deleted items" | "trash" | "item terhapus" | "sampah" => Some("trash"),
-        "drafts" | "draft" | "konsep" => Some("drafts"),
-        "junk email" | "junk e-mail" | "junk" | "spam" | "email sampah" => Some("junk"),
-        "archive" | "arsip" => Some("archive"),
-        _ => None,
-    }
-}
-
 fn folder_id(path: &[String]) -> String {
     path.iter().map(|p| p.replace('/', "∕")).collect::<Vec<_>>().join("/")
 }
@@ -229,7 +214,6 @@ pub fn scan(path: &Path) -> Result<Vec<PstFolder>, String> {
                 id: folder_id(&path),
                 depth: path.len().saturating_sub(1) as u32,
                 count: p.content_count().unwrap_or(0).max(0) as u32,
-                role: if path.len() == 1 { role_for(&name).map(str::to_string) } else { None },
                 mail: class.is_empty() || class.starts_with("IPF.Note"),
                 kind: folder_kind(&class).into(),
                 name,
@@ -950,9 +934,6 @@ mod tests {
 
     #[test]
     fn roles_and_time() {
-        assert_eq!(role_for("Sent Items"), Some("sent"));
-        assert_eq!(role_for("Kotak Masuk"), Some("inbox"));
-        assert_eq!(role_for("Proyek"), None);
         assert_eq!(filetime(134_217_470_532_567_378).map(|d| d.format("%Y").to_string()), Some("2026".into()));
         assert_eq!(charset(Some(1251)), "windows-1251");
         assert_eq!(charset(None), "utf-8");

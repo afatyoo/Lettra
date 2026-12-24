@@ -4,8 +4,8 @@ import type { Backend, Contact } from "../data/backend";
 import { Contacts } from "./Contacts";
 
 const kontak: Contact[] = [
-  { id: "k1", name: "Budi Santoso", emails: [{ value: "budi@contoh.test", label: "work" }], phones: [{ value: "+62 812 0000 0001" }], organization: "PT Contoh", addressBookId: "b" },
-  { id: "k2", name: "Sari Wijaya", emails: [{ value: "sari@contoh.test" }], phones: [], organization: "", addressBookId: "b" },
+  { id: "k1", name: "Budi Santoso", emails: [{ value: "budi@contoh.test", label: "work" }], phones: [{ value: "+62 812 0000 0001" }], organization: "PT Contoh" },
+  { id: "k2", name: "Sari Wijaya", emails: [{ value: "sari@contoh.test" }], phones: [], organization: "" },
 ];
 
 function setup(over: Partial<Backend> = {}) {
@@ -14,7 +14,7 @@ function setup(over: Partial<Backend> = {}) {
     live: true,
     labels: [],
     contacts: vi.fn(async () => kontak),
-    saveContact: vi.fn(async (input: Parameters<Backend["saveContact"]>[0]) => ({ ...input, id: "k9", addressBookId: "b" }) as Contact),
+    saveContact: vi.fn(async (input: Parameters<Backend["saveContact"]>[0]) => ({ ...input, id: "k9" }) as Contact),
     deleteContact: vi.fn(async () => {}),
     duplicates: vi.fn(async () => []),
     importVcf: vi.fn(async () => ({ created: 2, skipped: 1 })),
@@ -166,7 +166,7 @@ describe("Contacts", () => {
   });
 
   it("grup yang terkunci tidak bisa diubah", async () => {
-    setup({ contacts: vi.fn(async (_q: string, kind?: string) => kind !== "group" ? [] : [{ id: "g1", name: "Tim", emails: [], phones: [], organization: "", addressBookId: "b", kind: "group", members: [], readOnly: true }]) });
+    setup({ contacts: vi.fn(async (_q: string, kind?: string) => kind !== "group" ? [] : [{ id: "g1", name: "Tim", emails: [], phones: [], organization: "", kind: "group", members: [], readOnly: true }]) });
     fireEvent.click(await screen.findByRole("button", { name: "Grup" }));
     fireEvent.click(await screen.findByText("Tim"));
     expect(await screen.findByText("Hanya bisa dibaca")).toBeTruthy();

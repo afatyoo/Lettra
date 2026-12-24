@@ -108,7 +108,7 @@ Hasil SRV tetap wajib HTTPS. Target `.` (layanan dinonaktifkan) diabaikan.
 | "Server tidak bisa dihubungi" | Hostname tidak terjangkau, atau sertifikat tidak dipercaya | Pasang sertifikat dari CA publik, periksa DNS |
 | Login berhasil tapi kotak masuk gagal | Scope `mail` tidak diberikan | Tambahkan scope di OAuth client |
 | Login berakhir setelah beberapa waktu | Refresh token kedaluwarsa atau dicabut | Masuk lagi. Atur masa berlaku refresh token di OIDC provider |
-| Email baru tidak muncul otomatis | Push (EventSource) diblokir proxy | Nonaktifkan buffering untuk `/jmap/eventsource`. Lettra tetap sinkron tiap 5 menit |
+| Email baru tidak muncul otomatis | Push (EventSource) diblokir proxy | Nonaktifkan buffering untuk `/jmap/eventsource`. Lettra tetap mencari email baru sekitar semenit sekali |
 | Lampiran atau email besar gagal | Batas ukuran di server atau reverse proxy | Naikkan batas unggah di reverse proxy |
 
 ## Catatan keamanan

@@ -4,7 +4,6 @@
 
 export type AvailableUpdate = {
   version: string;
-  notes: string;
   /** Unduh dan pasang, lalu mulai ulang aplikasi. onProgress menerima 0 sampai 1, atau null bila ukurannya tidak diketahui. */
   install: (onProgress?: (fraction: number | null) => void) => Promise<void>;
 };
@@ -24,7 +23,6 @@ export async function checkForUpdate(): Promise<AvailableUpdate | null> {
   if (!update) return null;
   return {
     version: update.version,
-    notes: update.body ?? "",
     install: async (onProgress) => {
       let total = 0;
       let done = 0;

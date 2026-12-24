@@ -133,9 +133,6 @@ fn card(st: &Store, blob: &str, i: &Invite, mine: &[String]) -> InvitationInfo {
         location: e.location.clone(),
         organizer: e.organizer_email.clone(),
         my_status: answer.or(me.as_ref().map(|p| p.status.clone())).filter(|_| method == "request"),
-        my_participant_id: me.map(|p| p.id),
-        already_in_calendar: found.is_some(),
-        event_id: found.map(|f| f.id),
         method,
         error: None,
     }

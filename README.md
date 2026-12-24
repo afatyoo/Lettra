@@ -35,7 +35,7 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 * Filter rules and block sender on every account type: on the server through JMAP Sieve or ManageSieve (IMAP), otherwise run by Lettra while it is open
 * Vacation reply (JMAP, Exchange, and IMAP servers with ManageSieve), read receipts, storage quota where the server reports it
 * One-click unsubscribe
-* Contacts, and a calendar (shown when the server offers the JMAP Contacts and Calendars capabilities and scopes) with month, week and day views, attendees, reminders, meeting invitations (accept, maybe, decline) and .ics import
+* Contacts, and a calendar (on JMAP servers that offer the Contacts and Calendars capabilities and scopes, on Exchange, and on IMAP accounts over CardDAV and CalDAV) with month, week and day views, attendees, reminders, meeting invitations (accept, maybe, decline) and .ics import
 * Tasks: lists, subtasks, due dates, priority, repeat and reminders, shown in the calendar
 * Notes: formatted text, checklists, images, attachments, labels, pinning and search
 * Tasks and notes sync through mail folders on JMAP, IMAP and Exchange accounts, and can be created from an email
@@ -49,7 +49,7 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 * Light and dark mode
 * IMAP and POP3 accounts with SMTP, including self signed server certificates you choose to trust
 * Exchange accounts over EWS (Exchange 2010 SP2 and later, Stalwart): Autodiscover, mail, contacts and contact groups, calendar, meeting invitation replies and vacation reply
-* Import from Outlook data files (.pst, including Outlook 97 to 2002 files): mail with the original folder layout into a folder you choose, skipping messages already there; tasks and notes; contacts and calendar events, including recurring ones, for JMAP and Exchange accounts
+* Import from Outlook data files (.pst, including Outlook 97 to 2002 files): mail with the original folder layout into a folder you choose, skipping messages already there; tasks and notes; contacts and calendar events, including recurring ones, for JMAP and Exchange accounts, and for IMAP accounts with a writable address book or calendar
 
 ## Not done yet
 

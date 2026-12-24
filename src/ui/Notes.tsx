@@ -1095,7 +1095,7 @@ function NoteFiles({ store, session: s }: { store: NoteStore; session: Session }
         );
       })}
       {preview && (
-        <ImagePreview preview={{ kind: "image", mime: preview.mime, data: `data:${preview.mime};base64,${preview.data}` }} name={preview.name}
+        <ImagePreview preview={{ kind: "image", data: `data:${preview.mime};base64,${preview.data}` }} name={preview.name}
           onDownload={() => { download(preview); setPreview(null); }} onClose={() => setPreview(null)} />
       )}
     </div>

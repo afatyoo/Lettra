@@ -5,7 +5,7 @@ import { Calendar, splitAttendees, type CalendarRequest } from "./Calendar";
 import { formatMonthTitle, toDateInput } from "./calendarGrid";
 
 const kalender: Kalender[] = [
-  { id: "cal1", name: "Pribadi", color: "#4f6bed", isDefault: true, isVisible: true, canWrite: true },
+  { id: "cal1", name: "Pribadi", color: "#4f6bed", canWrite: true },
 ];
 
 function occurrence(judul: string, tanggal: Date, jam: number): Occurrence {
@@ -35,7 +35,7 @@ function setup(occurrences: Occurrence[] = [], extra: Partial<Backend> = {}, req
     saveEvent: vi.fn(async (input: EventInput) => ({ ...input, id: "ev9" }) as unknown as CalendarEvent),
     deleteEvent: vi.fn(async () => {}),
     subscribe: vi.fn(() => () => {}),
-    contacts: vi.fn(async () => [{ id: "k", name: "Sari", emails: [{ value: "sari@contoh.test" }], phones: [], organization: "", addressBookId: "b" }]),
+    contacts: vi.fn(async () => [{ id: "k", name: "Sari", emails: [{ value: "sari@contoh.test" }], phones: [], organization: "" }]),
     importIcs: vi.fn(async () => 3),
     ...extra,
   } as unknown as Backend;

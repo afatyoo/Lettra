@@ -95,7 +95,6 @@ export const RUST_EN: [string, string][] = [
   ["Impor PST tidak tersedia untuk akun POP3", "PST import is not available for POP3 accounts"],
   ["Pengulangan tugas tidak terbaca, diimpor tanpa pengulangan", "Task repeat could not be read; imported without repeating"],
   ["Bukan akun Exchange", "Not an Exchange account"],
-  ["Grup kontak belum tersedia untuk akun Exchange", "Contact groups are not available for Exchange accounts yet"],
   ["Folder tujuan tidak ada", "The target folder does not exist"],
   ["Draft gagal disimpan", "The draft could not be saved"],
   ["Draft gagal dibuat", "The draft could not be created"],

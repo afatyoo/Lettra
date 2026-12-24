@@ -4,8 +4,8 @@ import type { Backend, Identity } from "../data/backend";
 import { Composer, emptyDraft } from "./Composer";
 
 const identitas: Identity[] = [
-  { id: "a", name: "Uji", email: "uji@lettra.test", replyTo: "", textSignature: "Salam" },
-  { id: "b", name: "Tim", email: "tim@lettra.test", replyTo: "", textSignature: '<img src=x onerror="window.__xss=1"><b>tebal</b>' },
+  { id: "a", name: "Uji", email: "uji@lettra.test", textSignature: "Salam" },
+  { id: "b", name: "Tim", email: "tim@lettra.test", textSignature: '<img src=x onerror="window.__xss=1"><b>tebal</b>' },
 ];
 
 function backendTiruan(): Backend {

@@ -34,7 +34,7 @@ const SECTIONS: { id: Section; label: string; icon: typeof IconUser }[] = [
 
 /** Bagian Pengaturan yang berlaku untuk akun ini. */
 export const visibleSections = (caps: Capabilities | null) =>
-  SECTIONS.filter((s) => (s.id !== "libur" || caps?.vacation) && (s.id !== "aturan" || caps?.sieve) && (s.id !== "penyimpanan" || caps?.quota !== false));
+  SECTIONS.filter((s) => (s.id !== "libur" || caps?.vacation) && (s.id !== "aturan" || caps) && (s.id !== "penyimpanan" || caps?.quota !== false));
 
 const REPO = "https://github.com/afatyoo/Lettra";
 const SIGNATURE_MAX = 500;

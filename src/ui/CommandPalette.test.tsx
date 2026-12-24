@@ -184,7 +184,7 @@ describe("perintah yang ditampilkan", () => {
   it("kalender, kontak, dan kotak masuk gabungan mengikuti akunnya", async () => {
     const backend = demoBackend();
     const caps = await backend.capabilities();
-    backend.capabilities = async () => ({ ...caps, calendars: false, contacts: false, sieve: false });
+    backend.capabilities = async () => ({ ...caps, calendars: false, contacts: false });
     backend.accounts = async () => [{ email: backend.account, server: "", unread: 0, current: true }];
     render(<Mailbox backend={backend} onAccount={() => {}} />);
     await screen.findByText(PENAWARAN);
@@ -192,8 +192,6 @@ describe("perintah yang ditampilkan", () => {
     const semua = isi();
     for (const x of ["Kalender", "Kontak", "Semua kotak masuk"]) expect(semua).not.toContain(x);
     expect(semua).toEqual(expect.arrayContaining(["Kotak Masuk", "Tugas", "Catatan", "Berbintang"]));
-    ketik("aturan");
-    expect(isi()).not.toContain("Aturan");
   });
 
   it("jendela tulis terbuka: teks dan email di belakangnya aman", async () => {

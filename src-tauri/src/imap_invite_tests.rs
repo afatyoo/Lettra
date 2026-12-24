@@ -49,11 +49,11 @@ async fn server_yang_mengirim_balasan_cukup_lewat_kalender() {
     let a = account(dir.path(), &ics_text(""), Some(true));
     let c = shown(&a).await;
     assert_eq!((c.start_local.as_str(), c.time_zone.as_deref(), c.duration.as_str(), c.location.as_str()), ("2027-01-05T09:00:00", Some("Asia/Jakarta"), "PT60M", "Ruang 1"));
-    assert_eq!((c.organizer.as_str(), c.method.as_str(), c.my_status.as_deref(), c.already_in_calendar), ("budi@lain.test", "request", Some("needs-action"), false));
+    assert_eq!((c.organizer.as_str(), c.method.as_str(), c.my_status.as_deref()), ("budi@lain.test", "request", Some("needs-action")));
 
     respond(&a, BLOB, "accepted").await.unwrap();
     let c = shown(&a).await;
-    assert_eq!((c.my_status.as_deref(), c.already_in_calendar), (Some("accepted"), true));
+    assert_eq!(c.my_status.as_deref(), Some("accepted"));
     // Berubah pikiran sebelum terkirim: tetap satu aksi, tanpa email.
     respond(&a, BLOB, "declined").await.unwrap();
     assert_eq!(shown(&a).await.my_status.as_deref(), Some("declined"));

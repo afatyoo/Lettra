@@ -801,13 +801,7 @@ pub async fn open_email(state: State<'_, AppState>, account: Option<String>, id:
     let invitations = if a.is_ews() {
         // Exchange: undangan dibaca dari item rapatnya sendiri, bukan dari lampiran .ics.
         match crate::ews_pim::meeting(&a.ews()?, &id).await {
-            Ok(Some(mut info)) => {
-                if let Some(e) = invitation::cached_by_uid(&a.db, &info.uid) {
-                    info.already_in_calendar = true;
-                    info.event_id = Some(e.id);
-                }
-                vec![info]
-            }
+            Ok(Some(info)) => vec![info],
             _ => Vec::new(),
         }
     } else {
@@ -1249,7 +1243,6 @@ fn mail_identity(a: &Active) -> Identity {
         id: "main".into(),
         name: db.meta("setting.displayName").ok().flatten().unwrap_or_default(),
         email: a.account.email.clone(),
-        reply_to: String::new(),
         text_signature: String::new(),
     }
 }
@@ -1320,7 +1313,6 @@ pub struct SaveAll {
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
     kind: String,
-    mime: String,
     data: String,
 }
 
@@ -1496,7 +1488,7 @@ pub async fn attachment_preview(state: State<'_, AppState>, account: Option<Stri
     let att = body.attachments.into_iter().find(|x| x.blob_id == blob_id).ok_or("Lampiran tidak ditemukan")?;
     let kind = preview_kind(&att.mime, att.size);
     if kind == "none" {
-        return Ok(Preview { kind: kind.into(), mime: att.mime, data: String::new() });
+        return Ok(Preview { kind: kind.into(), data: String::new() });
     }
     let data = download_blob(&a, &att.blob_id, &safe_name(&att.name), &att.mime).await?;
     let isi = if kind == "image" {
@@ -1505,7 +1497,7 @@ pub async fn attachment_preview(state: State<'_, AppState>, account: Option<Stri
     } else {
         String::from_utf8_lossy(&data).to_string()
     };
-    Ok(Preview { kind: kind.into(), mime: att.mime, data: isi })
+    Ok(Preview { kind: kind.into(), data: isi })
 }
 
 fn trusted_of(a: &Active) -> Vec<String> {
@@ -2178,8 +2170,6 @@ pub struct Capabilities {
     contacts: bool,
     calendars: bool,
     vacation: bool,
-    /// Aturan email masuk: di server, atau dijalankan Lettra.
-    sieve: bool,
     quota: bool,
     /// Tugas dan catatan hanya ada di komputer ini (POP3).
     pim_local: bool,
@@ -2198,7 +2188,7 @@ fn cached_caps(a: &Active) -> Option<Capabilities> {
         contacts: v["contacts"].as_bool().unwrap_or(false),
         calendars: v["calendars"].as_bool().unwrap_or(false),
         vacation: v["vacation"].as_bool().unwrap_or(false),
-        sieve: true,
+       
         quota: v["quota"].as_bool().unwrap_or(true),
         pim_local: a.is_pop3(),
         calendar_read_only: false, contacts_read_only: false, calendar_invites: None,
@@ -2210,23 +2200,23 @@ fn cached_caps(a: &Active) -> Option<Capabilities> {
 pub async fn capabilities(state: State<'_, AppState>) -> Result<Capabilities, String> {
     let a = active(&state)?;
     if a.is_ews() {
-        return Ok(Capabilities { contacts: true, calendars: true, vacation: true, sieve: true, quota: true, pim_local: false, calendar_read_only: false, contacts_read_only: false, calendar_invites: None });
+        return Ok(Capabilities { contacts: true, calendars: true, vacation: true, quota: true, pim_local: false, calendar_read_only: false, contacts_read_only: false, calendar_invites: None });
     }
     if a.is_imap() {
         let dav = crate::dav::state(&a);
-        return Ok(Capabilities { contacts: dav.contacts.is_some(), calendars: dav.calendar.is_some(), vacation: crate::rules::has_vacation(&a), sieve: true, quota: true, pim_local: false, calendar_read_only: !crate::dav_events::writable(&a), contacts_read_only: !crate::dav::contacts_writable(&a), calendar_invites: Some(crate::dav_events::invites(&a)) });
+        return Ok(Capabilities { contacts: dav.contacts.is_some(), calendars: dav.calendar.is_some(), vacation: crate::rules::has_vacation(&a), quota: true, pim_local: false, calendar_read_only: !crate::dav_events::writable(&a), contacts_read_only: !crate::dav::contacts_writable(&a), calendar_invites: Some(crate::dav_events::invites(&a)) });
     }
     let caps = match a.session().await {
         Ok(s) => Capabilities {
             contacts: s.supports(jmap::CONTACTS),
             calendars: s.supports(jmap::CALENDARS),
             vacation: s.supports(jmap::VACATION),
-            sieve: true,
+           
             quota: s.supports(jmap::QUOTA),
             pim_local: false,
             calendar_read_only: false, contacts_read_only: false, calendar_invites: None,
         },
-        Err(_) => return Ok(cached_caps(&a).unwrap_or(Capabilities { contacts: false, calendars: false, vacation: false, sieve: true, quota: !a.is_pop3(), pim_local: a.is_pop3(), calendar_read_only: false, contacts_read_only: false, calendar_invites: None })),
+        Err(_) => return Ok(cached_caps(&a).unwrap_or(Capabilities { contacts: false, calendars: false, vacation: false, quota: !a.is_pop3(), pim_local: a.is_pop3(), calendar_read_only: false, contacts_read_only: false, calendar_invites: None })),
     };
     let raw = json!({
         "contacts": caps.contacts,
@@ -2505,10 +2495,10 @@ pub async fn contacts_import_vcf(app: AppHandle, state: State<'_, AppState>, dat
 }
 
 #[tauri::command]
-pub fn contacts_export_vcf(state: State<'_, AppState>, ids: Option<Vec<String>>) -> Result<String, String> {
+pub fn contacts_export_vcf(state: State<'_, AppState>) -> Result<String, String> {
     let a = active(&state)?;
     let list = a.db.lock().unwrap_or_else(|p| p.into_inner()).contacts(None)?;
-    Ok(contact_tools::export(&list, ids.as_deref()))
+    Ok(contact_tools::export(&list, None))
 }
 
 #[tauri::command]
@@ -2619,7 +2609,6 @@ static PST_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 #[serde(rename_all = "camelCase")]
 pub struct PstProgress {
     pub done: usize,
-    pub failed: usize,
     pub total: usize,
     pub folder: String,
 }
@@ -2973,7 +2962,7 @@ fn event_key(title: &str, start: &str, zone: Option<&str>, all_day: bool) -> (St
     (title.trim().to_lowercase(), when)
 }
 
-/// Impor kontak atau acara dari satu folder PST lewat antrean biasa (JMAP dan Exchange).
+/// Impor kontak atau acara dari satu folder PST lewat antrean biasa (JMAP, Exchange, dan IMAP lewat CardDAV/CalDAV).
 /// Mengembalikan (masuk, dilewati karena sudah ada, gagal, galat pertama).
 async fn pst_import_pim(a: &Arc<Active>, path: &str, f: &crate::pst::PstFolder) -> (usize, usize, usize, Option<String>) {
     let contacts = f.kind == "contacts";
@@ -3104,7 +3093,7 @@ async fn pst_import_items(app: &AppHandle, a: &Arc<Active>, path: &str, f: &crat
     let (p, id, app2, name) = (path.to_string(), f.id.clone(), app.clone(), f.name.clone());
     let go = move |n: usize| {
         if n.is_multiple_of(50) && n > 0 {
-            let _ = app2.emit("pst-progress", PstProgress { done: done + n, failed: 0, total, folder: name.clone() });
+            let _ = app2.emit("pst-progress", PstProgress { done: done + n, total, folder: name.clone() });
         }
         !PST_CANCEL.load(SeqCst)
     };
@@ -3266,7 +3255,7 @@ pub async fn pst_import(app: AppHandle, state: State<'_, AppState>, path: String
         if let Some(e) = err {
             out.error.get_or_insert(format!("{}: {e}", f.name));
         }
-        let _ = app.emit("pst-progress", PstProgress { done: progress(&out), failed: out.failed, total, folder: f.name.clone() });
+        let _ = app.emit("pst-progress", PstProgress { done: progress(&out), total, folder: f.name.clone() });
         if out.cancelled {
             break;
         }
@@ -3366,7 +3355,7 @@ pub async fn pst_import(app: AppHandle, state: State<'_, AppState>, path: String
             if let Some(e) = err {
                 out.error.get_or_insert(e);
             }
-            let _ = app.emit("pst-progress", PstProgress { done: out.imported + out.failed + out.duplicates + out.contacts + out.events + out.tasks + out.notes + out.skipped, failed: out.failed, total, folder: f.name.clone() });
+            let _ = app.emit("pst-progress", PstProgress { done: out.imported + out.failed + out.duplicates + out.contacts + out.events + out.tasks + out.notes + out.skipped, total, folder: f.name.clone() });
         }
         if PST_CANCEL.load(std::sync::atomic::Ordering::SeqCst) {
             out.cancelled = true;

@@ -5,10 +5,10 @@ import type { Contact, ContactInput } from "../data/backend";
 import { GroupForm, GroupView, groupAddresses, groupMembers } from "./ContactGroups";
 
 const orang = (id: string, name: string, emails: string[] = []): Contact => ({
-  id, uid: `u-${id}`, name, emails: emails.map((value) => ({ value })), phones: [], organization: "", addressBookId: "b", kind: "individual",
+  id, uid: `u-${id}`, name, emails: emails.map((value) => ({ value })), phones: [], organization: "", kind: "individual",
 });
 const people = [orang("1", "Budi", ["budi@x.test", "b2@x.test"]), orang("2", "Sari", ["sari@x.test"]), orang("3", "Andi")];
-const grup: Contact = { id: "g", uid: "u-g", name: "Tim", emails: [], phones: [], organization: "", addressBookId: "b", kind: "group", members: ["u-1", "u-3", "u-hilang"] };
+const grup: Contact = { id: "g", uid: "u-g", name: "Tim", emails: [], phones: [], organization: "", kind: "group", members: ["u-1", "u-3", "u-hilang"] };
 
 describe("ContactGroups", () => {
   it("anggota dan alamat email pertama tiap anggota", () => {

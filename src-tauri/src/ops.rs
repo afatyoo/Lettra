@@ -280,8 +280,6 @@ pub async fn draft_save(s: &Session, drafts: &str, d: &DraftSave<'_>) -> Result<
     if !attachments.is_empty() {
         // Biar klien lain tahu ada lampiran tanpa membuka isinya.
         email["hasAttachment"] = json!(true);
-    } else {
-        email.as_object_mut().map(|o| o.remove("hasAttachment"));
     }
     let old = d.id.filter(|id| !id.is_empty());
     if let Some(id) = old {

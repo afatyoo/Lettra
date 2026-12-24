@@ -4,17 +4,17 @@ import type { Backend, PstFolder } from "../data/backend";
 import { PstImport } from "./PstImport";
 
 const folders: PstFolder[] = [
-  { id: "Inbox", name: "Inbox", depth: 0, count: 3, role: "inbox", mail: true },
-  { id: "Inbox/Proyek", name: "Proyek", depth: 1, count: 2, role: null, mail: true },
-  { id: "Kosong", name: "Kosong", depth: 0, count: 0, role: null, mail: true },
-  { id: "Contacts", name: "Contacts", depth: 0, count: 5, role: null, mail: false },
+  { id: "Inbox", name: "Inbox", depth: 0, count: 3, mail: true },
+  { id: "Inbox/Proyek", name: "Proyek", depth: 1, count: 2, mail: true },
+  { id: "Kosong", name: "Kosong", depth: 0, count: 0, mail: true },
+  { id: "Contacts", name: "Contacts", depth: 0, count: 5, mail: false },
 ];
 
 function setup(over: Partial<Backend> = {}) {
   const backend = {
     pstPick: vi.fn(async () => "/x/arsip.pst"),
     pstScan: vi.fn(async () => folders),
-    snapshot: vi.fn(async () => ({ folders: [{ id: "inbox", name: "Inbox", role: "inbox", unread: 0, total: 0 }, { id: "arsip", name: "Arsip", role: null, unread: 0, total: 0 }], emails: [], outbox: [], addresses: [] })),
+    snapshot: vi.fn(async () => ({ folders: [{ id: "inbox", name: "Inbox", unread: 0, total: 0 }, { id: "arsip", name: "Arsip", role: null, unread: 0, total: 0 }], emails: [], outbox: [], addresses: [] })),
     pstImport: vi.fn(async (_p: string, f: string[], _d: unknown, on: (p: { done: number; failed: number; total: number; folder: string }) => void) => {
       on({ done: 1, failed: 0, total: 5, folder: "Inbox" });
       return { imported: f.length, failed: 0, skipped: 1, cancelled: false, error: null };
@@ -60,9 +60,9 @@ describe("PstImport", () => {
   it("lists Tasks and Notes folders with their kind and shows their counts", async () => {
     const backend = setup({
       pstScan: vi.fn(async () => [
-        { id: "Tasks", name: "Tasks", depth: 0, count: 4, role: null, mail: false, kind: "tasks" },
-        { id: "Notes", name: "Notes", depth: 0, count: 2, role: null, mail: false, kind: "notes" },
-        { id: "Journal", name: "Journal", depth: 0, count: 1, role: null, mail: false, kind: "other" },
+        { id: "Tasks", name: "Tasks", depth: 0, count: 4, mail: false, kind: "tasks" },
+        { id: "Notes", name: "Notes", depth: 0, count: 2, mail: false, kind: "notes" },
+        { id: "Journal", name: "Journal", depth: 0, count: 1, mail: false, kind: "other" },
       ] as PstFolder[]),
       pstImport: vi.fn(async () => ({ imported: 0, failed: 1, skipped: 1, cancelled: false, error: null, tasks: 3, notes: 1, duplicates: 1 })),
     });

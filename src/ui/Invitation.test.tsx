@@ -5,8 +5,8 @@ import { Invitation, durationMinutes } from "./Invitation";
 
 const dasar: InvitationInfo = {
   blobId: "b1", uid: "u1", title: "Rapat proyek", startLocal: "2026-12-10T09:00:00", timeZone: "Asia/Jakarta", duration: "PT1H", allDay: false,
-  location: "Ruang 3", organizer: "budi@contoh.test", method: "request", myStatus: "needs-action", myParticipantId: "p1",
-  alreadyInCalendar: false, eventId: null, error: null,
+  location: "Ruang 3", organizer: "budi@contoh.test", method: "request", myStatus: "needs-action",
+  error: null,
 };
 
 function setup(inv: Partial<InvitationInfo> = {}, respond = vi.fn(async () => ({}))) {
@@ -59,7 +59,7 @@ describe("Invitation", () => {
   });
 
   it("sudah dijawab sebelumnya langsung menampilkan balasan", () => {
-    setup({ alreadyInCalendar: true, myStatus: "accepted", eventId: "e1" });
+    setup({ myStatus: "accepted" });
     expect(screen.getByText(/Balasan Anda: Menerima/)).toBeTruthy();
   });
 

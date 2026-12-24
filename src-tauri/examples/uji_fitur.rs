@@ -1,6 +1,6 @@
 //! Uji ujung ke ujung fitur fase A sampai F ke Stalwart lokal.
 //! Pakai TEST_USER dan TEST_PASSWORD dari dev/secrets.local (Basic auth, khusus akun uji).
-//! Jalankan: set -a; . dev/secrets.local; set +a; cargo run --example uji_fitur
+//! Jalankan: set -a; . ../dev/secrets.local; set +a; cargo run --example uji_fitur
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{Duration, Utc};
 use lettra_lib::{bulk, calendar, contacts, identity, jmap::Session, ops, outbox, recurrence, search, store::Store, sync};

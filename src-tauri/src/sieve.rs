@@ -210,6 +210,7 @@ fn vacation_part(v: &Vacation, rules: &[Rule]) -> String {
 }
 
 /// Skrip Sieve yang deterministik dari daftar aturan.
+#[cfg(test)]
 pub fn generate(rules: &[Rule]) -> String {
     generate_with(rules, rules, None)
 }

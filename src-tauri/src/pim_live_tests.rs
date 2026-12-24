@@ -1179,7 +1179,7 @@ async fn pim_live_undangan_dijawab_imap() {
             round(&guest).await;
             assert!(guest.db.lock().unwrap().ops().unwrap().is_empty());
             let now = open(if part { 2 } else { 1 }).await;
-            assert_eq!((now.my_status.as_deref(), now.already_in_calendar), (Some(status), true), "{kind}");
+            assert_eq!(now.my_status.as_deref(), Some(status), "{kind}");
             assert_eq!(mine().len(), if part { 2 } else { 1 }, "{kind}: {:?}", mine());
             // Penyelenggara melihat jawabannya.
             let mut seen = String::new();

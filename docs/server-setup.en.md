@@ -100,17 +100,17 @@ An SRV result must still be HTTPS. A target of `.` (service disabled) is ignored
 
 ## Troubleshooting
 
-The app's interface is currently in Indonesian, so error messages are quoted exactly as the app shows them, with the meaning in English.
+The app is available in English and Indonesian. Error messages are quoted as the English interface shows them.
 
 | Symptom | Cause | Fix |
 |---|---|---|
 | Sign-in is rejected before the login page appears | The OAuth client does not exist, or its ID is not `lettra` | Step 1 |
 | `invalid_redirect_uri` | Wrong redirect URI, or `localhost` was used | Use exactly `http://127.0.0.1/callback` |
-| "Server harus memakai HTTPS" (the server must use HTTPS) | An advertised address is not HTTPS | Step 2 |
-| "Server tidak terjangkau" (the server is unreachable) | The hostname cannot be reached, or the certificate is not trusted | Install a certificate from a public CA and check DNS |
-| "Sesi login berakhir, masuk lagi." (the session expired, sign in again) | The refresh token expired or was revoked | Sign in again. Set the refresh token lifetime on the OIDC provider |
+| "The server must use HTTPS" | An advertised address is not HTTPS | Step 2 |
+| "The server cannot be reached" | The hostname cannot be reached, or the certificate is not trusted | Install a certificate from a public CA and check DNS |
+| "Your session ended, sign in again." | The refresh token expired or was revoked | Sign in again. Set the refresh token lifetime on the OIDC provider |
 | Sign-in works but the inbox fails | The `mail` scope was not granted | Add the scope to the OAuth client |
-| New mail does not appear automatically | A proxy blocks push (EventSource) | Disable buffering for `/jmap/eventsource`. Lettra still syncs every 5 minutes |
+| New mail does not appear automatically | A proxy blocks push (EventSource) | Disable buffering for `/jmap/eventsource`. Lettra still checks for new mail about once a minute |
 | Large attachments or emails fail | A size limit on the server or reverse proxy | Raise the upload limit on the reverse proxy |
 
 ## Security notes

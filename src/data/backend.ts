@@ -22,7 +22,7 @@ export type Email = {
 
 export type Attachment = { blobId: string; name: string; mime: string; size: number; cid?: string };
 export type Opened = { html: string; text: string; hasRemote: boolean; attachments: Attachment[]; messageId: string; receiptRequested?: boolean; unsubscribe?: { url: string; oneClick: boolean } | null; linkPairs?: { text: string; href: string }[]; invitations?: InvitationInfo[] };
-export type InvitationInfo = { blobId: string; uid: string; title: string; startLocal: string; timeZone: string | null; duration: string; allDay: boolean; location: string; organizer: string; method: string; myStatus: string | null; myParticipantId: string | null; alreadyInCalendar: boolean; eventId: string | null; error: string | null };
+export type InvitationInfo = { blobId: string; uid: string; title: string; startLocal: string; timeZone: string | null; duration: string; allDay: boolean; location: string; organizer: string; method: string; myStatus: string | null; error: string | null };
 export type Participant = { id: string; name: string; email: string; role: "owner" | "attendee" | string; status: string };
 export type EventAlert = { id: string; offsetSeconds: number; absolute: string | null };
 export type Pending = { id: number; to: string; subject: string; error: string | null; kind?: "email" | "kontak" | "acara" | string; /** Waktu kirim (UTC) email terjadwal. */ sendAt?: string | null; /** Terisi di kotak masuk gabungan. */ account?: string };
@@ -34,10 +34,10 @@ export type SnoozeBefore = { id: string; until: string | null; returned: boolean
 export type Snapshot = { folders: Folder[]; emails: Email[]; outbox: Pending[]; addresses: string[]; /** Email Kotak Masuk yang sedang ditunda; tidak ikut di `emails`. */ waiting?: Email[]; snoozed?: Snoozed[] };
 export type Upload = { name: string; mime: string; data: string; blobId?: string; cid?: string };
 export type Labeled = { value: string; label?: string | null };
-export type Contact = { id: string; uid?: string; name: string; emails: Labeled[]; phones: Labeled[]; organization: string; addressBookId: string; kind?: "individual" | "group" | string; members?: string[]; /** Dari buku alamat yang hanya bisa dibaca. */ readOnly?: boolean };
+export type Contact = { id: string; uid?: string; name: string; emails: Labeled[]; phones: Labeled[]; organization: string; kind?: "individual" | "group" | string; members?: string[]; /** Dari buku alamat yang hanya bisa dibaca. */ readOnly?: boolean };
 export type ContactInput = { id?: string | null; name: string; emails: Labeled[]; phones: Labeled[]; organization: string; kind?: "individual" | "group"; members?: string[] };
 export type ImportResult = { created: number; skipped: number };
-export type Calendar = { id: string; name: string; color: string | null; isDefault: boolean; isVisible: boolean; canWrite: boolean };
+export type Calendar = { id: string; name: string; color: string | null; canWrite: boolean };
 export type Occurrence = { eventId: string; calendarId: string; title: string; startUtc: string; endUtc: string; allDay: boolean; color: string | null; recurring: boolean; localStart: string; /** Tempat khusus kejadian ini; kosong berarti sama dengan serinya. */ location?: string | null };
 /** Aturan pengulangan; `nth` dengan beberapa `byDay` berarti posisi dalam himpunan (-1 = terakhir). */
 export type RepeatRule = { frequency: string; interval?: number; count?: number | null; until?: string | null; byDay?: string[]; nth?: number | null };
@@ -45,7 +45,7 @@ export type RepeatRule = { frequency: string; interval?: number; count?: number 
 export type EventInput = { id?: string | null; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; repeat: string; repeatCount: number | null; attendees?: string[]; alertMinutes?: number | null; recurrence?: "keep" | "adjust" | "replace"; rules?: RepeatRule[]; excluded?: string[]; overrides?: Record<string, unknown>; descriptionChanged?: boolean; locationChanged?: boolean; timeChanged?: boolean; descriptionLoaded?: boolean; timeZoneChanged?: boolean; alertChanged?: boolean; attendeesBefore?: { email: string; optional: boolean }[] };
 export type CalendarEvent = { id: string; uid?: string; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; rules: unknown[]; rulesPartial?: boolean; seriesPart?: boolean; descriptionLoaded?: boolean | null; attendeesLoaded?: boolean | null; excluded: string[]; overrides: unknown; participants?: Participant[]; organizerEmail?: string; alerts?: EventAlert[] };
 export type Vacation = { enabled: boolean; fromDate: string | null; toDate: string | null; subject: string; textBody: string };
-export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean; sieve?: boolean; /** Server memberi tahu pemakaian penyimpanan. */ quota?: boolean; /** Tugas dan catatan tidak disimpan di server (POP3). */ pimLocal?: boolean; /** Tidak ada kalender yang boleh ditulis (akun IMAP). */ calendarReadOnly?: boolean; /** Akun IMAP: true bila server mengabari peserta tiap acara berubah, false bila tidak mengirim undangan. Kosong untuk jenis akun lain. */ calendarInvites?: boolean | null; /** Tidak ada buku alamat yang boleh ditulis (akun IMAP). */ contactsReadOnly?: boolean };
+export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean; /** Server memberi tahu pemakaian penyimpanan. */ quota?: boolean; /** Tugas dan catatan tidak disimpan di server (POP3). */ pimLocal?: boolean; /** Tidak ada kalender yang boleh ditulis (akun IMAP). */ calendarReadOnly?: boolean; /** Akun IMAP: true bila server mengabari peserta tiap acara berubah, false bila tidak mengirim undangan. Kosong untuk jenis akun lain. */ calendarInvites?: boolean | null; /** Tidak ada buku alamat yang boleh ditulis (akun IMAP). */ contactsReadOnly?: boolean };
 /** Kalender dan kontak akun IMAP. `ask`: alamat di host lain yang menunggu izin. */
 export type DavStatus = { calendar: string | null; contacts: string | null; url: string | null; username: string | null; ask: string | null; refused: boolean };
 export type RuleCondition =
@@ -60,10 +60,10 @@ export type RuleAction =
   | { kind: "discard" };
 export type Rule = { id: string; name: string; enabled: boolean; matchAll: boolean; conditions: RuleCondition[]; actions: RuleAction[]; stop: boolean };
 export type SieveState = { rules: Rule[]; editable: boolean; otherActive: string | null; raw: string | null; /** Dijalankan Lettra di komputer ini, bukan oleh server. */ local?: boolean };
-export type PstFolder = { id: string; name: string; depth: number; count: number; role: string | null; mail: boolean; kind?: "mail" | "contacts" | "calendar" | "tasks" | "notes" | "other" };
+export type PstFolder = { id: string; name: string; depth: number; count: number; mail: boolean; kind?: "mail" | "contacts" | "calendar" | "tasks" | "notes" | "other" };
 /** Tujuan impor: folder baru otomatis, folder baru bernama, atau folder yang sudah ada. */
 export type PstDestination = { target?: string | null; newName?: string | null };
-export type PstProgress = { done: number; failed: number; total: number; folder: string };
+export type PstProgress = { done: number; total: number; folder: string };
 export type PstResult = { imported: number; failed: number; skipped: number; cancelled: boolean; error: string | null; folder?: string | null; duplicates?: number; contacts?: number; events?: number; tasks?: number; notes?: number };
 export type QuotaInfo = { used: number; limit: number | null; name: string };
 export type DraftPayload = { id: string | null; to: string; cc: string; bcc: string; subject: string; html: string; text: string; attachments: Upload[] };
@@ -71,16 +71,15 @@ export type MailtoDraft = { to: string; cc: string; bcc: string; subject: string
 export type HeaderLine = { name: string; value: string };
 export type EmailSource = { headers: HeaderLine[]; text: string; truncated: boolean };
 export type SaveAll = { folder: string; count: number };
-export type Preview = { kind: "image" | "text" | "none"; mime: string; data: string };
+export type Preview = { kind: "image" | "text" | "none"; data: string };
 export type LabelDef = { id: string; name: string; color: string };
 /** Nama aturan yang memakai satu label. `off`: dimatikan karena tidak punya tindakan lain. `foreign`: dipakai skrip yang tidak bisa disunting Lettra. */
 export type LabelUse = { rules: string[]; off: string[]; foreign: boolean };
 /** Kotak masuk satu akun di dalam kotak masuk gabungan. */
 export type UnifiedPart = { account: string; folders: Folder[]; labels: LabelDef[]; emails: Email[]; outbox: Pending[]; waiting?: Email[]; snoozed?: Snoozed[] };
 export type SavedSearch = { id: string; name: string; query: string };
-export type Unsubscribe = { url: string; oneClick: boolean };
 export type SearchFilter = { text: string; from?: string; to?: string; subject?: string; hasAttachment?: boolean; unread?: boolean; flagged?: boolean; before?: string; after?: string; folder?: string; label?: string; minSizeKb?: number };
-export type Identity = { id: string; name: string; email: string; replyTo: string; textSignature: string };
+export type Identity = { id: string; name: string; email: string; textSignature: string };
 export type Outgoing = { to: string; cc: string; bcc: string; subject: string; html: string; text: string; inReplyTo: string | null; attachments: Upload[]; identityId?: string | null; holdSeconds?: number; /** Kirim terjadwal: waktu mutlak (ISO, UTC), menggantikan `holdSeconds`. */ sendAt?: string | null; requestReceipt?: boolean; priority?: string; replyTo?: string };
 export type Status = { offline: boolean; needLogin: boolean; message: string | null };
 export type Action = "flag" | "seen" | "move" | "destroy";
@@ -117,7 +116,7 @@ export interface Backend extends TasksApi, NotesApi {
   contacts(query?: string, kind?: "individual" | "group"): Promise<Contact[]>;
   importVcf(dataBase64: string): Promise<ImportResult>;
   /** Teks vCard untuk semua orang (atau id tertentu). Grup dilewati. */
-  exportVcf(ids?: string[]): Promise<string>;
+  exportVcf(): Promise<string>;
   duplicates(): Promise<Contact[][]>;
   mergeContacts(primaryId: string, otherIds: string[]): Promise<Contact>;
   saveContact(input: ContactInput): Promise<Contact>;
@@ -237,7 +236,7 @@ export function liveBackend(account: string, server?: string): Backend {
     davAllow: (url) => invoke("dav_allow", { url }),
     contacts: (query, kind) => invoke("contacts_list", { query: query ?? null, kind: kind ?? null }),
     importVcf: (dataBase64) => invoke("contacts_import_vcf", { dataBase64 }),
-    exportVcf: (ids) => invoke("contacts_export_vcf", { ids: ids ?? null }),
+    exportVcf: () => invoke("contacts_export_vcf"),
     duplicates: () => invoke("contacts_duplicates"),
     mergeContacts: (primaryId, otherIds) => invoke("contacts_merge", { primaryId, otherIds }),
     saveContact: (input) => invoke("contact_save", { input }),
@@ -394,13 +393,13 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
   const pim = { ...demoTasks(() => changed(), english), ...demoNotes(() => changed(), english) };
   const settings: Record<string, string> = {};
   let contacts: Contact[] = [
-    { id: "k1", name: "Budi Santoso", emails: [{ value: "budi@contoh.test", label: "work" }], phones: [{ value: "+62 812 0000 0001" }], organization: "PT Contoh", addressBookId: "b" },
-    { id: "k2", name: "Sari Wijaya", emails: [{ value: "sari@contoh.test", label: "work" }], phones: [], organization: "PT Contoh", addressBookId: "b" },
-    { id: "k3", name: "Rina Kartika", emails: [{ value: "rina@contoh.test" }], phones: [{ value: "+62 811 0000 0003", label: "private" }], organization: "", addressBookId: "b" },
-    { id: "k4", name: "Tim IT", emails: [{ value: "it@contoh.test", label: "work" }], phones: [], organization: "Kantor", addressBookId: "b" },
-    { id: "k5", name: "Andi Pratama", emails: [{ value: "andi@contoh.test" }], phones: [], organization: "PT Lain", addressBookId: "b" },
-    { id: "k6", name: "Budi S.", emails: [{ value: "BUDI@contoh.test" }, { value: "budi.pribadi@contoh.test", label: "private" }], phones: [], organization: "", addressBookId: "b" },
-    { id: "g1", name: "Tim Proyek", emails: [], phones: [], organization: "", addressBookId: "b", kind: "group", members: ["uid-k1", "uid-k2", "uid-k4"] },
+    { id: "k1", name: "Budi Santoso", emails: [{ value: "budi@contoh.test", label: "work" }], phones: [{ value: "+62 812 0000 0001" }], organization: "PT Contoh" },
+    { id: "k2", name: "Sari Wijaya", emails: [{ value: "sari@contoh.test", label: "work" }], phones: [], organization: "PT Contoh" },
+    { id: "k3", name: "Rina Kartika", emails: [{ value: "rina@contoh.test" }], phones: [{ value: "+62 811 0000 0003", label: "private" }], organization: "" },
+    { id: "k4", name: "Tim IT", emails: [{ value: "it@contoh.test", label: "work" }], phones: [], organization: "Kantor" },
+    { id: "k5", name: "Andi Pratama", emails: [{ value: "andi@contoh.test" }], phones: [], organization: "PT Lain" },
+    { id: "k6", name: "Budi S.", emails: [{ value: "BUDI@contoh.test" }, { value: "budi.pribadi@contoh.test", label: "private" }], phones: [], organization: "" },
+    { id: "g1", name: "Tim Proyek", emails: [], phones: [], organization: "", kind: "group", members: ["uid-k1", "uid-k2", "uid-k4"] },
   ].map((c) => ({ kind: "individual", uid: `uid-${c.id}`, ...c }));
 
   let demoFolders: Folder[] = sampleFolders.map((f) => ({ ...f, total: 0 }));
@@ -416,12 +415,12 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     { id: "r1", name: "Dari bos", enabled: true, matchAll: true, conditions: [{ field: "from", op: "contains", value: "bos@contoh.test" }], actions: [{ kind: "flag" }], stop: false },
   ];
   let demoIdentities: Identity[] = [
-    { id: "id1", name: "Uji Lettra", email: "uji@lettra.test", replyTo: "", textSignature: "Salam" },
-    { id: "id2", name: "Tim IT", email: "it@lettra.test", replyTo: "", textSignature: "" },
+    { id: "id1", name: "Uji Lettra", email: "uji@lettra.test", textSignature: "Salam" },
+    { id: "id2", name: "Tim IT", email: "it@lettra.test", textSignature: "" },
   ];
   let demoVacation: Vacation = { enabled: false, fromDate: null, toDate: null, subject: "", textBody: "" };
   const demoCalendars: Calendar[] = [
-    { id: "cal1", name: "Pribadi", color: "#4f6bed", isDefault: true, isVisible: true, canWrite: true },
+    { id: "cal1", name: "Pribadi", color: "#4f6bed", canWrite: true },
   ];
   // Acara contoh: satu berulang mingguan, supaya demo browser tidak kosong.
   let demoEvents: CalendarEvent[] = [
@@ -469,8 +468,8 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     const me = ev?.participants?.find((p) => p.id === "me");
     return {
       blobId, uid, title: "Rapat proyek Lettra", startLocal: "2026-12-10T09:00:00", timeZone: "Asia/Jakarta", duration: "PT1H", allDay: false,
-      location: "Ruang 3", organizer: "budi@contoh.test", method: "request", myStatus: me?.status ?? "needs-action", myParticipantId: "me",
-      alreadyInCalendar: !!ev, eventId: ev?.id ?? null, error: null,
+      location: "Ruang 3", organizer: "budi@contoh.test", method: "request", myStatus: me?.status ?? "needs-action",
+      error: null,
     };
   };
 
@@ -575,7 +574,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     async davStatus() { return null; },
     async davConfigure() { throw new Error("Bukan akun IMAP"); },
     async davAllow() { throw new Error("Bukan akun IMAP"); },
-    async capabilities() { return { contacts: true, calendars: true, vacation: true, sieve: true }; },
+    async capabilities() { return { contacts: true, calendars: true, vacation: true }; },
     async contacts(query, kind) {
       const list = searchContacts(query);
       return kind ? list.filter((c) => (c.kind ?? "individual") === kind) : list;
@@ -590,14 +589,14 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
         const email = /^EMAIL[^:]*:(.*)$/im.exec(card)?.[1]?.trim() ?? "";
         if ((!fn && !email) || (email && contacts.some((c) => c.emails.some((e) => e.value.toLowerCase() === email.toLowerCase())))) { skipped += 1; continue; }
         const id = `k${contacts.length + 1}`;
-        contacts = [...contacts, { id, uid: `uid-${id}`, name: fn || email, emails: email ? [{ value: email }] : [], phones: [], organization: "", addressBookId: "b", kind: "individual" }];
+        contacts = [...contacts, { id, uid: `uid-${id}`, name: fn || email, emails: email ? [{ value: email }] : [], phones: [], organization: "", kind: "individual" }];
         created += 1;
       }
       changed();
       return { created, skipped };
     },
-    async exportVcf(ids) {
-      return contacts.filter((c) => c.kind !== "group" && (!ids || ids.includes(c.id)))
+    async exportVcf() {
+      return contacts.filter((c) => c.kind !== "group")
         .map((c) => ["BEGIN:VCARD", "VERSION:3.0", `FN:${c.name}`, ...c.emails.map((e) => `EMAIL:${e.value}`), "END:VCARD"].join("\r\n") + "\r\n").join("");
     },
     async duplicates() {
@@ -625,7 +624,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     },
     async saveContact(input) {
       const id = input.id ?? `k${contacts.length + 1}`;
-      const saved: Contact = { id, uid: contacts.find((c) => c.id === id)?.uid ?? `uid-${id}`, name: input.name, emails: input.kind === "group" ? [] : input.emails, phones: input.kind === "group" ? [] : input.phones, organization: input.organization, addressBookId: "b", kind: input.kind ?? "individual", members: input.members ?? [] };
+      const saved: Contact = { id, uid: contacts.find((c) => c.id === id)?.uid ?? `uid-${id}`, name: input.name, emails: input.kind === "group" ? [] : input.emails, phones: input.kind === "group" ? [] : input.phones, organization: input.organization, kind: input.kind ?? "individual", members: input.members ?? [] };
       contacts = contacts.some((c) => c.id === id) ? contacts.map((c) => (c.id === id ? saved : c)) : [...contacts, saved];
       changed();
       return saved;
@@ -684,17 +683,17 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     },
     async pstScan() {
       return [
-        { id: "Inbox", name: "Inbox", depth: 0, count: 3, role: "inbox", mail: true },
-        { id: "Inbox/Proyek", name: "Proyek", depth: 1, count: 2, role: null, mail: true },
-        { id: "Contacts", name: "Contacts", depth: 0, count: 5, role: null, mail: false, kind: "contacts" },
-        { id: "Tasks", name: "Tasks", depth: 0, count: 2, role: null, mail: false, kind: "tasks" },
-        { id: "Notes", name: "Notes", depth: 0, count: 3, role: null, mail: false, kind: "notes" },
-        { id: "Journal", name: "Journal", depth: 0, count: 1, role: null, mail: false, kind: "other" },
+        { id: "Inbox", name: "Inbox", depth: 0, count: 3, mail: true },
+        { id: "Inbox/Proyek", name: "Proyek", depth: 1, count: 2, mail: true },
+        { id: "Contacts", name: "Contacts", depth: 0, count: 5, mail: false, kind: "contacts" },
+        { id: "Tasks", name: "Tasks", depth: 0, count: 2, mail: false, kind: "tasks" },
+        { id: "Notes", name: "Notes", depth: 0, count: 3, mail: false, kind: "notes" },
+        { id: "Journal", name: "Journal", depth: 0, count: 1, mail: false, kind: "other" },
       ];
     },
     async pstImport(_path, folders, _dest, onProgress) {
       const total = folders.length;
-      for (let i = 1; i <= total; i++) onProgress({ done: i, failed: 0, total, folder: folders[i - 1] });
+      for (let i = 1; i <= total; i++) onProgress({ done: i, total, folder: folders[i - 1] });
       return { imported: total, failed: 0, skipped: 0, cancelled: false, error: null, folder: "Impor arsip 2026-12-10 14.00" };
     },
     async pstCancel() {},

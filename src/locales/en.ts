@@ -167,7 +167,6 @@ export const en: Record<string, string> = {
   "Cocokkan": "Match",
   "Daftar": "List",
   "Daftar email": "Email list",
-  "Dalam percakapan ini": "In this conversation",
   "Dari": "From",
   "Dari {v}": "From {v}",
   "Dari:": "From:",

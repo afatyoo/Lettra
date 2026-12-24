@@ -219,7 +219,7 @@ describe("SettingsDialog", () => {
     await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Server menolak balasan otomatis"));
   });
 
-  const kapSieve = vi.fn(async () => ({ contacts: true, calendars: true, vacation: false, sieve: true }));
+  const kapSieve = vi.fn(async () => ({ contacts: true, calendars: true, vacation: false }));
 
   it("tab Aturan memuat aturan dari server dan daftar folder saat dibuka", async () => {
     const aturan = [
@@ -240,7 +240,7 @@ describe("SettingsDialog", () => {
   });
 
   it("aturan akun POP3 berjalan di komputer ini, tanpa pindah folder, dan tanpa tab Penyimpanan", async () => {
-    const capabilities = vi.fn(async () => ({ contacts: false, calendars: false, vacation: false, sieve: true, quota: false, pimLocal: true }));
+    const capabilities = vi.fn(async () => ({ contacts: false, calendars: false, vacation: false, quota: false, pimLocal: true }));
     const sieveGet = vi.fn(async () => ({ rules: [], editable: true, otherActive: null, raw: null, local: true }));
     setup({ capabilities, sieveGet, snapshot: vi.fn(async () => ({ folders: [], emails: [], outbox: [], addresses: [] })), labelList: vi.fn(async () => []) } as unknown as Partial<Backend>);
     fireEvent.click(await screen.findByRole("tab", { name: "Aturan" }));
