@@ -55,7 +55,7 @@ describe("tunda email", () => {
   it("waktu yang sudah lewat ditolak, tanggal pilihan dipakai", async () => {
     const backend = await buka();
     fireEvent.click(card(M1)!);
-    fireEvent.click(screen.getByTitle("Tunda (Z)"));
+    fireEvent.click(within(document.querySelector<HTMLElement>(".tools")!).getByTitle("Tunda (Z)"));
     fireEvent.change(screen.getByLabelText("Tanggal"), { target: { value: "2020-01-01" } });
     pilih(/^Tunda$/);
     expect(screen.getByRole("alert").textContent).toBe("Pilih waktu yang belum lewat.");

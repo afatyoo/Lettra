@@ -788,4 +788,12 @@ export const en: Record<string, string> = {
   "Dikembalikan ke Kotak Masuk.": "Returned to the Inbox.",
   "Tidak ada email yang ditunda.": "No snoozed emails.",
   "Hanya email di Kotak Masuk yang bisa ditunda.": "Only emails in the Inbox can be snoozed.",
+  "{n} email akan dihapus permanen dan tidak bisa diurungkan.": "{n} emails will be permanently deleted. This cannot be undone.",
+  "Kosongkan {name}?": "Empty {name}?",
+  "Semua email di folder ini akan dihapus permanen dan tidak bisa diurungkan.": "All emails in this folder will be permanently deleted. This cannot be undone.",
+  "Setelah arsip atau hapus": "After archive or delete",
+  "Buka email berikutnya": "Open the next email",
+  "Kembali ke daftar": "Back to the list",
+  "Semua sudah dibaca.": "Everything is read.",
+  "Kotak Masuk sudah beres.": "Your inbox is clear.",
 };

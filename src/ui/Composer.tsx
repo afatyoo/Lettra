@@ -257,7 +257,14 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
 
   return (
     <div className={`composer ${min ? "min" : ""} ${big ? "big" : ""}`} role="dialog" aria-label={t("Email baru")}
-      onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") send(); }}>
+      onKeyDown={(e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") send();
+        // Esc menutup yang paling atas dulu: menu, saran alamat, lalu jendelanya (draft tersimpan).
+        if (e.key === "Escape" && !e.defaultPrevented) {
+          if (panel) setPanel(null);
+          else if (!e.currentTarget.querySelector(".suggest")) onClose();
+        }
+      }}>
       <div className="composer-head">
         <b>{t("Email baru")}<small>{t("dari {account}", { account: backend.account })}</small></b>
         <button className="icon-btn" aria-label={t("Kecilkan")} onClick={() => setMin(!min)}><IconMinus size={16} /></button>
