@@ -1485,7 +1485,7 @@ pub async fn quota(state: State<'_, AppState>) -> Result<Vec<QuotaInfo>, String>
     Ok(crate::quota::parse_quota(&r))
 }
 
-fn labels_of(a: &Active) -> Vec<LabelDef> {
+pub(crate) fn labels_of(a: &Active) -> Vec<LabelDef> {
     let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
     db.meta("labels")
         .ok()
@@ -1494,7 +1494,7 @@ fn labels_of(a: &Active) -> Vec<LabelDef> {
         .unwrap_or_default()
 }
 
-fn write_labels(a: &Active, list: &[LabelDef]) -> Result<(), String> {
+pub(crate) fn write_labels(a: &Active, list: &[LabelDef]) -> Result<(), String> {
     let raw = serde_json::to_string(list).map_err(|e| e.to_string())?;
     a.db.lock().unwrap_or_else(|p| p.into_inner()).set_meta("labels", &raw)
 }
@@ -1533,30 +1533,7 @@ pub fn label_rename(state: State<'_, AppState>, slug: String, name: String, colo
 #[tauri::command]
 pub async fn label_delete(app: AppHandle, state: State<'_, AppState>, slug: String) -> Result<(), String> {
     let a = active(&state)?;
-    // Emailnya dibersihkan dulu: kalau gagal, labelnya masih ada dan bisa dicoba lagi.
-    if a.mail().is_some() {
-        labels::remove_from_emails(&mut a.db.lock().unwrap_or_else(|p| p.into_inner()), &slug)?;
-    } else {
-        let s = a.session().await?;
-        let key = format!("$label-{slug}");
-        let r = s.call("Email/query", json!({ "filter": { "hasKeyword": key }, "limit": 1000 })).await?;
-        for chunk in bulk::chunk_ids(&bulk_ids(&r["ids"]), bulk::CHUNK) {
-            let mut update = serde_json::Map::new();
-            for id in &chunk {
-                update.insert(id.clone(), json!({ format!("keywords/{key}"): Value::Null }));
-            }
-            if !update.is_empty() {
-                s.call("Email/set", json!({ "update": update })).await.ok();
-            }
-        }
-        let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
-        for mail in db.emails_with_keyword(&slug, 5000)? {
-            let _ = db.set_keyword(&mail.id, &format!("$label-{slug}"), false);
-        }
-    }
-    let mut list = labels_of(&a);
-    list.retain(|l| l.id != slug);
-    write_labels(&a, &list)?;
+    crate::label_clear::delete(&a, &slug).await?;
     let _ = app.emit("changed", ());
     if a.mail().is_some() {
         kick(&app, a);

@@ -1687,3 +1687,50 @@ async fn pim_live_kuota() {
     let dir = tempfile::tempdir().unwrap();
     println!("ews {:?}", crate::ews::quota(&ews(dir.path()).ews().unwrap()).await.unwrap());
 }
+
+/// Hapus label membersihkan semua email berlabel, lebih banyak dari satu halaman dan dari yang ada di cache.
+async fn hapus_label(make: fn(&std::path::Path) -> Arc<Active>, n: usize) {
+    let (dir, di) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, raw) = (make(dir.path()), imap(di.path()));
+    let slug = format!("uji{}", chrono::Utc::now().timestamp_millis());
+    let key = crate::label_clear::keyword(&slug);
+    let mut s = raw.imap().await.unwrap();
+    for i in 0..n {
+        let mail = format!("From: a@lettra.test\r\nSubject: Label {i}\r\nMessage-ID: <{slug}.{i}@lettra.test>\r\n\r\nisi\r\n");
+        s.append("INBOX", Some(&format!("({key})")), None, mail.into_bytes()).await.unwrap();
+    }
+    s.examine("INBOX").await.unwrap();
+    assert_eq!(s.uid_search(format!("KEYWORD {key}")).await.unwrap().len(), n);
+    sync(&a).await;
+    crate::commands::write_labels(&a, &[crate::labels::LabelDef { id: slug.clone(), name: "Uji".into(), color: "#4f6bed".into() }]).unwrap();
+    crate::label_clear::delete(&a, &slug).await.unwrap();
+    if a.is_imap() {
+        round(&a).await;
+    }
+    s.examine("INBOX").await.unwrap();
+    let left = s.uid_search(format!("KEYWORD {key}")).await.unwrap();
+    let mut gone: Vec<u32> = s.uid_search(format!("HEADER Message-ID {slug}")).await.unwrap().into_iter().collect();
+    gone.sort_unstable();
+    s.select("INBOX").await.unwrap();
+    if !gone.is_empty() {
+        use futures_util::TryStreamExt;
+        let _: Vec<_> = s.uid_store(crate::imap::uid_set(&gone), "+FLAGS.SILENT (\\Deleted)").await.unwrap().try_collect().await.unwrap();
+        let _: Vec<_> = s.expunge().await.unwrap().try_collect().await.unwrap();
+    }
+    assert!(left.is_empty(), "{} email masih berlabel", left.len());
+    assert!(a.db.lock().unwrap().emails_with_keyword(&slug, 10).unwrap().is_empty());
+    assert!(crate::commands::labels_of(&a).is_empty());
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_hapus_label_jmap() {
+    hapus_label(jmap, 1100).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_hapus_label_imap() {
+    // Lebih dari satu batch sinkron, jadi sebagian emailnya tidak ada di cache.
+    hapus_label(imap, 260).await;
+}

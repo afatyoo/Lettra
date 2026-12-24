@@ -26,6 +26,7 @@ pub mod mailconf;
 mod managesieve;
 pub mod mime;
 pub mod mailto;
+pub mod label_clear;
 pub mod labels;
 pub mod lang;
 pub mod notes;

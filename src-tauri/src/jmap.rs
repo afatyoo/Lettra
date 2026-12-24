@@ -74,6 +74,8 @@ pub struct Session {
     pub account_id: String,
     /// Kapabilitas yang diumumkan server (kunci `capabilities`).
     caps: Vec<String>,
+    /// Batas objek per permintaan `set` (`maxObjectsInSet`).
+    max_set: usize,
     /// Akun utama per kapabilitas (isi `primaryAccounts`).
     accounts: std::collections::BTreeMap<String, String>,
 }
@@ -150,6 +152,7 @@ impl Session {
             account_id,
             auth,
             http,
+            max_set: s["capabilities"][CORE]["maxObjectsInSet"].as_u64().map_or(100, |n| n as usize),
             caps,
             accounts,
         })
@@ -158,6 +161,10 @@ impl Session {
     /// Apakah server mengumumkan kapabilitas ini.
     pub fn supports(&self, cap: &str) -> bool {
         self.caps.iter().any(|c| c == cap)
+    }
+
+    pub fn max_set(&self) -> usize {
+        self.max_set
     }
 
     /// Akun utama untuk kapabilitas ini, kalau server mengumumkannya.

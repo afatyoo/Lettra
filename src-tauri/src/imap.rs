@@ -828,7 +828,24 @@ pub async fn flush(s: &mut ImapSession, store: &Db, conf: &MailConf, password: &
     queued.retain(|o| !stale.contains(&o.id));
     let caps = caps(s).await;
     let mut problems = Vec::new();
+    let mut cleared: HashSet<String> = HashSet::new();
     for op in queued {
+        let slug = op.payload["label"].as_str().unwrap_or_default();
+        if op.kind == crate::label_clear::CLEAR {
+            match clear_label(s, store, slug).await {
+                Ok(true) => { cleared.insert(slug.to_string()); }
+                Ok(false) => {}
+                Err(Error::Rejected(m)) => problems.push(format!("Label belum terlepas dari semua email di server: {m}")),
+                Err(other) => return Err(other),
+            }
+            db(store).delete_op(op.id)?;
+            continue;
+        }
+        // Sudah tersapu bersama label yang dihapus.
+        if op.kind == "label" && op.payload["value"] == false && cleared.contains(slug) {
+            db(store).delete_op(op.id)?;
+            continue;
+        }
         if crate::ops::PIM_KINDS.contains(&op.kind.as_str()) {
             // Dikirim lewat CardDAV dan CalDAV setelah email.
             continue;
@@ -869,6 +886,51 @@ async fn store_flag(s: &mut ImapSession, uid: u32, flag: &str, on: bool) -> Resu
     let cmd = format!("{}FLAGS.SILENT ({flag})", if on { "+" } else { "-" });
     let _: Vec<_> = s.uid_store(uid.to_string(), cmd).await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
     Ok(())
+}
+
+/// Lepas label dari semua email di semua folder, termasuk yang belum pernah dimuat ke cache.
+/// `false`: ada folder yang tidak bisa diperiksa, jadi email di cache tetap harus dilepas satu per satu.
+async fn clear_label(s: &mut ImapSession, store: &Db, slug: &str) -> Result<bool, Error> {
+    if slug.is_empty() || !slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(Error::Rejected("Label tidak valid".into()));
+    }
+    let key = crate::label_clear::keyword(slug);
+    let folders: Vec<String> = db(store).mailboxes()?.into_iter().map(|m| m.id).collect();
+    let (mut all, mut problem) = (true, None);
+    for f in folders {
+        let found = async {
+            if s.examine(&f).await.map_err(imap_err)?.exists == 0 {
+                return Ok(HashSet::new());
+            }
+            s.uid_search(format!("KEYWORD {key}")).await.map_err(imap_err)
+        }
+        .await;
+        let uids: Vec<u32> = match found {
+            Ok(u) => u.into_iter().collect(),
+            Err(Error::Rejected(_)) => {
+                all = false;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        if uids.is_empty() {
+            continue;
+        }
+        let done = async {
+            s.select(&f).await.map_err(imap_err)?;
+            for chunk in uids.chunks(500) {
+                let _: Vec<_> = s.uid_store(uid_set(chunk), format!("-FLAGS.SILENT ({key})")).await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+            }
+            Ok(())
+        }
+        .await;
+        match done {
+            // Folder yang hanya bisa dibaca tidak menahan folder lain.
+            Err(Error::Rejected(m)) => problem = Some(m),
+            other => other?,
+        }
+    }
+    problem.map_or(Ok(all), |m| Err(Error::Rejected(m)))
 }
 
 async fn expunge_uid(s: &mut ImapSession, uid: u32, caps_uidplus: bool) -> Result<(), Error> {

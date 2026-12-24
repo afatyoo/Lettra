@@ -1,6 +1,5 @@
 //! Label berwarna (keyword `$label-<slug>`), pencarian tersimpan, dan berhenti berlangganan.
 
-use crate::ops;
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -110,12 +109,13 @@ pub fn rename(list: &mut [LabelDef], slug: &str, name: &str, color: Option<Strin
 
 /// Lepas label dari semua email di cache dan antrekan perubahannya untuk server.
 pub fn remove_from_emails(store: &mut Store, slug: &str) -> Result<(), String> {
-    for mail in store.emails_with_keyword(slug, 1_000_000)? {
-        let payload = json!({ "id": mail.id, "label": slug, "value": false });
-        ops::apply_local(store, "label", &payload)?;
-        store.push_op("label", &payload)?;
-    }
-    Ok(())
+    let ids = store.clear_keyword(&crate::label_clear::keyword(slug))?;
+    store.pim_batch(|st| {
+        for id in &ids {
+            st.push_op("label", &json!({ "id": id, "label": slug, "value": false }))?;
+        }
+        Ok(())
+    })
 }
 
 /// Slug unik; bentrok mendapat akhiran `-2`, `-3`, dan seterusnya.

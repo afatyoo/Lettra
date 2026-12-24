@@ -316,6 +316,16 @@ impl Store {
         self.upsert_emails(&[email]).map_err(e)
     }
 
+    /// Lepas satu keyword dari semua email di cache. Mengembalikan id email yang berubah.
+    pub fn clear_keyword(&mut self, keyword: &str) -> Result<Vec<String>> {
+        let mut list: Vec<Email> = self.rows("SELECT data FROM emails WHERE EXISTS (SELECT 1 FROM json_each(data, '$.keywords') WHERE value = ?1)", [keyword])?;
+        for m in &mut list {
+            m.keywords.retain(|k| k != keyword);
+        }
+        self.upsert_emails(&list)?;
+        Ok(list.into_iter().map(|m| m.id).collect())
+    }
+
     pub fn emails_in_thread(&self, thread_id: &str) -> Result<Vec<Email>> {
         self.rows(
             "SELECT data FROM emails WHERE json_extract(data, '$.threadId')=?1 ORDER BY received_at ASC LIMIT 200",
