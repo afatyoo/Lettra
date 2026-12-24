@@ -57,7 +57,7 @@ pub fn take_pending_mailto(state: State<'_, AppState>) -> Vec<crate::mailto::Mai
 /// Jumlah email belum dibaca di Kotak Masuk menurut cache.
 pub fn inbox_unread(a: &Active) -> u64 {
     let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
-    db.mailbox_by_role("inbox").ok().flatten().map(|m| m.unread).unwrap_or(0)
+    crate::snooze::unread(&db).unwrap_or(0)
 }
 
 /// Apakah jendela harus disembunyikan saat ditutup (setelan akun aktif).
@@ -153,6 +153,8 @@ pub struct Snapshot {
     emails: Vec<Email>,
     outbox: Vec<Pending>,
     addresses: Vec<String>,
+    waiting: Vec<Email>,
+    snoozed: Vec<crate::snooze::Snoozed>,
 }
 
 #[derive(Serialize)]
@@ -224,6 +226,10 @@ fn ruled(app: &AppHandle, a: &Active, fresh: Vec<Email>) -> Vec<Email> {
     if changed {
         again(app, a);
     }
+    // Setelah aturan: balasan yang dipindah aturan tidak membawa kembali percakapan yang ditunda.
+    if let Err(e) = crate::snooze::settle(&a_db(a), &fresh) {
+        eprintln!("tunda email: {e}");
+    }
     fresh
 }
 
@@ -237,6 +243,8 @@ pub(crate) async fn refresh(app: &AppHandle, a: &Active) {
         let s = a.session().await?;
         let problems = ops::flush(&s, &a.db).await?;
         let fresh = sync::run(&s, &a.db).await?;
+        // Gagal diambil sekarang dicoba lagi di putaran berikutnya.
+        let _ = crate::snooze::refetch(&s, &a.db).await;
         mail_ready(app, a, &ruled(app, a, fresh));
         // Kegagalan buku alamat tidak boleh menutupi hasil email.
         let contact_problem = contacts::sync(&s, &a.db).await.err().map(|e| e.to_string());
@@ -356,9 +364,14 @@ fn notify(app: &AppHandle, a: &Active, fresh: &[Email]) {
         }
         n => ("Lettra".to_string(), format!("{n} email baru")),
     };
-    let title = if account_count(app) > 1 { format!("{} · {title}", a.account.email) } else { title };
-    crate::desktop::notify(app, &title, &body);
-    let record = json!({ "id": first_id, "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true) });
+    announce(app, a, &title, &body, first_id);
+}
+
+/// Notifikasi email. `id` dibuka saat notifikasinya diklik.
+fn announce(app: &AppHandle, a: &Active, title: &str, body: &str, id: &str) {
+    let title = if account_count(app) > 1 { format!("{} · {title}", a.account.email) } else { title.to_string() };
+    crate::desktop::notify(app, &title, body);
+    let record = json!({ "id": id, "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true) });
     let _ = a.db.lock().unwrap_or_else(|p| p.into_inner()).set_meta("lastNotifiedEmail", &record.to_string());
 }
 
@@ -653,12 +666,14 @@ pub async fn logout(app: AppHandle, state: State<'_, AppState>) -> Result<Option
 pub fn snapshot(state: State<'_, AppState>, mailbox: Option<String>, starred: bool, limit: Option<u32>) -> Result<Snapshot, String> {
     let a = active(&state)?;
     let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
-    let folders = db.mailboxes()?;
-    let mailbox = mailbox.or_else(|| folders.iter().find(|f| f.role.as_deref() == Some("inbox")).map(|f| f.id.clone()));
+    let folders = crate::snooze::mailboxes(&db)?;
+    let inbox = folders.iter().find(|f| f.role.as_deref() == Some("inbox")).map(|f| f.id.clone());
+    let mailbox = mailbox.or_else(|| inbox.clone());
     // Batas tampilan bisa dinaikkan lewat "Muat email lama"; dijaga supaya tidak kebesaran.
     let limit = limit.unwrap_or(500).clamp(50, 20_000) as usize;
     let emails = match (starred, mailbox) {
         (true, _) => db.flagged(limit)?,
+        (false, Some(id)) if inbox.as_ref() == Some(&id) => crate::snooze::inbox_list(&db, &id, limit)?,
         (false, Some(id)) => db.emails_in(&id, limit)?,
         (false, None) => Vec::new(),
     };
@@ -674,7 +689,7 @@ pub fn snapshot(state: State<'_, AppState>, mailbox: Option<String>, starred: bo
             addresses.push(addr);
         }
     }
-    Ok(Snapshot { folders, emails, outbox, addresses })
+    Ok(Snapshot { folders, emails, outbox, addresses, waiting: crate::snooze::waiting(&db)?, snoozed: crate::snooze::visible(&db)? })
 }
 
 /// Baris Kotak Keluar: email, serta kontak dan acara yang menunggu dikirim.
@@ -701,18 +716,20 @@ pub struct UnifiedPart {
     labels: Vec<LabelDef>,
     emails: Vec<Email>,
     outbox: Vec<Pending>,
+    waiting: Vec<Email>,
+    snoozed: Vec<crate::snooze::Snoozed>,
 }
 
 fn unified_part(a: &Active, limit: usize) -> Result<UnifiedPart, String> {
     let labels = labels_of(a);
     let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
-    let folders = db.mailboxes()?;
+    let folders = crate::snooze::mailboxes(&db)?;
     let emails = match folders.iter().find(|f| f.role.as_deref() == Some("inbox")) {
-        Some(f) => db.emails_in(&f.id, limit)?,
+        Some(f) => crate::snooze::inbox_list(&db, &f.id, limit)?,
         None => Vec::new(),
     };
     let outbox = db.ops()?.into_iter().filter_map(outbox_row).collect();
-    Ok(UnifiedPart { account: a.account.email.clone(), folders, labels, emails, outbox })
+    Ok(UnifiedPart { account: a.account.email.clone(), folders, labels, emails, outbox, waiting: crate::snooze::waiting(&db)?, snoozed: crate::snooze::visible(&db)? })
 }
 
 #[tauri::command]
@@ -1570,6 +1587,42 @@ pub fn label_apply(app: AppHandle, state: State<'_, AppState>, account: Option<S
     Ok(())
 }
 
+/// Tunda email sampai `until` (UTC), atau kembalikan sekarang bila kosong. Hasilnya dipakai untuk Urungkan.
+#[tauri::command]
+pub fn snooze(app: AppHandle, state: State<'_, AppState>, account: Option<String>, ids: Vec<String>, until: Option<String>) -> Result<Vec<crate::snooze::Before>, String> {
+    let a = owner(&state, account)?;
+    let before = crate::snooze::set(&a_db(&a), &ids, until.as_deref(), chrono::Utc::now())?;
+    snooze_changed(&app);
+    Ok(before)
+}
+
+#[tauri::command]
+pub fn snooze_undo(app: AppHandle, state: State<'_, AppState>, account: Option<String>, before: Vec<crate::snooze::Before>) -> Result<(), String> {
+    let a = owner(&state, account)?;
+    crate::snooze::restore(&a_db(&a), &before)?;
+    snooze_changed(&app);
+    Ok(())
+}
+
+fn snooze_changed(app: &AppHandle) {
+    sync_tray(app);
+    let _ = app.emit("changed", ());
+}
+
+/// Email yang waktu tundanya habis, juga yang habis saat aplikasi tertutup.
+fn check_snoozed(app: &AppHandle, a: &Arc<Active>, now: chrono::DateTime<chrono::Utc>) {
+    let idle = a.busy.try_lock();
+    let back = crate::snooze::wake(&mut a_db(a), now, idle.is_ok()).unwrap_or_default();
+    drop(idle);
+    let Some((title, body)) = crate::snooze::notice(&back) else { return };
+    snooze_changed(app);
+    // Tanda belum dibaca dikirim ke server.
+    kick(app, a.clone());
+    if setting_on(a, "notifications", true) {
+        announce(app, a, &title, &body, &back[0].id);
+    }
+}
+
 #[tauri::command]
 pub async fn search_advanced(app: AppHandle, state: State<'_, AppState>, account: Option<String>, filter: SearchFilter) -> Result<Vec<Email>, String> {
     let a = owner(&state, account)?;
@@ -1997,6 +2050,7 @@ async fn reminder_loop(app: AppHandle, a: Arc<Active>) {
     loop {
         let now = chrono::Utc::now();
         check_reminders(&app, &a, last, now);
+        check_snoozed(&app, &a, now);
         last = now;
         tokio::time::sleep(Duration::from_secs(30)).await;
     }

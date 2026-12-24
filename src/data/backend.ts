@@ -26,8 +26,12 @@ export type InvitationInfo = { blobId: string; uid: string; title: string; start
 export type Participant = { id: string; name: string; email: string; role: "owner" | "attendee" | string; status: string };
 export type EventAlert = { id: string; offsetSeconds: number; absolute: string | null };
 export type Pending = { id: number; to: string; subject: string; error: string | null; kind?: "email" | "kontak" | "acara" | string; /** Waktu kirim (UTC) email terjadwal. */ sendAt?: string | null; /** Terisi di kotak masuk gabungan. */ account?: string };
-export type View = { mailbox: string | null; starred?: boolean; label?: string; /** Kotak masuk semua akun. */ unified?: boolean };
-export type Snapshot = { folders: Folder[]; emails: Email[]; outbox: Pending[]; addresses: string[] };
+export type View = { mailbox: string | null; starred?: boolean; label?: string; /** Kotak masuk semua akun. */ unified?: boolean; /** Email yang sedang ditunda. */ snoozed?: boolean };
+/** `returned`: waktunya sudah tiba dan emailnya kembali ke Kotak Masuk. */
+export type Snoozed = { id: string; until: string; returned: boolean };
+/** Keadaan sebelum tunda diubah, untuk Urungkan. */
+export type SnoozeBefore = { id: string; until: string | null; returned: boolean };
+export type Snapshot = { folders: Folder[]; emails: Email[]; outbox: Pending[]; addresses: string[]; /** Email Kotak Masuk yang sedang ditunda; tidak ikut di `emails`. */ waiting?: Email[]; snoozed?: Snoozed[] };
 export type Upload = { name: string; mime: string; data: string; blobId?: string; cid?: string };
 export type Labeled = { value: string; label?: string | null };
 export type Contact = { id: string; uid?: string; name: string; emails: Labeled[]; phones: Labeled[]; organization: string; addressBookId: string; kind?: "individual" | "group" | string; members?: string[]; /** Dari buku alamat yang hanya bisa dibaca. */ readOnly?: boolean };
@@ -72,7 +76,7 @@ export type LabelDef = { id: string; name: string; color: string };
 /** Nama aturan yang memakai satu label. `off`: dimatikan karena tidak punya tindakan lain. `foreign`: dipakai skrip yang tidak bisa disunting Lettra. */
 export type LabelUse = { rules: string[]; off: string[]; foreign: boolean };
 /** Kotak masuk satu akun di dalam kotak masuk gabungan. */
-export type UnifiedPart = { account: string; folders: Folder[]; labels: LabelDef[]; emails: Email[]; outbox: Pending[] };
+export type UnifiedPart = { account: string; folders: Folder[]; labels: LabelDef[]; emails: Email[]; outbox: Pending[]; waiting?: Email[]; snoozed?: Snoozed[] };
 export type SavedSearch = { id: string; name: string; query: string };
 export type Unsubscribe = { url: string; oneClick: boolean };
 export type SearchFilter = { text: string; from?: string; to?: string; subject?: string; hasAttachment?: boolean; unread?: boolean; flagged?: boolean; before?: string; after?: string; folder?: string; label?: string; minSizeKb?: number };
@@ -150,6 +154,9 @@ export interface Backend extends TasksApi, NotesApi {
   labelUses(slug: string): Promise<LabelUse>;
   labelDelete(slug: string): Promise<LabelUse>;
   labelApply(ids: string[], slug: string, value: boolean): Promise<void>;
+  /** Tunda sampai `until` (UTC), atau kembalikan sekarang bila `null`. Seluruh percakapannya di Kotak Masuk ikut. */
+  snooze(ids: string[], until: string | null): Promise<SnoozeBefore[]>;
+  snoozeUndo(before: SnoozeBefore[]): Promise<void>;
   searchAdvanced(filter: SearchFilter): Promise<Email[]>;
   /** Akun IMAP dan Exchange: lanjutan di server. null bila hasil searchAdvanced sudah lengkap. */
   searchServer?(filter: SearchFilter): Promise<Email[] | null>;
@@ -273,6 +280,8 @@ export function liveBackend(account: string, server?: string): Backend {
     labelRename: (slug, name, color) => invoke("label_rename", { slug, name, color }),
     labelUses: (slug) => invoke("label_uses", { slug }),
     labelDelete: (slug) => invoke("label_delete", { slug }),
+    snooze: (ids, until) => invoke("snooze", { account, ids, until }),
+    snoozeUndo: (before) => invoke("snooze_undo", { account, before }),
     labelApply: (ids, slug, value) => invoke("label_apply", { account, ids, slug, value }),
     searchAdvanced: (filter) => invoke("search_advanced", { account, filter }),
     searchServer: (filter) => invoke("search_server", { account, filter }),
@@ -467,6 +476,23 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
   // Message-ID contoh; email pertama dipakai tugas contoh "Kirim revisi penawaran".
   const NOT_SENT = "Mode contoh: email tidak dikirim.";
   let outbox: { id: number; message: Outgoing; until: number; stopped: boolean }[] = [];
+  let snoozed: Snoozed[] = [];
+  const setSnoozed = (ids: string[], next: SnoozeBefore[]) => {
+    snoozed = [...snoozed.filter((s) => !ids.includes(s.id)), ...next.filter((s): s is Snoozed => !!s.until)];
+    for (const s of snoozed.filter((x) => !x.returned)) {
+      const wait = Date.parse(s.until) - Date.now();
+      // Batas setTimeout sekitar 24 hari.
+      if (wait < 2 ** 31) setTimeout(() => changed(), Math.max(wait, 0) + 1);
+    }
+    changed();
+  };
+  /** Yang waktunya sudah tiba kembali sebagai belum dibaca. */
+  const wakeSnoozed = () => {
+    const due = snoozed.filter((s) => !s.returned && Date.parse(s.until) <= Date.now()).map((s) => s.id);
+    if (!due.length) return;
+    snoozed = snoozed.map((s) => (due.includes(s.id) ? { ...s, returned: true } : s));
+    emails = emails.map((m) => (due.includes(m.id) ? { ...m, unread: true } : m));
+  };
   const demoMessageId = (id: string) => (id === "m1" ? "penawaran-0412@contoh.test" : `${id}@lettra.test`);
   return {
     account,
@@ -474,18 +500,24 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     labels: [],
     async snapshot(v, limit) {
       const mailbox = v.mailbox ?? "inbox";
+      wakeSnoozed();
+      const inInbox = (id: string) => emails.some((m) => m.id === id && m.mailboxIds.includes("inbox"));
+      const waiting = snoozed.filter((s) => !s.returned && inInbox(s.id));
+      const hidden = (m: Email, folder: string) => folder === "inbox" && waiting.some((s) => s.id === m.id);
       return {
         folders: demoFolders.map((f) => ({
           ...f,
-          unread: emails.filter((m) => m.mailboxIds.includes(f.id) && m.unread).length,
-          total: emails.filter((m) => m.mailboxIds.includes(f.id)).length,
+          unread: emails.filter((m) => m.mailboxIds.includes(f.id) && m.unread && !hidden(m, f.id)).length,
+          total: emails.filter((m) => m.mailboxIds.includes(f.id) && !hidden(m, f.id)).length,
         })),
         emails: emails
-          .filter((m) => (v.starred ? m.flagged : v.label ? m.labels?.includes(v.label) : m.mailboxIds.includes(mailbox)))
+          .filter((m) => (v.starred ? m.flagged : v.label ? m.labels?.includes(v.label) : m.mailboxIds.includes(mailbox) && !hidden(m, mailbox)))
           .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt))
           .slice(0, limit ?? 500),
         outbox: outbox.map((o) => ({ id: o.id, to: o.message.to, subject: o.message.subject, kind: "email", sendAt: o.message.sendAt, error: o.stopped ? "Pengiriman dibatalkan" : Date.now() < o.until ? null : t(NOT_SENT) })),
         addresses: [...new Set(emails.map((m) => m.fromEmail))],
+        waiting: waiting.map((s) => emails.find((m) => m.id === s.id)!),
+        snoozed: snoozed.filter((s) => inInbox(s.id)),
       };
     },
     subscribe(onChange) { changed = onChange; return () => { changed = () => {}; }; },
@@ -712,6 +744,16 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
       changed();
       return used;
     },
+    async snooze(ids, until) {
+      if (until && Date.parse(until) <= Date.now()) throw "Pilih waktu yang belum lewat";
+      const threads = emails.filter((m) => ids.includes(m.id)).map((m) => m.threadId || m.id);
+      const list = emails.filter((m) => m.mailboxIds.includes("inbox") && threads.includes(m.threadId || m.id)).map((m) => m.id);
+      if (!list.length) throw "Hanya email di Kotak Masuk yang bisa ditunda";
+      const before = list.map((id) => { const old = snoozed.find((s) => s.id === id); return { id, until: old?.until ?? null, returned: !!old?.returned }; });
+      setSnoozed(list, list.map((id) => ({ id, until, returned: false })));
+      return before;
+    },
+    async snoozeUndo(before) { setSnoozed(before.map((b) => b.id), before); },
     async labelApply(ids, slug, value) {
       const key = `$label-${slug}`;
       emails = emails.map((m) => ids.includes(m.id)
@@ -785,8 +827,8 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     async unified(limit) {
       return Promise.all(demoAccounts.map(async (a) => {
         const b = a.email === account ? this : other(a.email);
-        const { folders, emails, outbox } = await b.snapshot({ mailbox: null }, limit);
-        return { account: a.email, folders, emails, outbox, labels: await b.labelList() };
+        const { folders, emails, outbox, waiting, snoozed } = await b.snapshot({ mailbox: null }, limit);
+        return { account: a.email, folders, emails, outbox, waiting, snoozed, labels: await b.labelList() };
       }));
     },
     forAccount(email) { return email === account ? this : other(email); },

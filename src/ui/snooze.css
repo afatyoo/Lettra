@@ -1,0 +1,7 @@
+.snooze-quick { display: flex; flex-direction: column; gap: 6px; }
+.snooze-quick button { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); color: var(--text); font: inherit; text-align: left; }
+.snooze-quick button:hover, .snooze-quick button:focus-visible { background: var(--hover); }
+.snooze-quick small { color: var(--text-2); }
+.card-snooze { display: flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 12px; color: var(--accent); }
+.card-snooze .link { margin: 0 0 0 auto; }
+.list.compact .card-snooze { order: 5; flex: none; margin: 0 0 0 8px; }

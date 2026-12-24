@@ -10,6 +10,10 @@ export const RUST_EN: [string, string][] = [
   // Harus paling atas: membungkus pesan lain.
   ["{msg} (dan {n} lainnya)", "{msg} (and {n} more)"],
   ["{msg} Aturan yang memakai label ini sudah diperbarui.", "{msg} The rules that used this label were already updated."],
+  ["Waktu tunda tidak valid", "The snooze time is not valid"],
+  ["Pilih waktu yang belum lewat", "Choose a time that has not passed"],
+  ["Kotak Masuk tidak ditemukan", "Inbox not found"],
+  ["Hanya email di Kotak Masuk yang bisa ditunda", "Only emails in the Inbox can be snoozed"],
   ["Label belum dihapus: {n} email ditolak server ({reason}). Coba lagi.", "The label was not deleted: the server refused {n} emails ({reason}). Try again."],
   ["Label belum terlepas dari semua email di server: {m}", "The label was not removed from every email on the server: {m}"],
   ["Kalender dan kontak: {msg}", "Calendar and contacts: {msg}"],

@@ -58,6 +58,7 @@ pub mod safe_url;
 pub mod search;
 mod sanitize;
 pub mod store;
+pub mod snooze;
 pub mod sync;
 pub mod tasks;
 #[cfg(target_os = "macos")]
@@ -166,6 +167,8 @@ pub fn run() {
             commands::label_delete,
             commands::label_uses,
             commands::label_apply,
+            commands::snooze,
+            commands::snooze_undo,
             commands::search_advanced,
             commands::search_server,
             commands::saved_searches,

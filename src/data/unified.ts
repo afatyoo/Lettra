@@ -1,4 +1,5 @@
-import type { Backend, Email, UnifiedPart } from "./backend";
+import type { Backend, Email, SnoozeBefore, UnifiedPart } from "./backend";
+import { returnTimes, rowTime } from "../ui/snooze";
 
 /** Pemisah akun dan id di kotak masuk gabungan; tidak bisa muncul di alamat email maupun id server. */
 const SEP = "\u001f";
@@ -17,11 +18,13 @@ export const tagEmails = (account: string, list: Email[]): Email[] => list.map((
 export const tagPart = (p: UnifiedPart): UnifiedPart => ({
   ...p, folders: p.folders.map((f) => ({ ...f, id: joinId(p.account, f.id) })),
   emails: tagEmails(p.account, p.emails), outbox: p.outbox.map((o) => ({ ...o, account: p.account })),
+  waiting: tagEmails(p.account, p.waiting ?? []), snoozed: (p.snoozed ?? []).map((s) => ({ ...s, id: joinId(p.account, s.id) })),
 });
 
-/** Email semua akun, terbaru dulu. Tiap akun membawa paling banyak `limit`, jadi potongan ini tidak bolong. */
+/** Email semua akun, terbaru dulu; yang kembali dari tunda menurut jam kembalinya. Tiap akun membawa paling banyak `limit`, jadi potongan ini tidak bolong. */
 export const mergeInbox = (parts: UnifiedPart[], limit: number): Email[] =>
-  parts.flatMap((p) => p.emails).sort((a, b) => b.receivedAt.localeCompare(a.receivedAt)).slice(0, limit);
+  parts.flatMap((p) => { const back = returnTimes(p.snoozed); return p.emails.map((m) => ({ m, at: rowTime([m], back) })); })
+    .sort((a, b) => b.at.localeCompare(a.at)).slice(0, limit).map((x) => x.m);
 
 function byAccount(ids: string[]): Map<string | null, string[]> {
   const out = new Map<string | null, string[]>();
@@ -72,6 +75,24 @@ export function routed(base: Backend): Backend {
       // Tujuan diperiksa untuk semua akun dulu, supaya tidak ada yang terpindah separuh.
       const jobs = [...byAccount(ids)].map(([account, list]) => ({ b: raw(account), list, to: target(account, mailbox) }));
       await Promise.all(jobs.map((j) => j.b.actionBulk(kind, j.list, value, j.to)));
+    },
+    async snooze(ids, until) {
+      const jobs = [...byAccount(ids)];
+      const done = await Promise.allSettled(jobs.map(async ([account, list]) => {
+        const before = await raw(account).snooze(list, until);
+        return account ? before.map((b) => ({ ...b, id: joinId(account, b.id) })) : before;
+      }));
+      const before = done.flatMap((d) => (d.status === "fulfilled" ? d.value : []));
+      const failed = done.find((d) => d.status === "rejected");
+      if (!failed) return before;
+      // Satu akun gagal: yang lain dibatalkan, supaya tidak tertunda separuh tanpa bisa diurungkan.
+      if (before.length) await routes.snoozeUndo!(before);
+      throw failed.reason;
+    },
+    async snoozeUndo(before) {
+      const groups = new Map<string | null, SnoozeBefore[]>();
+      for (const b of before) { const { account, id } = splitId(b.id); groups.set(account, [...(groups.get(account) ?? []), { ...b, id }]); }
+      await Promise.all([...groups].map(([account, list]) => raw(account).snoozeUndo(list)));
     },
     async labelApply(ids, slug, value) {
       await Promise.all([...byAccount(ids)].map(([account, list]) => raw(account).labelApply(list, slug, value)));

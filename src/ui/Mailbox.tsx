@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import {
   IconAddressBook, IconAlertOctagon, IconCalendar, IconArchive, IconBookmark, IconFileText, IconInbox, IconStack2, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMail, IconMailOpened,
   IconAdjustmentsHorizontal, IconCheck, IconChecks, IconPaperclip, IconPencil, IconPlus, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
-  IconArrowLeft, IconSquareCheck, IconNotes,
+  IconArrowLeft, IconSquareCheck, IconNotes, IconClock,
 } from "@tabler/icons-react";
 import type { AccountInfo, Backend, Capabilities, Email, LabelDef, Opened, Pending, SavedSearch, Snapshot, Status, UnifiedPart, View } from "../data/backend";
 import { joinId, mergeInbox, routed, splitId, tagEmails, tagPart } from "../data/unified";
@@ -21,6 +21,8 @@ import { clear as clearSelection, prune, range, selectAll, toggle, type Selectio
 import { shortcutAction } from "./shortcuts";
 import { LabelMenu } from "./LabelMenu";
 import { LabelRow } from "./LabelRow";
+import { SnoozeDialog } from "./SnoozeDialog";
+import { returnTimes, rowTime, whenText } from "./snooze";
 import { AdvancedSearch } from "./AdvancedSearch";
 import { chips as searchChips, formatSearch, parseSearch } from "./searchQuery";
 import { labelDeletedText, readableTextColor } from "./labels";
@@ -119,6 +121,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   const [labelDefs, setLabelDefs] = useState<LabelDef[]>([]);
   const [saved, setSaved] = useState<SavedSearch[]>([]);
   const [labelMenu, setLabelMenu] = useState(false);
+  /** Email yang sedang dipilihkan waktu tundanya. */
+  const [snoozing, setSnoozing] = useState<string[] | null>(null);
   const [advOpen, setAdvOpen] = useState(false);
   const [savingSearch, setSavingSearch] = useState(false);
   const [searchName, setSearchName] = useState("");
@@ -170,7 +174,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       if (viewRef.current !== v) return;
       const tagged = (all ?? []).map(tagPart);
       setParts(tagged);
-      setData(all ? { ...s, emails: mergeInbox(tagged, limit), outbox: tagged.flatMap((p) => p.outbox) } : s);
+      const next = all ? { ...s, emails: mergeInbox(tagged, limit), outbox: tagged.flatMap((p) => p.outbox), waiting: tagged.flatMap((p) => p.waiting ?? []), snoozed: tagged.flatMap((p) => p.snoozed ?? []) } : s;
+      setData(v.snoozed ? { ...next, emails: next.waiting ?? [] } : next);
     }).catch((e) => setNotice(String(e)));
   }, [backend, limit]);
 
@@ -296,10 +301,10 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     const first = ids[0] ?? "";
     if (ids.some((x) => splitId(x).account !== splitId(first).account)) return [];
     const list = splitId(first).account ? partOf(first)?.folders ?? [] : folders;
-    return list.filter((f) => (view.unified ? f.role !== "inbox" : f.id !== activeId));
+    return list.filter((f) => (view.unified || view.snoozed ? f.role !== "inbox" : f.id !== activeId));
   };
   const labelsFor = (id?: string) => (id && partOf(id)?.labels) || labelDefs;
-  const activeId = view.starred || view.label || view.unified ? null : view.mailbox ?? roleId("inbox") ?? null;
+  const activeId = view.starred || view.label || view.unified || view.snoozed ? null : view.mailbox ?? roleId("inbox") ?? null;
   const current = folders.find((f) => f.id === activeId);
   useEffect(() => {
     if (activeId) backend.folderOpened?.(activeId).catch(() => {});
@@ -308,25 +313,33 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   const emails = results ?? data.emails;
   // Hanya akun IMAP (calendarInvites terisi) dan Exchange yang mencari dalam dua tahap.
   const searchingServer = searching && (view.unified || caps?.calendarInvites != null || !!backend.server?.startsWith("ews:"));
+  const until = useMemo(() => new Map((data.snoozed ?? []).filter((s) => !s.returned).map((s) => [s.id, s.until])), [data.snoozed]);
+  const inInbox = !results && !view.snoozed && (!!view.unified || (!!activeId && activeId === roleId("inbox")));
+  const returned = useMemo(() => (inInbox ? returnTimes(data.snoozed) : new Map<string, string>()), [data.snoozed, inInbox]);
   // Per percakapan: satu baris per thread, diwakili email terbaru. Per pesan: satu baris per email.
   const rows = useMemo(() => {
     let list: Email[][];
+    // Yang kembali dari tunda bisa menyusul di luar urutan, padahal baris diwakili email terbaru.
+    const ordered = returned.size || view.snoozed ? [...emails].sort((a, b) => b.receivedAt.localeCompare(a.receivedAt)) : emails;
     if (prefs.threads) {
       const groups = new Map<string, Email[]>();
-      for (const m of emails) groups.set(m.threadId || m.id, [...(groups.get(m.threadId || m.id) ?? []), m]);
+      for (const m of ordered) groups.set(m.threadId || m.id, [...(groups.get(m.threadId || m.id) ?? []), m]);
       list = [...groups.values()];
     } else {
-      list = emails.map((m) => [m]);
+      list = ordered.map((m) => [m]);
     }
     list = list.filter((g) => filter === "all" || g.some((m) => m.unread));
-    const key = (m: Email) => prefs.sort === "from" ? (m.fromName || m.fromEmail).toLowerCase() : prefs.sort === "subject" ? m.subject.toLowerCase() : m.receivedAt;
+    // Ditunda: yang paling cepat kembali di atas.
+    if (view.snoozed && !results) return list.sort((a, b) => (until.get(a[0].id) ?? "").localeCompare(until.get(b[0].id) ?? ""));
+    const time = new Map(list.map((g) => [g, rowTime(g, returned)]));
+    const key = (g: Email[], m = g[0]) => prefs.sort === "from" ? (m.fromName || m.fromEmail).toLowerCase() : prefs.sort === "subject" ? m.subject.toLowerCase() : time.get(g)!;
     const sign = prefs.dir === "asc" ? 1 : -1;
     // Percakapan diurutkan menurut email terbesarnya.
     const size = (g: Email[]) => Math.max(...g.map((m) => m.size ?? 0));
-    const cmp = prefs.sort === "size" ? (a: Email[], b: Email[]) => size(a) - size(b) : (a: Email[], b: Email[]) => key(a[0]).localeCompare(key(b[0]));
-    return list.sort((a, b) => sign * cmp(a, b) || b[0].receivedAt.localeCompare(a[0].receivedAt));
-  }, [emails, filter, prefs.threads, prefs.sort, prefs.dir]);
-  const dateHeads = prefs.group === "date" && prefs.sort === "date";
+    const cmp = prefs.sort === "size" ? (a: Email[], b: Email[]) => size(a) - size(b) : (a: Email[], b: Email[]) => key(a).localeCompare(key(b));
+    return list.sort((a, b) => sign * cmp(a, b) || time.get(b)!.localeCompare(time.get(a)!));
+  }, [emails, filter, prefs.threads, prefs.sort, prefs.dir, returned, until, view.snoozed, results]);
+  const dateHeads = prefs.group === "date" && prefs.sort === "date" && !(view.snoozed && !results);
   const selected = emails.find((m) => m.id === selectedId) ?? (linked && linked.id === selectedId ? linked : null);
   const [threadMails, setThreadMails] = useState<Email[]>([]);
   const threadId = selected?.threadId;
@@ -464,6 +477,25 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
           if (item.mailbox) backend.actionBulk("move", [item.id], undefined, item.mailbox).catch(fail);
         }
       },
+    });
+  }
+
+  const canSnooze = (ids: string[]) => ids.some((x) => {
+    const m = emails.find((e) => e.id === x) ?? (selected?.id === x ? selected : null);
+    return !!m && m.mailboxIds.includes(roleFor(x, "inbox") ?? "");
+  });
+  function askSnooze(ids: string[]) {
+    if (!ids.length) return;
+    if (canSnooze(ids)) setSnoozing(ids); else setToast({ text: t("Hanya email di Kotak Masuk yang bisa ditunda.") });
+  }
+  /** Tunda sampai `at`, atau kembalikan sekarang bila kosong. */
+  async function snoozeIds(ids: string[], at: string | null) {
+    const before = await backend.snooze(ids, at);
+    setSelection(clearSelection());
+    if (selectedId && (ids.includes(selectedId) || before.some((b) => b.id === selectedId))) setSelectedId(null);
+    setToast({
+      text: at ? t("Ditunda sampai {time}.", { time: whenText(at) }) : t("Dikembalikan ke Kotak Masuk."),
+      undo: () => { setToast(null); backend.snoozeUndo(before).catch(fail); },
     });
   }
 
@@ -664,7 +696,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       if (e.key === "Escape" && shortcutsOpen) { setShortcutsOpen(false); return; }
       // Pintasan email tidak boleh menghapus atau memindahkan email dari layar lain.
       if (section !== "mail") return;
-      if (typing || mod || draft || menu || shortcutsOpen || folderMenu) return;
+      if (typing || mod || draft || menu || shortcutsOpen || folderMenu || snoozing) return;
       if (e.key === "Escape") { setSelection(clearSelection()); setConfirm(null); if (prefs.pane === "off") setSelectedId(null); return; }
       if (k === "g") { pendingG.current = Date.now(); return; }
 
@@ -701,6 +733,9 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
         case "unread":
           if (selected) act("seen", selected, false);
           break;
+        case "snooze":
+          askSnooze(ids);
+          break;
         case "inbox":
           go({ mailbox: null });
           break;
@@ -726,10 +761,10 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   const name = backend.account.split("@")[0].replace(/^\w/, (c) => c.toUpperCase());
   const searched = parseSearch(query);
   const inboxes = parts.flatMap((p) => p.folders.filter((f) => f.role === "inbox"));
-  const heads = view.unified ? inboxes : current ? [current] : [];
+  const heads = view.snoozed ? [] : view.unified ? inboxes : current ? [current] : [];
   const headUnread = heads.reduce((n, f) => n + f.unread, 0);
   // Akun yang dipilih memakai angka foldernya sendiri, karena itu yang paling cepat berubah.
-  const allUnread = view.unified && parts.length ? headUnread
+  const allUnread = view.unified && parts.length ? inboxes.reduce((n, f) => n + f.unread, 0)
     : accounts.reduce((n, a) => n + (a.email === backend.account ? folders.find((f) => f.role === "inbox")?.unread ?? 0 : a.unread), 0);
   const inbox = folders.find((f) => f.role === "inbox");
   const today = (hint: string, withTasks = true) => (
@@ -738,10 +773,11 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       onEvent={(o) => { setCalendarRequest({ date: `${dayText(new Date(o.startUtc))}T00:00:00`, seq: Date.now() }); setSection("calendar"); }}
       onTask={(uid) => { setTaskUid(uid); setSection("tasks"); }} />
   );
-  const title = query ? t("Hasil pencarian") : view.starred ? t("Berbintang") : view.label ? labelDefs.find((l) => l.id === view.label)?.name : view.unified ? t("Semua kotak masuk") : current ? folderName(current) : t("Kotak Masuk");
+  const title = query ? t("Hasil pencarian") : view.starred ? t("Berbintang") : view.label ? labelDefs.find((l) => l.id === view.label)?.name : view.snoozed ? t("Ditunda") : view.unified ? t("Semua kotak masuk") : current ? folderName(current) : t("Kotak Masuk");
   const outboxCount = data.outbox.length;
   /** Email terjadwal yang waktunya belum tiba. */
   const waiting = (o: Pending) => !o.error && !!o.sendAt && Date.parse(o.sendAt) > Date.now();
+  const waitingCount = new Set((data.waiting ?? []).map((m) => m.threadId || m.id)).size;
 
   // Penanda rel mengikuti tombol yang aktif. Kalender dan Kontak bisa muncul belakangan dan menggeser yang di bawahnya.
   useLayoutEffect(() => {
@@ -785,7 +821,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
         <button className="compose-btn" onClick={compose} title={t("Tulis email")}><IconPencil size={16} />{!collapsed && <span>{t("Email baru")}</span>}</button>
 
         {backend.unified && accounts.length > 1 && (
-          <button className={`nav-item ${section === "mail" && view.unified && !query ? "active" : ""}`} title={t("Semua kotak masuk")} onClick={() => go({ mailbox: null, unified: true })}>
+          <button className={`nav-item ${section === "mail" && view.unified && !view.snoozed && !query ? "active" : ""}`} title={t("Semua kotak masuk")} onClick={() => go({ mailbox: null, unified: true })}>
             <IconStack2 size={17} /> <span>{t("Semua kotak masuk")}</span> {allUnread > 0 && <span className="count unread">{allUnread}</span>}
           </button>
         )}
@@ -819,6 +855,11 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
           );
         })}
         <button className={`nav-item ${section === "mail" && view.starred && !query ? "active" : ""}`} title={t("Berbintang")} onClick={() => go({ mailbox: null, starred: true })}><IconStar size={17} /> <span>{t("Berbintang")}</span></button>
+        {(waitingCount > 0 || view.snoozed) && (
+          <button className={`nav-item ${section === "mail" && view.snoozed && !query ? "active" : ""}`} title={t("Ditunda")} onClick={() => go({ mailbox: null, snoozed: true, unified: view.unified })}>
+            <IconClock size={17} /> <span>{t("Ditunda")}</span> {waitingCount > 0 && <span className="count">{waitingCount}</span>}
+          </button>
+        )}
 
         <div className="section section-row">
           <span>{t("Folder")}</span>
@@ -1011,16 +1052,19 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
           </div>
         )}
         {notice && <p className="notice" role="status">{notice} <button aria-label={t("Tutup pemberitahuan")} onClick={() => setNotice("")}><IconX size={12} /></button></p>}
+        {view.snoozed && !query && <p className="notice">{t("Tunda disimpan di komputer ini saja. Di perangkat lain email ini tetap terlihat di Kotak Masuk.")}</p>}
         {/* Kunci per folder: daftar masuk dari atas dengan halus saat pindah folder, bukan saat isinya berubah. */}
-        <div className="list-scroll" key={view.starred ? "starred" : view.label ? `label:${view.label}` : view.unified ? "unified" : activeId ?? ""}>
+        <div className="list-scroll" key={view.starred ? "starred" : view.snoozed ? "snoozed" : view.label ? `label:${view.label}` : view.unified ? "unified" : activeId ?? ""}>
           {searchingServer && rows.length > 0 && <div className="date-head" role="status">{t("Mencari juga di server…")}</div>}
-          {rows.length === 0 && <div className="empty">{query ? (results && !searchingServer ? t("Tidak ada email yang cocok.") : t("Mencari…")) : t("Tidak ada email di sini.")}</div>}
+          {rows.length === 0 && <div className="empty">{query ? (results && !searchingServer ? t("Tidak ada email yang cocok.") : t("Mencari…")) : view.snoozed ? t("Tidak ada email yang ditunda.") : t("Tidak ada email di sini.")}</div>}
           {rows.map((group, index) => {
             const m = group[0];
             const unread = group.some((x) => x.unread);
             // Judul kelompok hanya muncul sekali, saat labelnya berubah.
-            const label = groupLabel(m.receivedAt);
-            const showHead = dateHeads && (index === 0 || groupLabel(rows[index - 1][0].receivedAt) !== label);
+            const at = rowTime(group, returned);
+            const label = groupLabel(at);
+            const showHead = dateHeads && (index === 0 || groupLabel(rowTime(rows[index - 1], returned)) !== label);
+            const wait = until.get(m.id);
             return (
               <div key={m.id} className="card-wrap">
                 {showHead && <div className="date-head">{label}</div>}
@@ -1055,7 +1099,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
                   {unread && <span className="dot" aria-label={t("Belum dibaca")} />}
                   <span className="card-from">{m.fromName}{group.length > 1 && ` (${group.length})`}</span>
                   {m.hasAttachment && <IconPaperclip size={13} />}
-                  <span className="card-time">{shortTime(m.receivedAt, dateHeads)}</span>
+                  <span className="card-time">{shortTime(at, dateHeads)}</span>
                   <button className={`star ${m.flagged ? "on" : ""}`} aria-label={m.flagged ? t("Hapus bintang") : t("Beri bintang")}
                     onClick={(e) => { e.stopPropagation(); act("flag", m, !m.flagged); }}>
                     <IconStar size={14} fill={m.flagged ? "currentColor" : "none"} />
@@ -1063,6 +1107,12 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
                 </div>
                 <div className="card-subject">{m.subject || t("(tanpa subjek)")}</div>
                 <div className="card-preview">{m.preview}</div>
+                {wait && (
+                  <div className="card-snooze"><IconClock size={13} /> <span>{t("Kembali {time}", { time: whenText(wait) })}</span>
+                    {view.snoozed && <button className="link" onClick={(e) => { e.stopPropagation(); snoozeIds([m.id], null).catch(fail); }} onKeyDown={(e) => e.stopPropagation()}>{t("Kembalikan sekarang")}</button>}
+                  </div>
+                )}
+                {group.some((x) => returned.has(x.id)) && <div className="card-snooze"><IconClock size={13} /> <span>{t("Kembali dari tunda")}</span></div>}
                 {view.unified && <div className="card-account">{splitId(m.id).account}</div>}
                 {(m.keywords ?? []).some((k) => k.startsWith("$label-")) && (
                   <div className="pills">
@@ -1078,7 +1128,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
               </div>
             );
           })}
-          {backend.live && !query && (activeId || view.unified) && (
+          {backend.live && !query && (activeId || (view.unified && !view.snoozed)) && (
             <button className="more" onClick={() => {
               Promise.all((activeId ? [activeId] : inboxes.map((f) => f.id)).map((x) => backend.loadOlder(x)))
                 .then((all) => {
@@ -1101,6 +1151,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
             <button className="tool" disabled={!selected || !roleFor(selected.id, "junk")} onClick={() => selected && moveTo(roleFor(selected.id, "junk"))} title={t("Spam")}><IconAlertOctagon size={16} /> <span>{t("Spam")}</span></button>
             <span className="sep" />
             <button className="tool" disabled={!selected} onClick={() => selected && (act("seen", selected, false), setSelectedId(null))} title={t("Tandai belum dibaca")}><IconMailOpened size={16} /> <span>{t("Belum dibaca")}</span></button>
+            <button className="tool" disabled={!selected || !canSnooze([selected.id])} onClick={() => selected && askSnooze([selected.id])} title={t("Tunda (Z)")}><IconClock size={16} /> <span>{t("Tunda")}</span></button>
             <button className="tool" disabled={!selected} onClick={() => setLabelMenu(true)} title={t("Label")}><IconBookmark size={16} /> <span>{t("Label")}</span></button>
             <select className="select" aria-label={t("Pindah ke folder")} disabled={!selected} value="" onChange={(e) => moveTo(e.target.value)}>
               <option value="">{t("Pindah…")}</option>
@@ -1123,6 +1174,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
               }}>{t("Hapus")}</button>
               <button className="btn-line" onClick={() => flagIds("seen", [...selection.ids], true)}>{t("Tandai dibaca")}</button>
               <button className="btn-line" onClick={() => flagIds("seen", [...selection.ids], false)}>{t("Tandai belum dibaca")}</button>
+              {canSnooze([...selection.ids]) && <button className="btn-line" onClick={() => askSnooze([...selection.ids])}>{t("Tunda")}</button>}
               <button className="btn-line" onClick={() => flagIds("flag", [...selection.ids], true)}>{t("Bintang")}</button>
               <select className="select" aria-label={t("Pindah ke folder")} value=""
                 onChange={(e) => {
@@ -1166,6 +1218,10 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
           onClose={() => setLabelMenu(false)} />
       )}
 
+      {snoozing && (
+        <SnoozeDialog waiting={snoozing.some((x) => until.has(x))} onPick={(at) => snoozeIds(snoozing, at)} onClose={() => setSnoozing(null)} />
+      )}
+
       {advOpen && (
         <AdvancedSearch initial={parseSearch(query)} folders={folders} labels={labelDefs}
           onApply={(q) => { setQuery(q); setAdvOpen(false); }} onClose={() => setAdvOpen(false)} />
@@ -1190,6 +1246,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
           { id: "dibaca", label: t("Tandai dibaca"), onSelect: () => backend.actionBulk("seen", targetIds(menu.email), true).catch(fail) },
           { id: "belum", label: t("Tandai belum dibaca"), onSelect: () => backend.actionBulk("seen", targetIds(menu.email), false).catch(fail) },
           { id: "bintang", label: menu.email.flagged ? t("Hapus bintang") : t("Beri bintang"), onSelect: () => backend.actionBulk("flag", targetIds(menu.email), !menu.email.flagged).catch(fail) },
+          ...(canSnooze(targetIds(menu.email)) ? [{ id: "tunda", label: t("Tunda…"), onSelect: () => askSnooze(targetIds(menu.email)) }] : []),
+          ...(targetIds(menu.email).some((x) => until.has(x)) ? [{ id: "kembalikan", label: t("Kembalikan sekarang"), onSelect: () => void snoozeIds(targetIds(menu.email), null).catch(fail) }] : []),
           { id: "sep-2", separator: true },
           { id: "arsip", label: t("Arsipkan"), onSelect: () => moveRole(targetIds(menu.email), "archive", t("Arsip")) },
           ...foldersFor(targetIds(menu.email)).map((f) => ({
@@ -1224,6 +1282,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
               <dt>{t("r / a / f")}</dt><dd>{t("Balas, balas semua, teruskan")}</dd>
               <dt>{t("s")}</dt><dd>{t("Beri atau hapus bintang")}</dd>
               <dt>{t("u")}</dt><dd>{t("Tandai belum dibaca")}</dd>
+              <dt>{t("z")}</dt><dd>{t("Tunda email")}</dd>
               <dt>{t("g lalu i")}</dt><dd>{t("Ke Kotak Masuk")}</dd>
               <dt>{t("⌘A / Esc")}</dt><dd>{t("Pilih semua, batalkan pilihan")}</dd>
               <dt>{modKey("P", true)}</dt><dd>{t("Palet perintah")}</dd>

@@ -154,6 +154,8 @@ const MIGRATIONS: &[&str] = &[
        error TEXT, PRIMARY KEY(kind, uid));",
     // 9: cari isi email menurut Message-ID (Buka email dari tugas).
     "CREATE INDEX IF NOT EXISTS bodies_message_id ON bodies(json_extract(data, '$.messageId'));",
+    // 10: email yang ditunda. Hanya ada di komputer ini, jadi bukan cache.
+    "CREATE TABLE IF NOT EXISTS snoozed(email_id TEXT PRIMARY KEY, print TEXT NOT NULL, until TEXT NOT NULL, returned INTEGER NOT NULL DEFAULT 0);",
 ];
 
 fn user_version(db: &Connection) -> Result<i64> {
@@ -331,6 +333,36 @@ impl Store {
             "SELECT data FROM emails WHERE json_extract(data, '$.threadId')=?1 ORDER BY received_at ASC LIMIT 200",
             [thread_id],
         )
+    }
+
+    /// Email satu percakapan di satu folder.
+    pub fn thread_in(&self, thread_id: &str, mailbox_id: &str) -> Result<Vec<Email>> {
+        self.rows(
+            "SELECT e.data FROM emails e JOIN email_mailbox m ON m.email_id=e.id WHERE json_extract(e.data, '$.threadId')=?1 AND m.mailbox_id=?2",
+            [thread_id, mailbox_id],
+        )
+    }
+
+    /// Email yang masih ditunda di satu folder, yang paling cepat kembali dulu.
+    pub fn snoozed_in(&self, mailbox_id: &str) -> Result<Vec<Email>> {
+        self.rows(
+            "SELECT e.data FROM snoozed s JOIN emails e ON e.id=s.email_id JOIN email_mailbox m ON m.email_id=e.id WHERE s.returned=0 AND m.mailbox_id=?1 ORDER BY s.until, e.received_at DESC",
+            [mailbox_id],
+        )
+    }
+
+    pub fn snooze_rows(&self) -> Result<Vec<crate::snooze::Row>> {
+        let mut q = self.db.prepare("SELECT email_id, print, until, returned FROM snoozed ORDER BY until, email_id").map_err(e)?;
+        let rows = q.query_map([], |r| Ok(crate::snooze::Row { email_id: r.get(0)?, print: r.get(1)?, until: r.get(2)?, returned: r.get(3)? })).map_err(e)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(e)
+    }
+
+    pub fn snooze_put(&self, r: &crate::snooze::Row) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO snoozed VALUES(?1, ?2, ?3, ?4)", params![r.email_id, r.print, r.until, r.returned]).map(|_| ()).map_err(e)
+    }
+
+    pub fn snooze_remove(&self, email_id: &str) -> Result<()> {
+        self.db.execute("DELETE FROM snoozed WHERE email_id=?1", [email_id]).map(|_| ()).map_err(e)
     }
 
     pub fn flagged(&self, limit: usize) -> Result<Vec<Email>> {

@@ -235,7 +235,7 @@ fn inbox(st: &Store, limit: usize) -> Result<Vec<Email>, String> {
 }
 
 /// Tetap sama walau email dipindah ke folder lain lalu dikembalikan (id-nya berubah di IMAP dan Exchange).
-fn key(m: &Email) -> String {
+pub(crate) fn key(m: &Email) -> String {
     let h = Sha256::digest(format!("{}\n{}\n{}\n{}", m.received_at, m.from_email, m.subject, m.size));
     h[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
