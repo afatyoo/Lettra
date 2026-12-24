@@ -66,6 +66,14 @@ pub fn visible(st: &Store) -> Result<Vec<Snoozed>, String> {
     Ok(out)
 }
 
+/// Id yang sedang disembunyikan dari folder ini. Hanya Kotak Masuk yang menyembunyikan email.
+pub fn hidden(st: &Store, mailbox: &str) -> Result<HashSet<String>, String> {
+    if inbox(st)?.as_deref() != Some(mailbox) {
+        return Ok(HashSet::new());
+    }
+    Ok(st.snoozed_in(mailbox)?.into_iter().map(|m| m.id).collect())
+}
+
 /// Folder untuk layar: jumlah di Kotak Masuk tidak menghitung email yang ditunda.
 /// Sinkron tetap memakai `Store::mailboxes`, karena angkanya dibandingkan dengan angka server.
 pub fn mailboxes(st: &Store) -> Result<Vec<crate::store::Mailbox>, String> {

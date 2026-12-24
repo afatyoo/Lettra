@@ -25,6 +25,8 @@ pub struct Active {
     token: tokio::sync::Mutex<Option<(String, Instant)>>,
     /// Mencegah dua sync atau flush berjalan bersamaan.
     pub busy: tokio::sync::Mutex<()>,
+    /// Hanya satu pengirim email terjadwal. Terpisah dari `busy`, supaya tidak menunggu sinkron.
+    pub sending: tokio::sync::Mutex<()>,
     /// Koneksi IMAP yang dipakai ulang; paling banyak tiga sekaligus (sync, buka email, cari) agar tidak kena batas server.
     imap_idle: std::sync::Mutex<Vec<(crate::mailconf::ImapSession, Instant)>>,
     imap_slots: Arc<tokio::sync::Semaphore>,
@@ -76,7 +78,7 @@ fn db_file(dir: &Path, email: &str) -> PathBuf {
 
 fn open(dir: &Path, account: Account, token: Option<(String, Instant)>) -> Result<Arc<Active>, String> {
     let db = Mutex::new(Store::open(&db_file(dir, &account.email))?);
-    Ok(Arc::new(Active { account, db, token: tokio::sync::Mutex::new(token), busy: Default::default(), imap_idle: Default::default(), imap_slots: Arc::new(tokio::sync::Semaphore::new(3)), search_turn: Default::default(), searching: Default::default() }))
+    Ok(Arc::new(Active { account, db, token: tokio::sync::Mutex::new(token), busy: Default::default(), sending: Default::default(), imap_idle: Default::default(), imap_slots: Arc::new(tokio::sync::Semaphore::new(3)), search_turn: Default::default(), searching: Default::default() }))
 }
 
 /// Kata sandi akun uji untuk tes ke server lokal, supaya tes tidak menyentuh keychain.

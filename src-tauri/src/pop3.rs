@@ -125,16 +125,7 @@ async fn flush(p: &mut Pop3Session, store: &Db, conf: &MailConf, password: &str,
     for op in queued {
         match op.kind.as_str() {
             "send" => {
-                let result = async {
-                    let o: crate::ops::Outgoing = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
-                    let files = crate::smtp::local_files(&o)?;
-                    if let Some(message) = crate::smtp::deliver_queued(store, conf, password, email, &op, &o, &files).await? {
-                        save_sent(store, email, &message.formatted());
-                    }
-                    Ok::<(), Error>(())
-                }
-                .await;
-                match result {
+                match send_queued(store, conf, password, email, &op).await {
                     Ok(()) => db(store).delete_op(op.id)?,
                     Err(Error::Rejected(m)) => {
                         problems.push(m.clone());
@@ -155,6 +146,16 @@ async fn flush(p: &mut Pop3Session, store: &Db, conf: &MailConf, password: &str,
         }
     }
     Ok(problems)
+}
+
+/// Kirim satu email dari antrean lewat SMTP. Tidak butuh koneksi POP3.
+pub async fn send_queued(store: &Db, conf: &MailConf, password: &str, email: &str, op: &crate::store::Op) -> Result<(), Error> {
+    let o: crate::ops::Outgoing = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
+    let files = crate::smtp::local_files(&o)?;
+    if let Some(message) = crate::smtp::deliver_queued(store, conf, password, email, op, &o, &files).await? {
+        save_sent(store, email, &message.formatted());
+    }
+    Ok(())
 }
 
 /// Salinan email terkirim di folder Terkirim lokal.

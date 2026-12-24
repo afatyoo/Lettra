@@ -130,3 +130,15 @@ describe("tunda email", () => {
     expect(await screen.findByText("Hanya email di Kotak Masuk yang bisa ditunda.")).toBeTruthy();
   });
 });
+
+describe("tandai semua dibaca", () => {
+  it("melewati email yang sedang ditunda", async () => {
+    const b = demoBackend();
+    const mail = (await b.snapshot({ mailbox: null })).emails.find((m) => m.unread)!;
+    await b.snooze([mail.id], new Date(Date.now() + 3600_000).toISOString());
+    await b.markFolderRead("inbox");
+    const after = await b.snapshot({ mailbox: null });
+    expect(after.emails.some((m) => m.unread)).toBe(false);
+    expect(after.waiting!.find((m) => m.id === mail.id)!.unread).toBe(true);
+  });
+});

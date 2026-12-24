@@ -666,6 +666,18 @@ impl Store {
         Ok(out)
     }
 
+    /// Email yang belum terkirim: (semua, yang terjadwal).
+    pub fn unsent(&self) -> Result<(u32, u32)> {
+        self.db.query_row("SELECT count(*), count(CASE WHEN error IS NULL THEN json_extract(payload, '$.sendAt') END) FROM ops WHERE kind='send'", [], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)
+    }
+
+    /// Email terjadwal yang lampirannya masih menunjuk email lain di server.
+    pub fn unsecured_sends(&self) -> Result<Vec<i64>> {
+        let mut stmt = self.db.prepare("SELECT id FROM ops WHERE kind='send' AND error IS NULL AND json_extract(payload, '$.sendAt') IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(payload, '$.attachments') WHERE coalesce(json_extract(value, '$.blobId'), '') <> '' AND coalesce(json_extract(value, '$.data'), '') = '')").map_err(e)?;
+        let rows = stmt.query_map([], |r| r.get(0)).map_err(e)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(e)
+    }
+
     pub fn set_op_error(&self, id: i64, error: &str) -> Result<()> {
         self.db.execute("UPDATE ops SET error=?2 WHERE id=?1", params![id, error]).map_err(e)?;
         Ok(())

@@ -390,11 +390,11 @@ pub fn held_for(op: &Op) -> Option<std::time::Duration> {
     (after.to_utc() - chrono::Utc::now()).to_std().ok()
 }
 
-/// Antrean yang boleh dijalankan sekarang: tanpa email yang masih ditunda, dan tanpa email yang
+/// Antrean yang boleh dijalankan sekarang: tanpa email terjadwal (diurus `outbox::send_due`), email yang masih ditunda, dan email yang
 /// ditolak atau dibatalkan (menunggu pengguna). Dibaca dengan store terkunci, jadi email yang
 /// masih bisa dibatalkan tidak mungkin ikut terkirim di putaran ini.
 pub fn ready(st: &Store) -> Result<Vec<Op>, String> {
-    Ok(st.ops()?.into_iter().filter(|o| o.kind != "send" || (o.error.is_none() && held_for(o).is_none())).collect())
+    Ok(st.ops()?.into_iter().filter(|o| o.kind != "send" || (o.error.is_none() && held_for(o).is_none() && !crate::outbox::is_scheduled(o))).collect())
 }
 
 /// Masukkan email ke antrean, ditahan dulu selama `hold_seconds` atau sampai `send_at`. Mengembalikan id antreannya.
@@ -468,7 +468,7 @@ pub async fn send_mdn(s: &Session, store: &Db, email_id: &str) -> Result<(), Err
     check_mdn_response(&r).map_err(Error::Rejected)
 }
 
-async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
+pub(crate) async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
     let id = op.payload["id"].as_str().unwrap_or_default();
     match op.kind.as_str() {
         "label" => {

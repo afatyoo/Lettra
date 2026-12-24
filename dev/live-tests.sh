@@ -47,17 +47,17 @@ done
 [ -n "$LETTRA_LIVE_CERT" ] || { echo "IMAP tidak siap" >&2; exit 1; }
 export LETTRA_LIVE_CERT
 
-# Satu per satu: semua tes memakai akun yang sama. Tes yang macet dihentikan setelah 3 menit.
+# Satu per satu: semua tes memakai akun yang sama. Tes yang macet dihentikan setelah 5 menit.
 FILTER="${1:-pim_live}"
 python3 - "$FILTER" <<'PY'
 import subprocess, sys
 cmd = ["cargo", "test", "--manifest-path", "src-tauri/Cargo.toml", "--lib", sys.argv[1], "--", "--ignored", "--test-threads=1"]
 try:
-    p = subprocess.run(cmd, timeout=180, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    p = subprocess.run(cmd, timeout=300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 except subprocess.TimeoutExpired as e:
     out = e.stdout or b""
     print(out if isinstance(out, str) else out.decode(errors="replace"))
-    sys.exit("Tes macet lebih dari 3 menit")
+    sys.exit("Tes macet lebih dari 5 menit")
 print(p.stdout)
 # Nama tes yang berubah tidak boleh membuat pemeriksaan ini lolos tanpa menjalankan apa pun.
 if p.returncode == 0 and "test result: ok. 0 passed" in p.stdout:

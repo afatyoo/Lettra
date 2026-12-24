@@ -992,7 +992,22 @@ pub async fn execute(s: &mut ImapSession, caps: &Caps, op: &Op) -> Result<(), Er
     }
 }
 
-/// Pasang flag di semua email satu folder, mis. tandai semua sudah dibaca.
+/// Tandai semua email di folder sudah dibaca, kecuali `skip`.
+pub async fn mark_all_read(s: &mut ImapSession, folder: &str, skip: &HashSet<String>) -> Result<(), Error> {
+    if skip.is_empty() {
+        return flag_all(s, folder, "\\Seen").await;
+    }
+    let validity = s.select(folder).await.map_err(imap_err)?.uid_validity.unwrap_or(0);
+    let hidden: HashSet<u32> = skip.iter().filter_map(|id| parse_id(id)).filter(|x| x.0 == validity).map(|x| x.1).collect();
+    let mut uids: Vec<u32> = s.uid_search("UNSEEN").await.map_err(imap_err)?.into_iter().filter(|u| !hidden.contains(u)).collect();
+    uids.sort_unstable();
+    for part in uids.chunks(500) {
+        let _: Vec<_> = s.uid_store(uid_set(part), "+FLAGS.SILENT (\\Seen)").await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+    }
+    Ok(())
+}
+
+/// Pasang flag di semua email satu folder.
 pub async fn flag_all(s: &mut ImapSession, folder: &str, flag: &str) -> Result<(), Error> {
     let m = s.select(folder).await.map_err(imap_err)?;
     if m.exists == 0 {

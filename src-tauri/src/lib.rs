@@ -113,6 +113,7 @@ pub fn run() {
             commands::send_email,
             commands::outbox_action,
             commands::outbox_send_now,
+            commands::outbox_unsent,
             commands::load_older,
             commands::folder_opened,
             commands::thread_emails,

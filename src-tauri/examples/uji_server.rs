@@ -68,11 +68,11 @@ async fn main() {
     let ids = ids_judul(&s, &judul).await;
     h.cek("dua email uji tiba (Inbox + salinan Terkirim = 4)", ids.len() == 4, ids.len());
     pindah(&s, &ids, &fid).await;
-    let n = m::mark_folder_read(&s, &fid).await;
+    let n = m::mark_folder_read(&s, &fid, &Default::default()).await;
     h.cek("jumlah yang ditandai = 2", n.as_ref().map(|x| *x == 2).unwrap_or(false), format!("{n:?}"));
     let belum = m::folder_ids(&s, json!({ "operator": "AND", "conditions": [{ "inMailbox": fid }, { "notKeyword": "$seen" }] })).await.unwrap();
     h.cek("tidak ada yang belum dibaca di folder itu", belum.is_empty(), belum.len());
-    let lagi = m::mark_folder_read(&s, &fid).await;
+    let lagi = m::mark_folder_read(&s, &fid, &Default::default()).await;
     h.cek("menandai ulang folder yang sudah dibaca = 0", lagi.as_ref().map(|x| *x == 0).unwrap_or(false), format!("{lagi:?}"));
 
     println!("== Hapus folder");

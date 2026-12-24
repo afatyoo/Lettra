@@ -93,6 +93,20 @@ describe("SettingsDialog", () => {
     expect(backend.removeAccount).toHaveBeenCalledWith("budi@contoh.test");
   });
 
+  it("memperingatkan email yang belum terkirim dan yang terjadwal sebelum akun dikeluarkan", async () => {
+    const unsent = vi.fn(async (email: string) => (email === "sari@contoh.test" ? { total: 3, scheduled: 2 } : { total: 0, scheduled: 0 }));
+    setup({ unsent });
+    fireEvent.click(screen.getByRole("tab", { name: "Akun" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Keluar dari sari@contoh.test" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("3 email di Kotak Keluar");
+    expect(alert.textContent).toContain("2 di antaranya terjadwal");
+    fireEvent.click(screen.getByRole("button", { name: "Batal" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keluar dari budi@contoh.test" }));
+    await waitFor(() => expect(unsent).toHaveBeenCalledWith("budi@contoh.test"));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("keluar dari akun lain tidak mengganti akun aktif dan memuat ulang daftar", async () => {
     const { onAccount, backend } = setup();
     fireEvent.click(screen.getByRole("tab", { name: "Akun" }));

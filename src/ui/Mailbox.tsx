@@ -778,6 +778,9 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   );
   const title = query ? t("Hasil pencarian") : view.starred ? t("Berbintang") : view.label ? labelDefs.find((l) => l.id === view.label)?.name : view.snoozed ? t("Ditunda") : view.unified ? t("Semua kotak masuk") : current ? folderName(current) : t("Kotak Masuk");
   const outboxCount = data.outbox.length;
+  /** Yang ikut hilang saat keluar: hanya milik akun ini, walau kotak masuk gabungan menampilkan semuanya. */
+  const ownOutbox = data.outbox.filter((o) => !o.account || o.account === backend.account);
+  const ownScheduled = ownOutbox.filter((o) => o.sendAt && !o.error).length;
   /** Email terjadwal yang waktunya belum tiba. */
   const waiting = (o: Pending) => !o.error && !!o.sendAt && Date.parse(o.sendAt) > Date.now();
   const waitingCount = new Set((data.waiting ?? []).map((m) => m.threadId || m.id)).size;
@@ -952,7 +955,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
           )}
           {status.message && <p className="status" role="status">{status.offline ? t("Offline. ") : ""}{status.message}</p>}
           <button className="nav-item" title={t("Keluar")} onClick={logout}>
-            <IconLogout size={17} /> <span>{confirm === "logout" ? (outboxCount > 0 ? t("Yakin? Kotak Keluar ikut dihapus") : t("Yakin? Cache dihapus")) : status.needLogin ? t("Masuk lagi") : t("Keluar")}</span>
+            <IconLogout size={17} /> <span>{confirm === "logout" ? (ownScheduled > 0 ? t("Yakin? {n} email terjadwal batal terkirim", { n: ownScheduled }) : ownOutbox.length > 0 ? t("Yakin? Kotak Keluar ikut dihapus") : t("Yakin? Cache dihapus")) : status.needLogin ? t("Masuk lagi") : t("Keluar")}</span>
           </button>
         </div>
       </aside>

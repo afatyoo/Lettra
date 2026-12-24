@@ -1779,3 +1779,161 @@ async fn pim_live_label_di_aturan() {
         m.quit().await;
     }
 }
+
+/// Email bertanda `tag` ditaruh di Kotak Masuk akun uji lewat IMAP, dibaca balik oleh akun `a`.
+async fn put_mail(a: &Active, raw: &Active, subject: &str) -> crate::store::Email {
+    let text = format!("From: a@lettra.test\r\nTo: uji@lettra.test\r\nSubject: {subject}\r\nMessage-ID: <{}@lettra.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nisi\r\n--b\r\nContent-Type: application/octet-stream; name=data.bin\r\nContent-Disposition: attachment; filename=data.bin\r\nContent-Transfer-Encoding: base64\r\n\r\naXNpIGxhbXBpcmFuIGFzbGk=\r\n--b--\r\n", subject.replace(' ', "."));
+    raw.imap().await.unwrap().append("INBOX", None, None, text.into_bytes()).await.unwrap();
+    pull(a).await;
+    let db = a.db.lock().unwrap();
+    let inbox = db.mailbox_by_role("inbox").unwrap().unwrap().id;
+    let found = db.emails_in(&inbox, 10_000).unwrap().into_iter().find(|m| m.subject == subject);
+    found.expect("email uji sampai")
+}
+
+async fn pull(a: &Active) {
+    if a.is_pop3() {
+        while crate::pop3::refresh(&a.db, a.mail().unwrap(), &a.password().unwrap(), &a.account.email).await.unwrap().2 {}
+    } else if a.is_ews() {
+        while crate::ews::refresh(&a.db, a.mail().unwrap(), &a.password().unwrap()).await.unwrap().2 {}
+    } else {
+        sync(a).await;
+    }
+}
+
+/// Email di Kotak Masuk server yang subjeknya memuat `tag`: (uid, subjek, sudah dibaca).
+async fn tagged(s: &mut crate::mailconf::ImapSession, tag: &str) -> Vec<(u32, String, bool)> {
+    use futures_util::TryStreamExt;
+    if s.select("INBOX").await.unwrap().exists == 0 {
+        return Vec::new();
+    }
+    let list: Vec<_> = s.uid_fetch("1:*", "(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT)])").await.unwrap().try_collect().await.unwrap();
+    let mut out: Vec<_> = list.iter().filter_map(|f| {
+        let subject = String::from_utf8_lossy(f.header()?).trim().trim_start_matches("Subject:").trim().to_string();
+        subject.contains(tag).then(|| (f.uid.unwrap(), subject, f.flags().any(|x| format!("{x:?}") == "Seen")))
+    }).collect();
+    out.sort();
+    out
+}
+
+async fn erase(raw: &Active, tag: &str) {
+    use futures_util::TryStreamExt;
+    let mut s = raw.imap().await.unwrap();
+    let uids: Vec<u32> = tagged(&mut s, tag).await.into_iter().map(|x| x.0).collect();
+    assert!(!uids.is_empty(), "email uji ada di server");
+    if !uids.is_empty() {
+        let _: Vec<_> = s.uid_store(crate::imap::uid_set(&uids), "+FLAGS.SILENT (\\Deleted)").await.unwrap().try_collect().await.unwrap();
+        let _: Vec<_> = s.expunge().await.unwrap().try_collect().await.unwrap();
+    }
+}
+
+/// Email terjadwal terkirim selama sinkron masih berjalan, dan lampiran terusannya utuh walau email asalnya sudah dihapus.
+async fn jadwal_kirim(make: fn(&std::path::Path) -> Arc<Active>) {
+    let guest = Guest::new("jadwal");
+    let (dir, di) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, raw) = (make(dir.path()), imap(di.path()));
+    let mail = put_mail(&a, &raw, &format!("{} asal", guest.tag)).await;
+    let body = if a.is_ews() {
+        crate::ews::body(&a.ews().unwrap(), &a.db, &mail.id).await.unwrap()
+    } else if a.is_pop3() {
+        crate::pop3::body(&a.db, &mail.id).unwrap()
+    } else if a.is_imap() {
+        crate::imap::body(&mut a.imap().await.unwrap(), &a.db, &mail.id).await.unwrap()
+    } else {
+        crate::sync::body(Some(&a.session().await.unwrap()), &a.db, &mail.id).await.unwrap()
+    };
+    let file = body.attachments.iter().find(|f| f.name == "data.bin").expect("lampiran terbaca");
+    let message = crate::ops::Outgoing {
+        to: var("LETTRA_LIVE_GUEST"), subject: format!("{} terusan", guest.tag), html: "<p>Isi</p>".into(), text: "Isi".into(),
+        send_at: Some((chrono::Utc::now() + chrono::Duration::seconds(6)).to_rfc3339()),
+        attachments: vec![crate::ops::Upload { name: file.name.clone(), mime: file.mime.clone(), data: String::new(), blob_id: Some(file.blob_id.clone()), cid: None }],
+        ..Default::default()
+    };
+    let id = crate::ops::queue_send(&a.db.lock().unwrap(), &a.account.email, message).unwrap();
+    assert_eq!(a.db.lock().unwrap().unsecured_sends().unwrap(), [id]);
+    crate::outbox::secure(&a, id).await.unwrap();
+    assert!(a.db.lock().unwrap().unsecured_sends().unwrap().is_empty(), "lampiran tersimpan di antrean");
+    erase(&raw, &guest.tag).await;
+
+    let _syncing = a.busy.lock().await;
+    assert!(crate::outbox::send_due(&a).await.0.is_empty(), "belum waktunya");
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    // Dua pemicu bersamaan tetap satu kiriman.
+    let (x, y) = tokio::time::timeout(std::time::Duration::from_secs(20), async { tokio::join!(crate::outbox::send_due(&a), crate::outbox::send_due(&a)) }).await.expect("tidak menunggu sinkron");
+    assert!(x.1.is_none() && y.1.is_none(), "{:?} {:?}", x.1, y.1);
+    let done: Vec<_> = x.0.into_iter().chain(y.0).collect();
+    assert_eq!(done.iter().map(|o| o.error.clone()).collect::<Vec<_>>(), [None]);
+    assert!(a.db.lock().unwrap().ops().unwrap().iter().all(|o| o.id != id));
+    guest.expect(1, &format!("{} terusan", guest.tag), "terjadwal").await;
+
+    let s = guest.account.session().await.unwrap();
+    let ids = s.call("Email/query", serde_json::json!({ "sort": [{ "property": "receivedAt", "isAscending": false }], "limit": 5 })).await.unwrap()["ids"].clone();
+    let r = s.call("Email/get", serde_json::json!({ "ids": ids, "properties": ["subject", "attachments"] })).await.unwrap();
+    let got = r["list"].as_array().unwrap().iter().find(|m| m["subject"].as_str().unwrap_or_default().contains(&guest.tag)).unwrap().clone();
+    let data = s.download(got["attachments"][0]["blobId"].as_str().unwrap(), "data.bin", "application/octet-stream").await.unwrap();
+    assert_eq!(data, b"isi lampiran asli");
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_jadwal_kirim_jmap() {
+    jadwal_kirim(jmap).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_jadwal_kirim_imap() {
+    jadwal_kirim(imap).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_jadwal_kirim_ews() {
+    jadwal_kirim(ews).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_jadwal_kirim_pop3() {
+    jadwal_kirim(pop3).await;
+}
+
+/// "Tandai semua dibaca" melewati email yang sedang ditunda, dilihat dari server.
+async fn tandai_kecuali_ditunda(make: fn(&std::path::Path) -> Arc<Active>) {
+    let tag = format!("tandai{}", chrono::Utc::now().timestamp_millis());
+    let (dir, di) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, raw) = (make(dir.path()), imap(di.path()));
+    put_mail(&a, &raw, &format!("{tag} satu")).await;
+    let hidden = put_mail(&a, &raw, &format!("{tag} dua")).await;
+    put_mail(&a, &raw, &format!("{tag} tiga")).await;
+    let now = chrono::Utc::now();
+    crate::snooze::set(&a.db.lock().unwrap(), &[hidden.id.clone()], Some(&(now + chrono::Duration::hours(1)).to_rfc3339()), now).unwrap();
+    let inbox = a.db.lock().unwrap().mailbox_by_role("inbox").unwrap().unwrap().id;
+    crate::commands::mark_read(&a, &inbox).await.unwrap();
+    let mut s = raw.imap().await.unwrap();
+    let left: Vec<(String, bool)> = tagged(&mut s, &tag).await.into_iter().map(|x| (x.1.replace(&tag, "").trim().to_string(), x.2)).collect();
+    drop(s);
+    pull(&a).await;
+    let unread = a.db.lock().unwrap().email(&hidden.id).unwrap().unwrap().unread;
+    erase(&raw, &tag).await;
+    assert_eq!(left, [("satu".to_string(), true), ("dua".to_string(), false), ("tiga".to_string(), true)]);
+    assert!(unread);
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_tandai_kecuali_ditunda_jmap() {
+    tandai_kecuali_ditunda(jmap).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_tandai_kecuali_ditunda_imap() {
+    tandai_kecuali_ditunda(imap).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_tandai_kecuali_ditunda_ews() {
+    tandai_kecuali_ditunda(ews).await;
+}

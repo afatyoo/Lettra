@@ -441,16 +441,47 @@ async fn timer_loop(app: AppHandle, a: Arc<Active>) {
 /// Kirim email terjadwal saat waktunya tiba, juga yang waktunya lewat selama aplikasi tertutup.
 async fn outbox_loop(app: AppHandle, a: Arc<Active>) {
     let mut watch = crate::outbox::Watch::default();
+    let mut secured: HashMap<i64, std::time::Instant> = HashMap::new();
     loop {
         let list = a.db.lock().unwrap_or_else(|p| p.into_inner()).scheduled_sends().unwrap_or_default();
         let (go, wait) = watch.check(&list, chrono::Utc::now());
         if go {
             // Task terpisah: akun yang dimuat ulang tidak memutus email yang sedang dikirim.
             let (app, a) = (app.clone(), a.clone());
-            let _ = tauri::async_runtime::spawn(async move { refresh(&app, &a).await }).await;
+            let _ = tauri::async_runtime::spawn(async move { send_scheduled(&app, &a).await }).await;
+        }
+        let missing = a.db.lock().unwrap_or_else(|p| p.into_inner()).unsecured_sends().unwrap_or_default();
+        for id in missing {
+            // Yang gagal (misalnya tanpa koneksi) dicoba lagi tiap lima menit.
+            if secured.get(&id).is_none_or(|t| t.elapsed() >= Duration::from_secs(300)) {
+                secured.insert(id, std::time::Instant::now());
+                let a = a.clone();
+                tauri::async_runtime::spawn(async move { crate::outbox::secure(&a, id).await });
+            }
         }
         tokio::time::sleep(wait).await;
     }
+}
+
+/// Kirim yang sudah waktunya, beri tahu hasilnya, lalu sinkron di latar supaya salinannya muncul di Terkirim.
+async fn send_scheduled(app: &AppHandle, a: &Arc<Active>) {
+    let (done, stopped) = crate::outbox::send_due(a).await;
+    if done.is_empty() && stopped.is_none() {
+        return;
+    }
+    if let Some((title, body)) = crate::outbox::notice(&done).filter(|_| setting_on(a, "notifications", true)) {
+        let title = if account_count(app) > 1 { format!("{} · {title}", a.account.email) } else { title };
+        crate::desktop::notify(app, &title, &body);
+    }
+    let _ = app.emit(if is_current(app, &a.account.email) { "changed" } else { "accounts-changed" }, ());
+    let problem = done.into_iter().find_map(|o| o.error).map(Error::Rejected).or(stopped);
+    let (app, a) = (app.clone(), a.clone());
+    tauri::async_runtime::spawn(async move {
+        refresh(&app, &a).await;
+        if let Some(e) = problem.filter(|_| is_current(&app, &a.account.email)) {
+            status(&app, Some(&e));
+        }
+    });
 }
 
 /// Hentikan sync dan push satu akun, lalu lepas dari daftar di memori.
@@ -860,7 +891,8 @@ pub fn action(app: AppHandle, state: State<'_, AppState>, account: Option<String
 }
 
 #[tauri::command]
-pub fn send_email(app: AppHandle, state: State<'_, AppState>, account: Option<String>, message: Outgoing) -> Result<i64, String> {
+pub fn send_email(app: AppHandle, state: State<'_, AppState>, account: Option<String>, mut message: Outgoing) -> Result<i64, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
     let a = owner(&state, account)?;
     let to = [&message.to, &message.cc, &message.bcc];
     let mut count = 0;
@@ -869,6 +901,14 @@ pub fn send_email(app: AppHandle, state: State<'_, AppState>, account: Option<St
     }
     if count == 0 {
         return Err("Isi dulu penerimanya".into());
+    }
+    if a.is_pop3() {
+        // Lampiran yang diteruskan hanya ada di komputer ini.
+        for f in message.attachments.iter_mut().filter(|f| f.data.is_empty()) {
+            if let Some(blob) = f.blob_id.take().filter(|b| b.starts_with("pop:")) {
+                f.data = STANDARD.encode(pop_attachment(&a, &blob)?);
+            }
+        }
     }
     let id = ops::queue_send(&a.db.lock().unwrap_or_else(|p| p.into_inner()), &a.account.email, message)?;
     let _ = app.emit("changed", ());
@@ -900,8 +940,25 @@ pub fn outbox_action(app: AppHandle, state: State<'_, AppState>, account: Option
         }
     }
     let _ = app.emit("changed", ());
+    if retry {
+        let (app, a) = (app.clone(), a.clone());
+        tauri::async_runtime::spawn(async move { send_scheduled(&app, &a).await });
+    }
     kick(&app, a);
     Ok(())
+}
+
+#[derive(Serialize)]
+pub struct Unsent {
+    total: u32,
+    scheduled: u32,
+}
+
+/// Email yang ikut hilang kalau akun ini dikeluarkan.
+#[tauri::command]
+pub fn outbox_unsent(state: State<'_, AppState>, account: String) -> Result<Unsent, String> {
+    let (total, scheduled) = a_db(&*named(&state, &account)?).unsent()?;
+    Ok(Unsent { total, scheduled })
 }
 
 /// Kirim email terjadwal sekarang, tanpa menunggu waktunya.
@@ -1102,10 +1159,18 @@ pub fn action_bulk(app: AppHandle, state: State<'_, AppState>, account: Option<S
 #[tauri::command]
 pub async fn mark_folder_read(app: AppHandle, state: State<'_, AppState>, account: Option<String>, mailbox: String) -> Result<u32, String> {
     let a = owner(&state, account)?;
+    let total = mark_read(&a, &mailbox).await?;
+    let _ = app.emit("changed", ());
+    Ok(total)
+}
+
+/// Email yang sedang ditunda dilewati: tidak terlihat di Kotak Masuk, jadi tidak boleh ikut ditandai.
+pub(crate) async fn mark_read(a: &Active, mailbox: &str) -> Result<u32, String> {
+    let skip = crate::snooze::hidden(&a_db(a), mailbox)?;
     if a.mail().is_some() {
         let (total, ids) = {
             let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
-            let unread: Vec<Email> = db.emails_in(&mailbox, 1_000_000)?.into_iter().filter(|m| m.unread).map(|mut m| { m.unread = false; m.keywords.push("$seen".into()); m }).collect();
+            let unread: Vec<Email> = db.emails_in(mailbox, 1_000_000)?.into_iter().filter(|m| m.unread && !skip.contains(&m.id)).map(|mut m| { m.unread = false; m.keywords.push("$seen".into()); m }).collect();
             db.upsert_emails(&unread)?;
             (unread.len() as u32, unread.into_iter().map(|m| m.id).collect::<Vec<_>>())
         };
@@ -1113,15 +1178,13 @@ pub async fn mark_folder_read(app: AppHandle, state: State<'_, AppState>, accoun
             crate::ews::mark_all_read(&a.ews()?, &ids).await?;
         } else if !a.is_pop3() {
             let mut s = a.imap().await?;
-            crate::imap::flag_all(&mut s, &mailbox, "\\Seen").await?;
+            crate::imap::mark_all_read(&mut s, mailbox, &skip).await?;
         }
-        let _ = app.emit("changed", ());
         return Ok(total);
     }
     let s = a.session().await?;
-    let total = crate::mail_remote::mark_folder_read(&s, &mailbox).await?;
+    let total = crate::mail_remote::mark_folder_read(&s, mailbox, &skip).await?;
     sync::run(&s, &a.db).await?;
-    let _ = app.emit("changed", ());
     Ok(total)
 }
 
@@ -1271,13 +1334,18 @@ async fn email_blob_id(a: &Active, id: &str) -> Result<String, String> {
         .ok_or_else(|| "Email tidak ditemukan di server".to_string())
 }
 
+/// Lampiran email POP3, dari salinan email di komputer ini.
+fn pop_attachment(a: &Active, blob_id: &str) -> Result<Vec<u8>, String> {
+    let (id, n) = blob_id.strip_prefix("pop:").and_then(|r| r.rsplit_once(':')).ok_or("Lampiran tidak ditemukan")?;
+    let raw = crate::pop3::raw(&a.db, id)?;
+    let index: usize = n.parse().map_err(|_| "Lampiran tidak ditemukan")?;
+    crate::mime::attachment(&raw, index).map(|x| x.2).ok_or_else(|| "Lampiran tidak ditemukan".into())
+}
+
 /// Isi lampiran dari server, untuk akun apa pun: JMAP (blob), IMAP (`imap:`), atau POP3 (`pop:`).
-async fn download_blob(a: &Active, blob_id: &str, name: &str, mime: &str) -> Result<Vec<u8>, String> {
-    if let Some(rest) = blob_id.strip_prefix("pop:") {
-        let (id, n) = rest.rsplit_once(':').ok_or("Lampiran tidak ditemukan")?;
-        let raw = crate::pop3::raw(&a.db, id)?;
-        let index: usize = n.parse().map_err(|_| "Lampiran tidak ditemukan")?;
-        return crate::mime::attachment(&raw, index).map(|x| x.2).ok_or_else(|| "Lampiran tidak ditemukan".into());
+pub(crate) async fn download_blob(a: &Active, blob_id: &str, name: &str, mime: &str) -> Result<Vec<u8>, String> {
+    if blob_id.starts_with("pop:") {
+        return pop_attachment(a, blob_id);
     }
     if blob_id.starts_with("ews:") {
         return Ok(crate::ews::attachment(&a.ews()?, blob_id).await?.2);

@@ -197,6 +197,8 @@ export interface Backend extends TasksApi, NotesApi {
   folderOpened?(mailbox: string): Promise<void>;
   /** Akun IMAP/POP3: simpan password baru setelah dites. */
   mailPassword?(password: string): Promise<void>;
+  /** Email yang belum terkirim di akun ini; ikut terhapus saat keluar. */
+  unsent(email: string): Promise<{ total: number; scheduled: number }>;
   removeAccount(email: string): Promise<AccountInfo | null>;
   /** Jumlah belum dibaca akun lain berubah. */
   subscribeAccounts(onChange: () => void): () => void;
@@ -331,6 +333,7 @@ export function liveBackend(account: string, server?: string): Backend {
     forAccount: (email) => liveBackend(email),
     switchAccount: (email) => invoke("account_switch", { email }),
     addAccount: (email, server) => invoke("account_add", { email, server: server || null }),
+    unsent: (email) => invoke("outbox_unsent", { account: email }),
     removeAccount: (email) => invoke("account_remove", { email }),
     subscribeAccounts(onChange) {
       const off = listen("accounts-changed", onChange);
@@ -708,7 +711,8 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     },
     async markFolderRead(mailbox) {
       let n = 0;
-      emails = emails.map((m) => (m.mailboxIds.includes(mailbox) && m.unread ? (n += 1, { ...m, unread: false }) : m));
+      const skip = new Set(mailbox === "inbox" ? snoozed.filter((s) => !s.returned).map((s) => s.id) : []);
+      emails = emails.map((m) => (m.mailboxIds.includes(mailbox) && m.unread && !skip.has(m.id) ? (n += 1, { ...m, unread: false }) : m));
       changed();
       return n;
     },
@@ -843,6 +847,10 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
       const a = { email: e, server: "Mode contoh", unread: 0, current: false };
       demoAccounts = [...demoAccounts, a];
       return demoInfo(a);
+    },
+    async unsent(email) {
+      const mine = email === account ? outbox : [];
+      return { total: mine.length, scheduled: mine.filter((o) => !o.stopped && o.message.sendAt).length };
     },
     async removeAccount(email) { return demoRemove(account, email); },
     subscribeAccounts() { return () => {}; },

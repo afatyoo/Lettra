@@ -60,6 +60,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState<string | null>(null);
+  const [unsent, setUnsent] = useState<{ total: number; scheduled: number } | null>(null);
   const [version, setVersion] = useState("");
   const [caps, setCaps] = useState<Capabilities | null>(null);
   const [libur, setLibur] = useState<Vacation | null>(null);
@@ -92,6 +93,12 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   useEffect(() => {
     if (section === "akun") muatAkun();
   }, [section, backend]);
+
+  function tanyaKeluar(email: string) {
+    setUnsent(null);
+    setConfirmLogout(email);
+    backend.unsent?.(email).then((n) => setUnsent(n.total > 0 ? n : null)).catch(() => {});
+  }
 
   function keluarkan(email: string) {
     setConfirmLogout(null);
@@ -387,11 +394,17 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                     {confirmLogout === a.email ? (
                       <div className="confirm-row">
                         <p className="note">{t("Keluar dari")}{" "}{a.email}{t("? Cache email akun ini di komputer ini dihapus, termasuk email yang belum terkirim.")}</p>
+                        {unsent && (
+                          <p className="error" role="alert">
+                            {t("{n} email di Kotak Keluar belum terkirim dan akan hilang.", { n: unsent.total })}
+                            {unsent.scheduled > 0 && <>{" "}{t("{n} di antaranya terjadwal dan tidak akan terkirim.", { n: unsent.scheduled })}</>}
+                          </p>
+                        )}
                         <button className="btn-danger" onClick={() => keluarkan(a.email)}>{t("Ya, keluar")}</button>
                         <button className="btn-line" onClick={() => setConfirmLogout(null)}>{t("Batal")}</button>
                       </div>
                     ) : (
-                      <button className="btn-line" aria-label={t("Keluar dari {email}", { email: a.email })} onClick={() => setConfirmLogout(a.email)}>{t("Keluar")}</button>
+                      <button className="btn-line" aria-label={t("Keluar dari {email}", { email: a.email })} onClick={() => tanyaKeluar(a.email)}>{t("Keluar")}</button>
                     )}
                   </div>
                 ))}
