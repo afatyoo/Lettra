@@ -115,6 +115,6 @@ The app is available in English and Indonesian. Error messages are quoted as the
 
 ## Security notes
 
-* Tokens never reach the app's interface. The refresh token is stored in Keychain (macOS) or Credential Manager (Windows).
+* Tokens never reach the app's interface. The refresh token is stored in Keychain (macOS), Credential Manager (Windows) or the Secret Service (Linux).
 * Each device asks for its own consent. Users can revoke access from the list of OAuth grants on the server.
 * Refresh token rotation is supported: Lettra stores the new token every time it exchanges one.

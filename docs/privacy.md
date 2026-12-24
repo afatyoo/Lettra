@@ -4,9 +4,9 @@ Lettra has no server of its own, no account to create, no ads, and no usage trac
 
 ## What stays on your computer
 
-* A copy of your emails, contacts, events, tasks and notes, so they open fast and work offline. This copy is not encrypted by Lettra. Turn on FileVault (macOS) or BitLocker (Windows) to protect the disk.
+* A copy of your emails, contacts, events, tasks and notes, so they open fast and work offline. This copy is not encrypted by Lettra. Turn on FileVault (macOS), BitLocker (Windows) or LUKS (Linux) to protect the disk.
 * Drafts, templates, signatures, snooze times and settings.
-* Passwords and sign-in tokens, in Keychain (macOS) or Credential Manager (Windows).
+* Passwords and sign-in tokens, in Keychain (macOS), Credential Manager (Windows) or the Secret Service (Linux).
 
 ## What Lettra connects to
 

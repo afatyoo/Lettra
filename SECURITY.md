@@ -13,9 +13,9 @@ Only the newest release gets fixes. Lettra checks for updates by itself, or use 
 ## How Lettra protects you
 
 * Email HTML is cleaned, then shown in an isolated frame that cannot reach the rest of the app. Images from the internet are blocked until you allow them.
-* Passwords and sign-in tokens are kept in Keychain (macOS) or Credential Manager (Windows).
+* Passwords and sign-in tokens are kept in Keychain (macOS), Credential Manager (Windows) or the Secret Service (Linux).
 * Server certificates are checked. A self signed certificate is only accepted after you choose to trust that exact one.
-* Files saved from an email are marked as downloaded, so the system can check them before they open.
+* On macOS and Windows, files saved from an email are marked as downloaded, so the system can check them before they open.
 * Update packages are signed, and the app checks the signature before installing.
 
 Lettra has been reviewed by its own developers. It has not had an independent security audit.

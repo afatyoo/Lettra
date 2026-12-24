@@ -6,6 +6,7 @@ Full notes and installers for each version are on the [releases page](https://gi
 
 ### New
 
+* Linux: `.deb`, `.rpm` and `.AppImage` packages, with tray icon, notifications, `mailto:` links and passwords in GNOME Keyring or KWallet.
 * Snooze an email until a chosen time, schedule an email to send later, and save reply templates per account.
 * Command palette (Cmd+Shift+P, or Ctrl+Shift+P on Windows), also while the cursor is inside an email.
 * Combined inbox for all accounts, and a summary of today's mail, events and tasks.
@@ -30,6 +31,7 @@ Full notes and installers for each version are on the [releases page](https://gi
 * Blank rows in the mail list on macOS, and links that did not open in the built app.
 * The account menu no longer runs past the sidebar, so unread counts and the active account are visible.
 * Folders created by an Outlook import are named "Import" when Lettra is in English.
+* Shortcut hints show Ctrl instead of ⌘ on Windows and Linux.
 * Keyboard shortcuts keep working after ticking the box of an email.
 
 ### Security

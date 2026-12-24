@@ -69,8 +69,21 @@ mod vcard;
 
 use tauri::Manager;
 
+/// WebKitGTK dengan driver NVIDIA sering hanya menampilkan jendela kosong lewat jalur DMABUF.
+/// Dimatikan khusus di komputer itu, dan pilihan pengguna di environment tetap menang.
+#[cfg(target_os = "linux")]
+fn webkit_workaround() {
+    const KEY: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
+    if std::env::var_os(KEY).is_none() && std::path::Path::new("/proc/driver/nvidia/version").exists() {
+        // SAFETY: dipanggil paling awal di `run`, sebelum ada thread lain.
+        unsafe { std::env::set_var(KEY, "1") };
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    webkit_workaround();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(window) = app.get_webview_window("main") {

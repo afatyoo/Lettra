@@ -2,7 +2,7 @@
 
 1. Bump the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` (they must match).
 2. Merge to `main`, then push a tag: `git tag v0.1.0-beta.3 && git push origin v0.1.0-beta.3`.
-3. The `release` workflow builds macOS (universal) and Windows (NSIS), signs the update packages and creates a draft with `latest.json`. A version with a hyphen (`0.1.0-beta.14`) becomes a pre-release, one without (`1.0.0`) a full release.
+3. The `release` workflow builds macOS (universal), Windows (NSIS) and Linux (deb, rpm, AppImage on x86_64), signs the update packages and creates a draft with `latest.json`. A version with a hyphen (`0.1.0-beta.14`) becomes a pre-release, one without (`1.0.0`) a full release.
 4. Copy the notes from `CHANGELOG.md` and publish the draft.
 5. On publish, the `updater` workflow copies `latest.json` to the release tagged `updater`. Installed apps read
    `https://github.com/afatyoo/Lettra/releases/download/updater/latest.json`, so they see the new version within 12 hours,

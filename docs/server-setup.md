@@ -113,6 +113,6 @@ Hasil SRV tetap wajib HTTPS. Target `.` (layanan dinonaktifkan) diabaikan.
 
 ## Catatan keamanan
 
-* Token tidak pernah masuk ke tampilan aplikasi. Refresh token disimpan di Keychain (macOS) atau Credential Manager (Windows).
+* Token tidak pernah masuk ke tampilan aplikasi. Refresh token disimpan di Keychain (macOS), Credential Manager (Windows), atau Secret Service (Linux).
 * Setiap perangkat meminta persetujuan sendiri. Pengguna bisa mencabut akses dari daftar OAuth grants di server.
 * Rotasi refresh token didukung: Lettra menyimpan token baru tiap kali menukar.

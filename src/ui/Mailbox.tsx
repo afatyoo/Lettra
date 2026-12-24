@@ -1005,7 +1005,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
           <label className="search">
             <IconSearch size={16} />
             <input id="search" placeholder={t("Cari…")} value={query} onChange={(e) => { setQuery(e.target.value); setNotice(""); }} />
-            {query ? <button aria-label={t("Hapus pencarian")} onClick={() => setQuery("")}><IconX size={14} /></button> : <kbd>{t("⌘K")}</kbd>}
+            {query ? <button aria-label={t("Hapus pencarian")} onClick={() => setQuery("")}><IconX size={14} /></button> : <kbd>{modKey("K")}</kbd>}
           </label>
           <button className="icon-btn" aria-label={t("Filter")} title={t("Pencarian lanjutan")} onClick={() => setAdvOpen(true)}>
             <IconFileText size={16} />
@@ -1334,7 +1334,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
               <dt>{t("u")}</dt><dd>{t("Tandai belum dibaca")}</dd>
               <dt>{t("z")}</dt><dd>{t("Tunda email")}</dd>
               <dt>{t("g lalu i")}</dt><dd>{t("Ke Kotak Masuk")}</dd>
-              <dt>{t("⌘A / Esc")}</dt><dd>{t("Pilih semua, batalkan pilihan")}</dd>
+              <dt>{`${modKey("A")} / Esc`}</dt><dd>{t("Pilih semua, batalkan pilihan")}</dd>
               <dt>{modKey("P", true)}</dt><dd>{t("Palet perintah")}</dd>
               <dt>?</dt><dd>{t("Dialog ini")}</dd>
             </dl>

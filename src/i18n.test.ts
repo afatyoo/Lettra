@@ -32,7 +32,7 @@ describe("t", () => {
 const SAME = new Set([
   "&gt;", "&lt;", "Bcc", "Cc", "Cc Bcc", "Email", "Filter", "Folder", "Junk", "Label", "Lettra", "MIT", "Server", "Spam",
   "e", "s", "u", "x", "work", "github.com/afatyoo/Lettra", "https://",
-  "j / ↓", "k / ↑", "r / a / f", "⌘A / Esc", "⌘K", "nama@contoh.test",
+  "j / ↓", "k / ↑", "r / a / f", "nama@contoh.test",
 ]);
 
 function sources(dir: string): string[] {

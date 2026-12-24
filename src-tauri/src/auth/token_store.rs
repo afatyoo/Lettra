@@ -77,15 +77,23 @@ fn file_delete(path: &PathBuf, email: &str) -> Result<(), String> {
     }
 }
 
+/// Pesan yang bisa ditindaklanjuti. Di Linux tempat simpannya program terpisah yang bisa saja tidak terpasang.
+fn explain(e: Error) -> String {
+    if cfg!(target_os = "linux") && matches!(e, Error::NoStorageAccess(_) | Error::PlatformFailure(_) | Error::NoDefaultStore) {
+        return "Lettra tidak bisa membuka penyimpanan kata sandi sistem. Pasang dan buka kunci GNOME Keyring atau KWallet, lalu coba lagi.".into();
+    }
+    e.to_string()
+}
+
 fn entry(email: &str) -> Result<Entry, String> {
-    Entry::new(SERVICE, email).map_err(|e| e.to_string())
+    Entry::new(SERVICE, email).map_err(explain)
 }
 
 pub fn save(email: &str, refresh_token: &str) -> Result<(), String> {
     if let Some(path) = store_file() {
         return file_save(&path, email, refresh_token);
     }
-    entry(email)?.set_password(refresh_token).map_err(|e| e.to_string())
+    entry(email)?.set_password(refresh_token).map_err(explain)
 }
 
 pub fn load(email: &str) -> Result<Option<String>, String> {
@@ -97,7 +105,7 @@ pub fn load(email: &str) -> Result<Option<String>, String> {
         let migrated = match entry(email)?.get_password() {
             Ok(v) => Some(v),
             Err(Error::NoEntry) => None,
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(explain(e)),
         };
         if let Some(token) = &migrated {
             file_save(&path, email, token)?;
@@ -107,7 +115,7 @@ pub fn load(email: &str) -> Result<Option<String>, String> {
     match entry(email)?.get_password() {
         Ok(v) => Ok(Some(v)),
         Err(Error::NoEntry) => Ok(None),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(explain(e)),
     }
 }
 
@@ -117,7 +125,7 @@ pub fn delete(email: &str) -> Result<(), String> {
     }
     match entry(email)?.delete_credential() {
         Ok(()) | Err(Error::NoEntry) => Ok(()),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(explain(e)),
     }
 }
 

@@ -25,6 +25,18 @@ xattr -dr com.apple.quarantine /Applications/lettra.app
 2. If **Windows protected your PC** appears, click **More info**, then **Run anyway**.
 3. Follow the installer. Later versions arrive through the built-in updater.
 
+## Linux
+
+Lettra needs WebKitGTK 4.1, which Ubuntu 22.04, Debian 12, Fedora 38 and newer releases have. Pick one file:
+
+* **Debian, Ubuntu, Mint:** `sudo apt install ./lettra_..._amd64.deb`
+* **Fedora, openSUSE:** `sudo dnf install ./lettra-...x86_64.rpm`, or `sudo zypper install ./lettra-...x86_64.rpm`
+* **Other distributions:** make the `.AppImage` executable (`chmod +x`), then run it.
+
+Passwords and sign-in tokens are kept in the Secret Service, so GNOME Keyring or KWallet has to be installed and unlocked. On GNOME, the tray icon needs the AppIndicator extension. Without it Lettra still works: open it again from the app menu to bring a hidden window back.
+
+To open `mailto:` links with Lettra: `xdg-mime default lettra.desktop x-scheme-handler/mailto`.
+
 ## Why the warning appears
 
 Removing the warning needs an Apple Developer ID (paid yearly) and a Windows code signing certificate. Lettra does not have them yet. Every update package is still signed with Lettra's own key, and the app checks that signature before it installs an update.

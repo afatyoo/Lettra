@@ -34,9 +34,17 @@ jobs:
           # MSI (WiX) menolak versi pre-release seperti 0.1.0-beta.1, jadi Windows hanya NSIS.
           - os: windows-latest
             args: --bundles nsis
+          # Ubuntu 22.04 supaya paketnya juga jalan di distro dengan glibc lama.
+          - os: ubuntu-22.04
+            args: --bundles deb,rpm,appimage
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Pustaka sistem Linux
+        if: startsWith(matrix.os, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev libssl-dev rpm
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with: { version: 10 }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7

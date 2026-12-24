@@ -79,6 +79,7 @@ export const RUST_EN: [string, string][] = [
   ["Jenis server tidak dikenal", "Unknown server type"],
   ["Server ini tidak memakai enkripsi", "This server does not use encryption"],
   ["Server menolak STARTTLS: {m}", "The server refused STARTTLS: {m}"],
+  ["Lettra tidak bisa membuka penyimpanan kata sandi sistem. Pasang dan buka kunci GNOME Keyring atau KWallet, lalu coba lagi.", "Lettra cannot open the system password store. Install and unlock GNOME Keyring or KWallet, then try again."],
   ["Server menutup koneksi", "The server closed the connection"],
   ["Sertifikat yang dipercaya rusak", "The trusted certificate is damaged"],
   ["Sertifikat server tidak terbaca", "Could not read the server certificate"],

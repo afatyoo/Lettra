@@ -2,18 +2,19 @@
 
 # Lettra
 
-A desktop email client for macOS and Windows that talks to the server over [JMAP](https://jmap.io), with IMAP, POP3 and Microsoft Exchange (EWS) accounts as well. Developed and tested against [Stalwart](https://stalw.art).
+A desktop email client for macOS, Windows and Linux that talks to the server over [JMAP](https://jmap.io), with IMAP, POP3 and Microsoft Exchange (EWS) accounts as well. Developed and tested against [Stalwart](https://stalw.art).
 
 > **Status: beta.** The latest beta is on the [Releases page](https://github.com/afatyoo/Lettra/releases). Do not use it with an important email account yet.
 
 ## Download
 
-Get the installer for your system from [Releases](https://github.com/afatyoo/Lettra/releases): `.dmg` for macOS (Apple Silicon and Intel), `-setup.exe` for Windows.
+Get the installer for your system from [Releases](https://github.com/afatyoo/Lettra/releases): `.dmg` for macOS (Apple Silicon and Intel), `-setup.exe` for Windows, and `.deb`, `.rpm` or `.AppImage` for Linux (new in the next beta).
 
 The beta builds are not signed yet, so the system warns you the first time:
 
 * **macOS:** open Lettra once, then go to **System Settings > Privacy & Security** and click **Open Anyway**. On macOS 14 or older, right-click Lettra in Applications and choose **Open**.
 * **Windows:** when SmartScreen appears, click **More info**, then **Run anyway**.
+* **Linux:** no warning. Lettra needs WebKitGTK 4.1 and a password store such as GNOME Keyring or KWallet.
 
 Step by step, with a Terminal alternative: [docs/install.md](docs/install.md).
 
@@ -21,7 +22,7 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 
 ## Features
 
-* OAuth 2.0 sign-in (PKCE) in the system browser, refresh token stored in Keychain or Credential Manager
+* OAuth 2.0 sign-in (PKCE) in the system browser, refresh token stored in Keychain, Credential Manager or the Linux Secret Service
 * Multiple accounts: switch from the sidebar, all accounts sync in the background, unread counts per account
 * Snooze: hide an email until a chosen time, stored on this computer only
 * All inboxes: one list for every account; replies, moves and deletes always go through the account that owns the email
@@ -42,7 +43,7 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 * Automatic updates from beta.3 on, checked in the background or from Settings > About
 * Contact groups, vCard import and export, duplicate merging
 * Interface in Indonesian or English, chosen in Settings, including tray, notifications and error messages
-* Command palette (Cmd+Shift+P, or Ctrl+Shift+P on Windows): open folders and screens, act on the open or selected emails, change settings
+* Command palette (Cmd+Shift+P, or Ctrl+Shift+P on Windows and Linux): open folders and screens, act on the open or selected emails, change settings
 * Keyboard reachable controls, labelled for screen readers, colours checked against WCAG AA contrast
 * Offline queue for actions, outgoing mail, contacts and calendar events
 * Email HTML is sanitized in Rust and rendered in a script-free iframe, remote images are blocked by default

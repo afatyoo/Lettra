@@ -37,9 +37,19 @@
     "copyright": "Copyright (c) 2026 Afatyo",
     "category": "Productivity",
     "shortDescription": "Desktop email client built on JMAP",
-    "longDescription": "Lettra is a desktop email client for macOS and Windows that talks to the mail server over JMAP.",
+    "longDescription": "Lettra is a desktop email client for macOS, Windows and Linux. It works with JMAP, IMAP, POP3 and Microsoft Exchange accounts.",
     "macOS": {
       "minimumSystemVersion": "11.0"
+    },
+    "linux": {
+      "deb": {
+        "section": "mail",
+        "desktopTemplate": "linux/lettra.desktop",
+        "recommends": ["gnome-keyring | kwalletmanager"]
+      },
+      "rpm": {
+        "desktopTemplate": "linux/lettra.desktop"
+      }
     },
     "windows": {
       "webviewInstallMode": {
