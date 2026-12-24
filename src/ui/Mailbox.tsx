@@ -26,7 +26,10 @@ import { chips as searchChips, formatSearch, parseSearch } from "./searchQuery";
 import { readableTextColor } from "./labels";
 import { draftFromMailto, draftFromOutgoing } from "./drafts";
 import { planOpenEmail } from "./openEmail";
-import { SettingsDialog } from "./SettingsDialog";
+import { SettingsDialog, type SettingsSection } from "./SettingsDialog";
+import { CommandPalette } from "./CommandPalette";
+import { buildCommands, modKey, type CommandContext } from "./commands";
+import { applyTheme } from "./theme";
 import { parseLibrary, signatureBlock, signatureFor, type SignatureLibrary } from "./signatures";
 import { checkForUpdate, dueForCheck, type AvailableUpdate } from "../updater";
 import { groupLabel, longTime, shortTime } from "./format";
@@ -75,7 +78,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   const [signature, setSignature] = useState("");
   const [sigLib, setSigLib] = useState<SignatureLibrary>({ list: [], newId: null, replyId: null });
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"umum" | "akun">("umum");
+  const [settingsTab, setSettingsTab] = useState<SettingsSection>("umum");
   const [collapsed, setCollapsed] = useState(false);
   const [confirm, setConfirm] = useState<"destroy" | "destroyBulk" | "logout" | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -443,7 +446,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   /** Pindahkan beberapa email, lalu tawarkan urungkan selama 6 detik. */
   function moveEach(ids: string[], mailboxOf: (id: string) => string, label: string) {
     if (!ids.length) return;
-    const before = data.emails
+    // Hasil pencarian dan email dari tugas bisa berada di luar folder yang termuat.
+    const before = [...emails, ...(linked && !emails.some((m) => m.id === linked.id) ? [linked] : [])]
       .filter((m) => ids.includes(m.id))
       .map((m) => ({ id: m.id, mailbox: m.mailboxIds[0] ?? roleFor(m.id, "inbox") ?? "" }));
     for (const mailbox of new Set(ids.map(mailboxOf))) {
@@ -573,6 +577,55 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       setDraftLib(lib);
       setDraft({ ...emptyDraft, subject: `Fwd: ${m.subject}`, html: signatureHtml("reply", lib) + quoted(m, o?.text ?? ""), files, account });
     } catch (e) { fail(e); }
+  }
+
+  function syncNow() {
+    setSyncing(true);
+    (view.unified ? Promise.all(accounts.map((a) => mailer(a.email).sync())) : backend.sync()).catch(fail).finally(() => setSyncing(false));
+  }
+  function applyLabel(slug: string, value: boolean) {
+    const ids = targetIds(selected);
+    if (ids.some((x) => splitId(x).account !== splitId(ids[0]).account)) { setToast({ text: t("Pilih email dari satu akun untuk memberi label.") }); return; }
+    backend.labelApply(ids, slug, value).catch(fail);
+  }
+  /** Email yang dikenai palet: yang dicentang, atau yang terbuka. Di layar lain emailnya tidak terlihat. */
+  const paletteMails = section !== "mail" || draft ? [] : selection.ids.size > 0 ? emails.filter((m) => selection.ids.has(m.id)) : selected ? [selected] : [];
+  function paletteContext(): CommandContext {
+    const mails = paletteMails;
+    const ids = mails.map((m) => m.id);
+    const picked = selection.ids.size > 0;
+    const inTrash = picked ? !!activeId && activeId === roleId("trash") : !!selected && (!roleFor(selected.id, "trash") || selected.mailboxIds.includes(roleFor(selected.id, "trash")!));
+    const place = (f: (typeof folders)[number]) => ({ id: f.id, name: folderName(f), role: f.role, path: f.path?.includes("/") ? f.path : undefined });
+    // Hasil pencarian tidak ikut dimuat ulang setelah email dipindah.
+    const leave = () => setResults((r) => r && r.filter((x) => !ids.includes(x.id)));
+    const oneAccount = new Set(ids.map((x) => splitId(x).account)).size === 1;
+    return {
+      mails, picked, composing: !!draft, syncing, caps, account: backend.account, accounts: accounts.map((a) => a.email), unified: !!backend.unified,
+      folders: folders.map(place), labels: labelDefs, saved, targets: foldersFor(ids).map(place), mailLabels: oneAccount ? labelsFor(ids[0]) : [],
+      canMove: (role) => mails.some((m) => { const to = roleFor(m.id, role); return !!to && !m.mailboxIds.includes(to); }),
+      // Tanpa panel baca, konfirmasi hapus permanen untuk banyak email tidak terlihat.
+      canDelete: !(picked && inTrash && prefs.pane === "off"),
+      go,
+      show: (next) => { setSection(next); setNotice(""); },
+      search: (q) => { setSection("mail"); setNotice(""); setQuery(q); },
+      reply: (all, m) => void reply(all, m),
+      forward: (m) => void forward(m),
+      moveRole: (role) => { moveRole(ids, role, t(ROLES[role].name)); leave(); },
+      moveTo: (f) => { moveIds(ids, f.id, f.name); leave(); },
+      // Palet hanya meminta konfirmasi; hapus permanen tetap lewat tombolnya.
+      remove: () => {
+        if (inTrash) { setConfirm(picked ? "destroyBulk" : "destroy"); return; }
+        moveRole(ids, "trash", t("Sampah"));
+        leave();
+      },
+      flag: (value) => (picked ? flagIds("flag", ids, value) : act("flag", mails[0], value)),
+      seen: (value) => (picked ? flagIds("seen", ids, value) : act("seen", mails[0], value)),
+      label: applyLabel, labelMenu: () => setLabelMenu(true), compose, sync: syncNow,
+      switchAccount: (email) => { backend.switchAccount(email).then(onAccount).catch((e) => setToast({ text: errorText(e) })); },
+      settings: (tab) => { setSettingsTab(tab); setSettingsOpen(true); },
+      help: () => setShortcutsOpen(true),
+      theme: (value) => { backend.setSetting("theme", value).then(() => applyTheme(value)).catch((e) => setToast({ text: errorText(e) })); },
+    };
   }
 
   const pendingG = useRef(0);
@@ -855,7 +908,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
             <IconFileText size={16} />
           </button>
           <button className="icon-btn" aria-label={t("Sinkronkan")} title={t("Sinkronkan")} disabled={syncing}
-            onClick={() => { setSyncing(true); (view.unified ? Promise.all(accounts.map((a) => mailer(a.email).sync())) : backend.sync()).catch(fail).finally(() => setSyncing(false)); }}>
+            onClick={syncNow}>
             <IconRefresh size={16} className={syncing ? "spin" : ""} />
           </button>
         </div>
@@ -1077,11 +1130,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
 
       {labelMenu && (
         <LabelMenu labels={labelsFor(selected?.id)} selected={(selected ? selected.keywords ?? [] : []).filter((k) => k.startsWith("$label-")).map((k) => k.slice(7))}
-          onToggle={(slug, value) => {
-            const ids = targetIds(selected);
-            if (ids.some((x) => splitId(x).account !== splitId(ids[0]).account)) { setToast({ text: t("Pilih email dari satu akun untuk memberi label.") }); return; }
-            backend.labelApply(ids, slug, value).catch(fail);
-          }}
+          onToggle={applyLabel}
           onCreate={(name, color) => {
             const owner = ownerOf(targetIds(selected)[0]);
             return mailer(owner).labelSave(name, color).then((def) => { if (owner) reload(); else setLabelDefs((old) => [...old, def]); });
@@ -1136,7 +1185,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
 
       {shortcutsOpen && (
         <div className="overlay" onClick={() => setShortcutsOpen(false)}>
-          <div className="cal-dialog" role="dialog" aria-modal="true" aria-label={t("Pintasan keyboard")} onClick={(e) => e.stopPropagation()}>
+          <div className="cal-dialog" role="dialog" aria-modal="true" data-shortcuts aria-label={t("Pintasan keyboard")} onClick={(e) => e.stopPropagation()}>
             <h3>{t("Pintasan keyboard")}</h3>
             <dl className="facts">
               <dt>{t("j / ↓")}</dt><dd>{t("Email berikutnya")}</dd>
@@ -1149,6 +1198,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
               <dt>{t("u")}</dt><dd>{t("Tandai belum dibaca")}</dd>
               <dt>{t("g lalu i")}</dt><dd>{t("Ke Kotak Masuk")}</dd>
               <dt>{t("⌘A / Esc")}</dt><dd>{t("Pilih semua, batalkan pilihan")}</dd>
+              <dt>{modKey("P", true)}</dt><dd>{t("Palet perintah")}</dd>
               <dt>?</dt><dd>{t("Dialog ini")}</dd>
             </dl>
             <div className="cal-dialog-foot">
@@ -1157,6 +1207,11 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
           </div>
         </div>
       )}
+
+      <CommandPalette commands={(typed) => buildCommands(paletteContext(), typed)}
+        target={draft ? t("Jendela tulis sedang terbuka, jadi tindakan email tidak ditampilkan.")
+          : paletteMails.length > 1 ? t("{n} email dipilih", { n: paletteMails.length }) : paletteMails.length ? t("Email: {subject}", { subject: paletteMails[0].subject || t("(tanpa subjek)") }) : undefined}
+        onOpen={() => { setMenu(null); setFolderMenu(null); setViewMenu(false); setShortcutsOpen(false); }} />
 
       {settingsOpen && (
         <SettingsDialog backend={backend} signature={signature} initialSection={settingsTab} onClose={() => setSettingsOpen(false)}

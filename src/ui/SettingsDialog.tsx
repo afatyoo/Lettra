@@ -12,6 +12,7 @@ import { getLang, setLang, t, useLang, type Lang } from "../i18n";
 
 import { DavSettings } from "./DavSettings";
 
+export type SettingsSection = Section;
 type Section = "aturan" | "impor" | "penyimpanan" | "umum" | "akun" | "tanda-tangan" | "mengirim" | "libur" | "privasi" | "notifikasi" | "tentang";
 
 const SECTIONS: { id: Section; label: string; icon: typeof IconUser }[] = [
@@ -27,6 +28,10 @@ const SECTIONS: { id: Section; label: string; icon: typeof IconUser }[] = [
   { id: "notifikasi", label: "Notifikasi", icon: IconBell },
   { id: "tentang", label: "Tentang", icon: IconInfoCircle },
 ];
+
+/** Bagian Pengaturan yang berlaku untuk akun ini. */
+export const visibleSections = (caps: Capabilities | null) =>
+  SECTIONS.filter((s) => (s.id !== "libur" || caps?.vacation) && (s.id !== "aturan" || caps?.sieve) && (s.id !== "penyimpanan" || caps?.quota !== false));
 
 const REPO = "https://github.com/afatyoo/Lettra";
 const SIGNATURE_MAX = 500;
@@ -292,7 +297,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
         <aside className="dialog-nav">
           <h2>{t("Pengaturan")}</h2>
           <div role="tablist" aria-orientation="vertical">
-            {SECTIONS.filter((s) => (s.id !== "libur" || caps?.vacation) && (s.id !== "aturan" || caps?.sieve) && (s.id !== "penyimpanan" || caps?.quota !== false)).map(({ id, label, icon: Icon }) => (
+            {visibleSections(caps).map(({ id, label, icon: Icon }) => (
               <button key={id} role="tab" aria-selected={section === id} className={`nav-item ${section === id ? "active" : ""}`}
                 onClick={() => { setSection(id); setError(""); setSaved(false); }}>
                 <Icon size={17} /> <span>{t(label)}</span>

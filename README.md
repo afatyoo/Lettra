@@ -40,6 +40,7 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 * Automatic updates from beta.3 on, checked in the background or from Settings > About
 * Contact groups, vCard import and export, duplicate merging
 * Interface in Indonesian or English, chosen in Settings, including tray, notifications and error messages
+* Command palette (Cmd+Shift+P, or Ctrl+Shift+P on Windows): open folders and screens, act on the open or selected emails, change settings
 * Keyboard reachable controls, labelled for screen readers, colours checked against WCAG AA contrast
 * Offline queue for actions, outgoing mail, contacts and calendar events
 * Email HTML is sanitized in Rust and rendered in a script-free iframe, remote images are blocked by default
