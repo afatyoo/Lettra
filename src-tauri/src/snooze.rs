@@ -211,6 +211,12 @@ pub fn settle(st: &Store, fresh: &[Email]) -> Result<(), String> {
     })
 }
 
+/// Lama menunggu sampai pengecekan berikutnya. Paling lama `max`: jam `sleep` berhenti selama komputer tidur.
+pub fn next_check(st: &Store, now: DateTime<Utc>, max: std::time::Duration) -> std::time::Duration {
+    let next = st.snooze_next(&stamp(now)).ok().flatten().and_then(|t| DateTime::parse_from_rfc3339(&t).ok());
+    next.and_then(|t| (t.to_utc() - now).to_std().ok()).map_or(max, |d| max.min(d + std::time::Duration::from_millis(50)))
+}
+
 /// Kembalikan yang waktunya sudah tiba. Mengembalikan email terbaru tiap percakapan, untuk notifikasi.
 /// `tidy`: buang juga baris yang emailnya sudah tidak ada. Hanya saat tidak sedang sinkron, karena cache bisa kosong sebentar.
 pub fn wake(st: &mut Store, now: DateTime<Utc>, tidy: bool) -> Result<Vec<Email>, String> {

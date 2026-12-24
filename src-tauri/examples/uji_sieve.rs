@@ -1,7 +1,7 @@
 //! Uji aturan Sieve dan kuota ke Stalwart lokal: simpan aturan, skrip aktif, email benar-benar terfilter.
 //! Jalankan: set -a; . dev/secrets.local; set +a; cargo run --example uji_sieve
 use base64::{engine::general_purpose::STANDARD, Engine};
-use lettra_lib::{jmap::Session, ops, quota, sieve, sieve_remote, store::Store, sync};
+use lettra_lib::{jmap::Session, ops, outbox, quota, sieve, sieve_remote, store::Store, sync};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
@@ -23,7 +23,7 @@ async fn kirim(s: &Session, db: &Mutex<Store>, user: &str, judul: &str) {
         ..Default::default()
     };
     db.lock().unwrap().push_op("send", &serde_json::to_value(&out).unwrap()).unwrap();
-    ops::flush(s, db).await.expect("flush kirim");
+    assert!(outbox::run_due(db, |op| async move { ops::execute(s, db, &op).await }).await.1.is_none());
 }
 
 async fn blokir(s: &Session, email: &str, folders: &[String], junk: &str) -> Result<(), String> {

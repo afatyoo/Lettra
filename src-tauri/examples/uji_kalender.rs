@@ -1,7 +1,7 @@
 //! Uji fase K ke Stalwart lokal: undangan (.ics), jawab RSVP, impor .ics, peserta, dan pengingat.
 //! Jalankan: set -a; . ../dev/secrets.local; set +a; cargo run --example uji_kalender
 use base64::{engine::general_purpose::STANDARD, Engine};
-use lettra_lib::{calendar, invitation, jmap::Session, ops, store::Store, sync};
+use lettra_lib::{calendar, invitation, jmap::Session, ops, outbox, store::Store, sync};
 use std::sync::Mutex;
 
 struct Hasil { lulus: usize, gagal: Vec<String> }
@@ -91,8 +91,8 @@ async fn main() {
         ..Default::default()
     };
     db.lock().unwrap().push_op("send", &serde_json::to_value(&out).unwrap()).unwrap();
-    let flushed = ops::flush(&s, &db).await;
-    h.cek("kirim email berlampiran .ics", matches!(&flushed, Ok(p) if p.is_empty()), format!("{flushed:?}"));
+    let (done, stopped) = { let (s, db) = (&s, &db); outbox::run_due(db, |op| async move { ops::execute(s, db, &op).await }).await };
+    h.cek("kirim email berlampiran .ics", stopped.is_none() && done.iter().all(|o| o.error.is_none()), format!("{stopped:?}"));
     let mut ids: Vec<String> = Vec::new();
     for _ in 0..15 {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;

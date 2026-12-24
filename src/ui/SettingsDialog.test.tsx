@@ -11,6 +11,7 @@ function setup(over: Partial<Backend> = {}) {
     setSetting: vi.fn(async () => {}),
     version: vi.fn(async () => "0.1.0"),
     openNotificationSettings: vi.fn(async () => {}),
+    notificationPermission: vi.fn(async () => null),
     openLink: vi.fn(async () => {}),
     accounts: vi.fn(async () => [
       { email: "budi@contoh.test", server: "https://mail.contoh.test", unread: 2, current: true },
@@ -152,6 +153,20 @@ describe("SettingsDialog", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Notifikasi" }));
     fireEvent.click(screen.getByRole("button", { name: /Buka pengaturan notifikasi/ }));
     expect(backend.openNotificationSettings).toHaveBeenCalled();
+  });
+
+  it("izin notifikasi yang mati diberitahukan, yang belum ditanya bisa diminta", async () => {
+    let state = "denied";
+    const notificationPermission = vi.fn(async (_ask: boolean) => state as "denied");
+    setup({ notificationPermission });
+    fireEvent.click(screen.getByRole("tab", { name: "Notifikasi" }));
+    expect((await screen.findByRole("status")).textContent).toMatch(/dimatikan di pengaturan macOS/);
+    expect(screen.queryByRole("button", { name: "Izinkan notifikasi" })).toBeNull();
+    state = "unasked";
+    fireEvent.click(await screen.findByRole("button", { name: "Izinkan notifikasi" }, { timeout: 3000 }));
+    expect(notificationPermission).toHaveBeenLastCalledWith(true);
+    state = "allowed";
+    expect(await screen.findByText("Notifikasi diizinkan.", {}, { timeout: 3000 })).toBeTruthy();
   });
 
   it("tombol notifikasi mati di mode contoh, dengan keterangan", () => {

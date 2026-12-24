@@ -390,11 +390,9 @@ pub fn held_for(op: &Op) -> Option<std::time::Duration> {
     (after.to_utc() - chrono::Utc::now()).to_std().ok()
 }
 
-/// Antrean yang boleh dijalankan sekarang: tanpa email terjadwal (diurus `outbox::send_due`), email yang masih ditunda, dan email yang
-/// ditolak atau dibatalkan (menunggu pengguna). Dibaca dengan store terkunci, jadi email yang
-/// masih bisa dibatalkan tidak mungkin ikut terkirim di putaran ini.
+/// Antrean untuk putaran sinkron. Email keluar punya jalur sendiri di `outbox::send_due`.
 pub fn ready(st: &Store) -> Result<Vec<Op>, String> {
-    Ok(st.ops()?.into_iter().filter(|o| o.kind != "send" || (o.error.is_none() && held_for(o).is_none() && !crate::outbox::is_scheduled(o))).collect())
+    Ok(st.ops()?.into_iter().filter(|o| o.kind != "send").collect())
 }
 
 /// Masukkan email ke antrean, ditahan dulu selama `hold_seconds` atau sampai `send_at`. Mengembalikan id antreannya.
@@ -468,7 +466,7 @@ pub async fn send_mdn(s: &Session, store: &Db, email_id: &str) -> Result<(), Err
     check_mdn_response(&r).map_err(Error::Rejected)
 }
 
-pub(crate) async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
+pub async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
     let id = op.payload["id"].as_str().unwrap_or_default();
     match op.kind.as_str() {
         "label" => {
@@ -594,8 +592,7 @@ pub(crate) fn subject_of(store: &Db, id: &str) -> String {
 }
 
 /// Menjalankan antrean berurutan. Sebelum itu antrean diringkas, dan aksi atas email
-/// yang sudah dihapus di server dibuang. Aksi yang ditolak dibatalkan; email gagal kirim
-/// tetap di Kotak Keluar. Mengembalikan pesan untuk pengguna.
+/// yang sudah dihapus di server dibuang. Aksi yang ditolak dibatalkan. Mengembalikan pesan untuk pengguna.
 pub async fn flush(s: &Session, store: &Db) -> Result<Vec<String>, Error> {
     let mut queued = ready(&db(store))?;
     if queued.is_empty() {
@@ -637,13 +634,9 @@ pub async fn flush(s: &Session, store: &Db) -> Result<Vec<String>, Error> {
                 };
                 problems.push(shown);
                 let st = db(store);
-                if op.kind == "send" {
-                    st.set_op_error(op.id, &m)?;
-                } else {
-                    st.delete_op(op.id)?;
-                    // Perubahan lokal dibatalkan dengan sync ulang penuh.
-                    st.remove_meta(state_key(&op.kind))?;
-                }
+                st.delete_op(op.id)?;
+                // Perubahan lokal dibatalkan dengan sync ulang penuh.
+                st.remove_meta(state_key(&op.kind))?;
             }
             Err(other) => return Err(other),
         }
@@ -697,7 +690,7 @@ mod tests {
         let a = queue_send(&st, "uji@x.test", mail("A", 10)).unwrap();
         let b = queue_send(&st, "uji@x.test", mail("B", 10)).unwrap();
         let c = queue_send(&st, "uji@x.test", mail("C", 0)).unwrap();
-        let ids = || ready(&st).unwrap().iter().map(|o| o.id).collect::<Vec<_>>();
+        let ids = || crate::outbox::due(&st).unwrap().iter().map(|o| o.id).collect::<Vec<_>>();
         assert_eq!(ids(), [c], "yang ditunda belum boleh dikirim");
 
         // Yang batal hanya yang ditunjuk, isinya utuh, dan tetap tersimpan sampai dibuang.

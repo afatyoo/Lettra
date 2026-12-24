@@ -456,17 +456,9 @@ async fn folder_berubah() {
 /// Tunda kirim: yang dibatalkan tidak pernah sampai, sisanya terkirim sekali walau aplikasi ditutup di antaranya.
 async fn urungkan_kirim(make: fn(&std::path::Path) -> Arc<Active>) {
     async fn flush(a: &Active) {
-        let problems = if a.is_ews() {
-            crate::ews::flush(&a.ews().unwrap(), &a.db).await.unwrap()
-        } else if a.is_imap() {
-            let mut s = a.imap().await.unwrap();
-            crate::imap::flush(&mut s, &a.db, a.mail().unwrap(), &a.password().unwrap()).await.unwrap()
-        } else if let Some(conf) = a.mail() {
-            crate::pop3::refresh(&a.db, conf, &a.password().unwrap(), &a.account.email).await.unwrap().0
-        } else {
-            crate::ops::flush(&a.session().await.unwrap(), &a.db).await.unwrap()
-        };
-        assert!(problems.is_empty(), "{problems:?}");
+        let _syncing = a.busy.lock().await;
+        let (done, stopped) = tokio::time::timeout(std::time::Duration::from_secs(20), crate::outbox::send_due(a)).await.expect("tidak menunggu sinkron");
+        assert!(stopped.is_none() && done.iter().all(|o| o.error.is_none()), "{stopped:?}");
     }
     let guest = Guest::new("urungkan");
     let arrived = || async {
@@ -1448,8 +1440,9 @@ async fn pim_live_undangan_dijawab_lewat_email() {
     let body = crate::imap::body(&mut s, &guest.db, &id).await.unwrap();
     let files: Vec<_> = body.attachments.iter().collect();
     let card = crate::imap_invite::cards(&guest, &files).await.remove(0);
-    let send = async |s: &mut crate::mailconf::ImapSession| {
-        assert_eq!(crate::imap::flush(s, &guest.db, guest.mail().unwrap(), &guest.password().unwrap()).await.unwrap(), Vec::<String>::new());
+    let send = async || {
+        let (done, stopped) = crate::outbox::send_due(&guest).await;
+        assert!(stopped.is_none() && done.iter().all(|o| o.error.is_none()));
         assert!(guest.db.lock().unwrap().ops().unwrap().is_empty());
     };
     let mut sent = 0;
@@ -1457,7 +1450,7 @@ async fn pim_live_undangan_dijawab_lewat_email() {
         for status in &list {
             crate::imap_invite::respond(&guest, &card.blob_id, status).await.unwrap();
         }
-        send(&mut s).await;
+        send().await;
         sent += 1;
         let want = list.last().unwrap();
         let mut seen = (0, String::new());
@@ -1488,13 +1481,13 @@ async fn guest_sends(g: &Active, subject: &str, receipt: bool) {
 /// Satu putaran seperti `commands::refresh`: antrean, sinkron, lalu aturan lokal.
 async fn round(a: &Active) {
     if a.is_pop3() {
-        crate::pop3::refresh(&a.db, a.mail().unwrap(), &a.password().unwrap(), &a.account.email).await.unwrap();
+        crate::pop3::refresh(&a.db, a.mail().unwrap(), &a.password().unwrap()).await.unwrap();
     } else {
         if a.is_ews() {
             crate::ews::flush(&a.ews().unwrap(), &a.db).await.unwrap();
         } else if a.is_imap() {
             let mut s = a.imap().await.unwrap();
-            crate::imap::flush(&mut s, &a.db, a.mail().unwrap(), &a.password().unwrap()).await.unwrap();
+            crate::imap::flush(&mut s, &a.db).await.unwrap();
         }
         sync(a).await;
     }
@@ -1793,7 +1786,7 @@ async fn put_mail(a: &Active, raw: &Active, subject: &str) -> crate::store::Emai
 
 async fn pull(a: &Active) {
     if a.is_pop3() {
-        while crate::pop3::refresh(&a.db, a.mail().unwrap(), &a.password().unwrap(), &a.account.email).await.unwrap().2 {}
+        while crate::pop3::refresh(&a.db, a.mail().unwrap(), &a.password().unwrap()).await.unwrap().1 {}
     } else if a.is_ews() {
         while crate::ews::refresh(&a.db, a.mail().unwrap(), &a.password().unwrap()).await.unwrap().2 {}
     } else {

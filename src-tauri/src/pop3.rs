@@ -119,21 +119,10 @@ pub async fn sync(p: &mut Pop3Session, store: &Db, conf: &MailConf) -> Result<(V
 }
 
 /// Antrean untuk POP3: aksi sudah diterapkan di cache, hanya hapus yang perlu sampai ke server.
-async fn flush(p: &mut Pop3Session, store: &Db, conf: &MailConf, password: &str, email: &str, uidl: &HashMap<String, u32>) -> Result<Vec<String>, Error> {
+async fn flush(p: &mut Pop3Session, store: &Db, uidl: &HashMap<String, u32>) -> Result<(), Error> {
     let queued = crate::ops::ready(&db(store))?;
-    let mut problems = Vec::new();
     for op in queued {
         match op.kind.as_str() {
-            "send" => {
-                match send_queued(store, conf, password, email, &op).await {
-                    Ok(()) => db(store).delete_op(op.id)?,
-                    Err(Error::Rejected(m)) => {
-                        problems.push(m.clone());
-                        db(store).set_op_error(op.id, &m)?;
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
             "destroy" => {
                 let id = op.payload["id"].as_str().unwrap_or_default();
                 if let Some(n) = uidl.get(id) {
@@ -145,7 +134,7 @@ async fn flush(p: &mut Pop3Session, store: &Db, conf: &MailConf, password: &str,
             _ => db(store).delete_op(op.id)?,
         }
     }
-    Ok(problems)
+    Ok(())
 }
 
 /// Kirim satu email dari antrean lewat SMTP. Tidak butuh koneksi POP3.
@@ -184,15 +173,15 @@ pub fn raw(store: &Db, id: &str) -> Result<Vec<u8>, Error> {
     STANDARD.decode(enc).map_err(|_| Error::Rejected("Email tidak ditemukan".into()))
 }
 
-/// Satu putaran: kirim antrean, unduh email baru. QUIT di akhir menjalankan DELE.
-pub async fn refresh(store: &Db, conf: &MailConf, password: &str, email: &str) -> Result<(Vec<String>, Vec<Email>, bool), Error> {
+/// Satu putaran: jalankan antrean, unduh email baru. QUIT di akhir menjalankan DELE.
+pub async fn refresh(store: &Db, conf: &MailConf, password: &str) -> Result<(Vec<Email>, bool), Error> {
     let mut p = connect(conf, password).await?;
     let list = parse_uidl(&p.multiline("UIDL", 10_000_000).await.map_err(Error::Offline)?);
     let uidl: HashMap<String, u32> = list.into_iter().map(|(n, u)| (email_id(&u), n)).collect();
-    let problems = flush(&mut p, store, conf, password, email, &uidl).await?;
+    flush(&mut p, store, &uidl).await?;
     let (fresh, more) = sync(&mut p, store, conf).await?;
     p.quit().await;
-    Ok((problems, fresh, more))
+    Ok((fresh, more))
 }
 
 /// Isi email POP3 selalu sudah ada di cache sejak diunduh.

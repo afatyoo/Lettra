@@ -1,7 +1,12 @@
 //! Notifikasi macOS. Menunggu klik lewat plugin memakan satu utas per notifikasi, dan utas utama
 //! memeriksa Notification Center dua kali per detik sampai notifikasinya ditutup, bisa berhari-hari.
 //! Karena itu notifikasi biasa tidak ditunggui, dan yang bertombol dibatasi jumlahnya.
+use block2::RcBlock;
 use notify_rust::{Notification, NotificationResponse};
+use objc2_foundation::{NSBundle, NSError};
+use objc2_user_notifications::{UNAlertStyle, UNAuthorizationOptions, UNAuthorizationStatus, UNNotificationSettings, UNUserNotificationCenter};
+use std::ptr::NonNull;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use tauri::AppHandle;
 
@@ -22,6 +27,51 @@ impl Drop for Slot {
     fn drop(&mut self) {
         self.0.fetch_sub(1, SeqCst);
     }
+}
+
+/// Izin notifikasi dari macOS: "unasked", "denied", "quiet" (boleh, tetapi tanpa banner), atau "allowed".
+/// `None`: dijalankan di luar bundel aplikasi, yang membuat Notification Center menghentikan proses.
+pub async fn permission() -> Option<&'static str> {
+    let rx = {
+        let center = center()?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let tx = Mutex::new(Some(tx));
+        center.getNotificationSettingsWithCompletionHandler(&RcBlock::new(move |s: NonNull<UNNotificationSettings>| {
+            // Aman: macOS menjamin objeknya hidup selama blok ini berjalan.
+            let s = unsafe { s.as_ref() };
+            if let Some(tx) = tx.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                let _ = tx.send(level(s.authorizationStatus(), s.alertStyle()));
+            }
+        }));
+        rx
+    };
+    rx.await.ok()
+}
+
+fn level(status: UNAuthorizationStatus, style: UNAlertStyle) -> &'static str {
+    match status {
+        UNAuthorizationStatus::NotDetermined => "unasked",
+        UNAuthorizationStatus::Denied => "denied",
+        _ if style == UNAlertStyle::None => "quiet",
+        _ => "allowed",
+    }
+}
+
+/// Minta izin. macOS hanya bertanya sekali; setelah dijawab, panggilan ini tidak menampilkan apa-apa.
+pub fn ask() {
+    let Some(center) = center() else { return };
+    let options = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound | UNAuthorizationOptions::Badge;
+    center.requestAuthorizationWithOptions_completionHandler(options, &RcBlock::new(|_, e: *mut NSError| {
+        // Aman: penunjuknya kosong atau objek yang hidup selama blok ini berjalan.
+        if let Some(e) = unsafe { e.as_ref() } {
+            eprintln!("izin notifikasi: {}", e.localizedDescription());
+        }
+    }));
+}
+
+fn center() -> Option<objc2::rc::Retained<UNUserNotificationCenter>> {
+    let bundle = NSBundle::mainBundle();
+    (bundle.bundleIdentifier().is_some() && bundle.bundlePath().to_string().ends_with(".app")).then(UNUserNotificationCenter::currentNotificationCenter)
 }
 
 fn build(app: &AppHandle, title: &str, body: &str) -> Notification {
@@ -69,6 +119,16 @@ pub fn with_actions(app: &AppHandle, title: &str, body: &str, actions: &[(&str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn izin_dikenali_dan_aman_di_luar_bundel() {
+        assert_eq!(level(UNAuthorizationStatus::NotDetermined, UNAlertStyle::None), "unasked");
+        assert_eq!(level(UNAuthorizationStatus::Denied, UNAlertStyle::Banner), "denied");
+        assert_eq!(level(UNAuthorizationStatus::Authorized, UNAlertStyle::None), "quiet");
+        assert_eq!(level(UNAuthorizationStatus::Authorized, UNAlertStyle::Banner), "allowed");
+        ask();
+        assert_eq!(permission().await, None);
+    }
 
     #[test]
     fn jatah_menunggu_terbatas_dan_kembali() {

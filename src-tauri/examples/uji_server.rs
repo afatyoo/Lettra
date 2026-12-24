@@ -2,7 +2,7 @@
 //! otomatis, dan penjaga berhenti berlangganan.
 //! Jalankan: set -a; . ../dev/secrets.local; set +a; cargo run --example uji_server
 use base64::{engine::general_purpose::STANDARD, Engine};
-use lettra_lib::{jmap::Session, mail_remote as m, ops, store::Store, sync, vacation::Vacation};
+use lettra_lib::{jmap::Session, mail_remote as m, ops, outbox, store::Store, sync, vacation::Vacation};
 use serde_json::json;
 use std::sync::Mutex;
 
@@ -20,7 +20,7 @@ async fn kirim(s: &Session, db: &Mutex<Store>, user: &str, judul: &str) {
         ..Default::default()
     };
     db.lock().unwrap().push_op("send", &serde_json::to_value(&out).unwrap()).unwrap();
-    ops::flush(s, db).await.expect("flush kirim");
+    assert!(outbox::run_due(db, |op| async move { ops::execute(s, db, &op).await }).await.1.is_none());
 }
 
 async fn ids_judul(s: &Session, judul: &str) -> Vec<String> {

@@ -1284,7 +1284,7 @@ pub async fn import_batch(ews: &Ews, folder: &str, list: &[crate::pst::PstMail])
     Ok((ok, first))
 }
 
-/// Kirim antrean aksi dan email keluar.
+/// Kirim antrean aksi.
 pub async fn flush(ews: &Ews, store: &crate::sync::Db) -> Result<Vec<String>, Error> {
     let mut queued = crate::ops::ready(&db(store))?;
     if queued.is_empty() {
@@ -1301,9 +1301,7 @@ pub async fn flush(ews: &Ews, store: &crate::sync::Db) -> Result<Vec<String>, Er
     let mut problems = Vec::new();
     for op in queued {
         let id = op.payload["id"].as_str().unwrap_or_default().to_string();
-        let result = if op.kind == "send" {
-            send_queued(ews, store, &op).await
-        } else if crate::ops::EMAIL_KINDS.contains(&op.kind.as_str()) {
+        let result = if crate::ops::EMAIL_KINDS.contains(&op.kind.as_str()) {
             execute(ews, store, &op).await
         } else if crate::ops::PIM_KINDS.contains(&op.kind.as_str()) {
             db(store).set_meta("ews.pim.dirty", "1")?;
@@ -1314,13 +1312,8 @@ pub async fn flush(ews: &Ews, store: &crate::sync::Db) -> Result<Vec<String>, Er
         match result {
             Ok(()) => db(store).delete_op(op.id)?,
             Err(Error::Rejected(m)) => {
-                if op.kind == "send" {
-                    problems.push(m.clone());
-                    db(store).set_op_error(op.id, &m)?;
-                } else {
-                    problems.push(format!("Perubahan pada \"{}\" ditolak server: {m}", crate::ops::subject_of(store, &id)));
-                    db(store).delete_op(op.id)?;
-                }
+                problems.push(format!("Perubahan pada \"{}\" ditolak server: {m}", crate::ops::subject_of(store, &id)));
+                db(store).delete_op(op.id)?;
             }
             Err(other) => return Err(other),
         }

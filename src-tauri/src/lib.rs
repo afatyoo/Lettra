@@ -32,7 +32,7 @@ pub mod labels;
 pub mod lang;
 pub mod notes;
 pub mod ops;
-mod outbox;
+pub mod outbox;
 pub mod pim_folder;
 pub mod pim_sync;
 #[cfg(test)]
@@ -195,12 +195,15 @@ pub fn run() {
             commands::open_link,
             commands::app_version,
             commands::open_notification_settings,
+            commands::notification_permission,
             commands::settings,
             commands::set_setting,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
             task_alerts::install(&handle);
+            #[cfg(target_os = "macos")]
+            mac_notify::ask();
             if let Err(e) = desktop::build_tray(&handle) {
                 eprintln!("tray tidak dibuat: {e}");
             }

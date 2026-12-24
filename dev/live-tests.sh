@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Jalankan tes ke server sungguhan (pim_live_tests.rs) di Stalwart sekali pakai.
 # Server dibuat kosong, disiapkan lewat API, lalu dibuang lagi. Data dan server uji lain tidak tersentuh.
-# Butuh docker, python3, openssl. Argumen diteruskan ke cargo test, misalnya: dev/live-tests.sh pim_live_imap
+# Butuh docker, python3, openssl. Argumen diteruskan ke cargo test, boleh beberapa nama: dev/live-tests.sh pim_live_imap _ews
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -48,10 +48,10 @@ done
 export LETTRA_LIVE_CERT
 
 # Satu per satu: semua tes memakai akun yang sama. Tes yang macet dihentikan setelah 5 menit.
-FILTER="${1:-pim_live}"
-python3 - "$FILTER" <<'PY'
+[ $# -gt 0 ] || set -- pim_live
+python3 - "$@" <<'PY'
 import subprocess, sys
-cmd = ["cargo", "test", "--manifest-path", "src-tauri/Cargo.toml", "--lib", sys.argv[1], "--", "--ignored", "--test-threads=1"]
+cmd = ["cargo", "test", "--manifest-path", "src-tauri/Cargo.toml", "--lib", "--", *sys.argv[1:], "--ignored", "--test-threads=1"]
 try:
     p = subprocess.run(cmd, timeout=300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 except subprocess.TimeoutExpired as e:

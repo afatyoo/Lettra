@@ -87,6 +87,9 @@ export type Action = "flag" | "seen" | "move" | "destroy";
 export type AccountInfo = { email: string; server: string };
 export type AccountSummary = { email: string; server: string; unread: number; current: boolean };
 
+/** "quiet": diizinkan, tetapi banner dimatikan. */
+export type NotificationPermission = "unasked" | "denied" | "quiet" | "allowed";
+
 export interface Backend extends TasksApi, NotesApi {
   account: string;
   server?: string;
@@ -204,6 +207,8 @@ export interface Backend extends TasksApi, NotesApi {
   subscribeAccounts(onChange: () => void): () => void;
   version(): Promise<string>;
   openNotificationSettings(): Promise<void>;
+  /** Izin notifikasi dari macOS; null bila tidak bisa diketahui. `ask` menampilkan pertanyaan izin kalau belum pernah dijawab. */
+  notificationPermission(ask: boolean): Promise<NotificationPermission | null>;
 }
 
 export function liveBackend(account: string, server?: string): Backend {
@@ -341,6 +346,7 @@ export function liveBackend(account: string, server?: string): Backend {
     },
     version: () => invoke("app_version"),
     openNotificationSettings: () => invoke("open_notification_settings"),
+    notificationPermission: (ask) => invoke("notification_permission", { ask }),
   };
 }
 
@@ -855,6 +861,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     async removeAccount(email) { return demoRemove(account, email); },
     subscribeAccounts() { return () => {}; },
     async version() { return "contoh"; },
+    async notificationPermission() { return null; },
     async openNotificationSettings() { throw t("Hanya tersedia di aplikasi Lettra."); },
   };
 }

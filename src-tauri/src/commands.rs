@@ -280,7 +280,7 @@ pub(crate) async fn refresh(app: &AppHandle, a: &Active) {
     let _ = app.emit(if tampil { "changed" } else { "accounts-changed" }, ());
 }
 
-/// Refresh akun IMAP/POP3: kirim antrean (aksi dan email keluar), lalu sinkron.
+/// Refresh akun IMAP/POP3: kirim antrean aksi, lalu sinkron.
 /// Dipanggil dari `refresh`, yang sudah memegang kunci `busy`.
 async fn refresh_mail(app: &AppHandle, a: &Active) {
     let result = async {
@@ -295,15 +295,15 @@ async fn refresh_mail(app: &AppHandle, a: &Active) {
             return Ok((problems, ruled(app, a, fresh)));
         }
         if a.is_pop3() {
-            let (problems, fresh, more) = crate::pop3::refresh(&a.db, &conf, &password, &a.account.email).await?;
+            let (fresh, more) = crate::pop3::refresh(&a.db, &conf, &password).await?;
             if more {
                 // Masih ada email yang belum diunduh: lanjut di latar setelah putaran ini.
                 again(app, a);
             }
-            return Ok((problems, ruled(app, a, fresh)));
+            return Ok((Vec::new(), ruled(app, a, fresh)));
         }
         let mut s = a.imap().await?;
-        let mut problems = crate::imap::flush(&mut s, &a.db, &conf, &password).await?;
+        let mut problems = crate::imap::flush(&mut s, &a.db).await?;
         let fresh = crate::imap::sync(&mut s, &a.db).await?;
         mail_ready(app, a, &ruled(app, a, fresh));
         // Kembalikan koneksinya dulu: langkah berikut meminjam dari kumpulan yang sama.
@@ -375,21 +375,11 @@ fn announce(app: &AppHandle, a: &Active, title: &str, body: &str, id: &str) {
     let _ = a.db.lock().unwrap_or_else(|p| p.into_inner()).set_meta("lastNotifiedEmail", &record.to_string());
 }
 
+/// Kirim email yang menunggu dan sinkron di latar.
 fn kick(app: &AppHandle, a: Arc<Active>) {
+    a.outbox_wake.notify_one();
     let app = app.clone();
     tauri::async_runtime::spawn(async move { refresh(&app, &a).await });
-}
-
-/// Refresh lagi saat waktu tunda kirim habis. Email terjadwal diurus `outbox_loop`.
-fn wake_held(app: &AppHandle, a: &Arc<Active>) {
-    let ops = a.db.lock().unwrap_or_else(|p| p.into_inner()).ops().unwrap_or_default();
-    for wait in ops.iter().filter(|o| o.kind == "send" && o.error.is_none() && !crate::outbox::is_scheduled(o)).filter_map(ops::held_for) {
-        let (app, a) = (app.clone(), a.clone());
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(wait + Duration::from_millis(100)).await;
-            refresh(&app, &a).await;
-        });
-    }
 }
 
 /// Server diminta mengirim ping tiap 30 detik. Diam lebih lama dari ini berarti koneksinya putus
@@ -438,17 +428,17 @@ async fn timer_loop(app: AppHandle, a: Arc<Active>) {
     }
 }
 
-/// Kirim email terjadwal saat waktunya tiba, juga yang waktunya lewat selama aplikasi tertutup.
+/// Kirim email saat waktunya tiba, juga yang waktunya lewat selama aplikasi tertutup.
 async fn outbox_loop(app: AppHandle, a: Arc<Active>) {
     let mut watch = crate::outbox::Watch::default();
     let mut secured: HashMap<i64, std::time::Instant> = HashMap::new();
     loop {
-        let list = a.db.lock().unwrap_or_else(|p| p.into_inner()).scheduled_sends().unwrap_or_default();
+        let list = a.db.lock().unwrap_or_else(|p| p.into_inner()).pending_sends().unwrap_or_default();
         let (go, wait) = watch.check(&list, chrono::Utc::now());
         if go {
             // Task terpisah: akun yang dimuat ulang tidak memutus email yang sedang dikirim.
             let (app, a) = (app.clone(), a.clone());
-            let _ = tauri::async_runtime::spawn(async move { send_scheduled(&app, &a).await }).await;
+            let _ = tauri::async_runtime::spawn(async move { send_waiting(&app, &a).await }).await;
         }
         let missing = a.db.lock().unwrap_or_else(|p| p.into_inner()).unsecured_sends().unwrap_or_default();
         for id in missing {
@@ -459,12 +449,18 @@ async fn outbox_loop(app: AppHandle, a: Arc<Active>) {
                 tauri::async_runtime::spawn(async move { crate::outbox::secure(&a, id).await });
             }
         }
-        tokio::time::sleep(wait).await;
+        let _ = tokio::time::timeout(wait, a.outbox_wake.notified()).await;
     }
 }
 
+/// Kirim atas permintaan pengguna, walau baru saja dicoba dan gagal.
+fn send_soon(app: &AppHandle, a: &Arc<Active>) {
+    let (app, a) = (app.clone(), a.clone());
+    tauri::async_runtime::spawn(async move { send_waiting(&app, &a).await });
+}
+
 /// Kirim yang sudah waktunya, beri tahu hasilnya, lalu sinkron di latar supaya salinannya muncul di Terkirim.
-async fn send_scheduled(app: &AppHandle, a: &Arc<Active>) {
+async fn send_waiting(app: &AppHandle, a: &Arc<Active>) {
     let (done, stopped) = crate::outbox::send_due(a).await;
     if done.is_empty() && stopped.is_none() {
         return;
@@ -500,8 +496,6 @@ fn start_account(app: &AppHandle, state: &AppState, a: Arc<Active>) {
     stop_account(state, &email);
     lock(&state.accounts).push(a.clone());
     let _ = crate::pim_sync::clear_errors(&a);
-    // Aplikasi sempat ditutup saat email masih ditunda.
-    wake_held(app, &a);
     let tasks = vec![
         tauri::async_runtime::spawn(timer_loop(app.clone(), a.clone())),
         tauri::async_runtime::spawn(reminder_loop(app.clone(), a.clone())),
@@ -776,6 +770,7 @@ pub async fn sync_now(app: AppHandle, state: State<'_, AppState>, account: Optio
     let a = owner(&state, account)?;
     // Tugas dan catatan yang tadinya ditolak server dicoba lagi.
     crate::pim_sync::clear_errors(&a)?;
+    send_soon(&app, &a);
     refresh(&app, &a).await;
     Ok(())
 }
@@ -912,7 +907,6 @@ pub fn send_email(app: AppHandle, state: State<'_, AppState>, account: Option<St
     }
     let id = ops::queue_send(&a.db.lock().unwrap_or_else(|p| p.into_inner()), &a.account.email, message)?;
     let _ = app.emit("changed", ());
-    wake_held(&app, &a);
     kick(&app, a);
     Ok(id)
 }
@@ -941,8 +935,7 @@ pub fn outbox_action(app: AppHandle, state: State<'_, AppState>, account: Option
     }
     let _ = app.emit("changed", ());
     if retry {
-        let (app, a) = (app.clone(), a.clone());
-        tauri::async_runtime::spawn(async move { send_scheduled(&app, &a).await });
+        send_soon(&app, &a);
     }
     kick(&app, a);
     Ok(())
@@ -967,6 +960,7 @@ pub fn outbox_send_now(app: AppHandle, state: State<'_, AppState>, account: Opti
     let a = owner(&state, account)?;
     crate::outbox::send_now(&a.db.lock().unwrap_or_else(|p| p.into_inner()), id)?;
     let _ = app.emit("changed", ());
+    send_soon(&app, &a);
     kick(&app, a);
     Ok(())
 }
@@ -1661,6 +1655,7 @@ pub fn label_apply(app: AppHandle, state: State<'_, AppState>, account: Option<S
 pub fn snooze(app: AppHandle, state: State<'_, AppState>, account: Option<String>, ids: Vec<String>, until: Option<String>) -> Result<Vec<crate::snooze::Before>, String> {
     let a = owner(&state, account)?;
     let before = crate::snooze::set(&a_db(&a), &ids, until.as_deref(), chrono::Utc::now())?;
+    a.snooze_wake.notify_one();
     snooze_changed(&app);
     Ok(before)
 }
@@ -1669,6 +1664,7 @@ pub fn snooze(app: AppHandle, state: State<'_, AppState>, account: Option<String
 pub fn snooze_undo(app: AppHandle, state: State<'_, AppState>, account: Option<String>, before: Vec<crate::snooze::Before>) -> Result<(), String> {
     let a = owner(&state, account)?;
     crate::snooze::restore(&a_db(&a), &before)?;
+    a.snooze_wake.notify_one();
     snooze_changed(&app);
     Ok(())
 }
@@ -2121,7 +2117,8 @@ async fn reminder_loop(app: AppHandle, a: Arc<Active>) {
         check_reminders(&app, &a, last, now);
         check_snoozed(&app, &a, now);
         last = now;
-        tokio::time::sleep(Duration::from_secs(30)).await;
+        let wait = crate::snooze::next_check(&a_db(&a), chrono::Utc::now(), Duration::from_secs(30));
+        let _ = tokio::time::timeout(wait, a.snooze_wake.notified()).await;
     }
 }
 
@@ -3604,6 +3601,24 @@ mod tests {
 #[tauri::command]
 pub fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// Izin notifikasi dari sistem operasi, lihat `mac_notify::permission`. `None` bila tidak bisa diketahui.
+/// `ask`: tampilkan pertanyaan izin kalau belum pernah dijawab.
+#[tauri::command]
+pub async fn notification_permission(ask: bool) -> Option<&'static str> {
+    #[cfg(target_os = "macos")]
+    {
+        if ask {
+            crate::mac_notify::ask();
+        }
+        crate::mac_notify::permission().await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = ask;
+        None
+    }
 }
 
 /// Membuka halaman notifikasi di pengaturan sistem. Alamat ini tetap, bukan dari UI.

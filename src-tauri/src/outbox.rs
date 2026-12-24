@@ -1,4 +1,4 @@
-//! Kirim terjadwal: kapan antrean perlu dibangunkan, dan penjaga supaya tidak terkirim dua kali.
+//! Email keluar: kapan antrean perlu dibangunkan, dan penjaga supaya tidak terkirim dua kali.
 use crate::account::Active;
 use crate::jmap::Error;
 use crate::store::{Op, Store};
@@ -25,7 +25,7 @@ pub fn send_time(text: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, String
     Ok(at.to_utc())
 }
 
-/// Mencatat email terjadwal yang sudah dicoba, supaya antrean dibangunkan tepat waktu dan tidak terus-menerus.
+/// Mencatat email yang sudah dicoba, supaya antrean dibangunkan tepat waktu dan tidak terus-menerus.
 #[derive(Default)]
 pub struct Watch {
     tried: HashMap<i64, DateTime<Utc>>,
@@ -33,11 +33,11 @@ pub struct Watch {
 
 impl Watch {
     /// (ada yang harus dikirim sekarang, lama tidur sampai pengecekan berikutnya)
-    pub fn check(&mut self, scheduled: &[(i64, DateTime<Utc>)], now: DateTime<Utc>) -> (bool, Duration) {
-        self.tried.retain(|id, _| scheduled.iter().any(|(s, _)| s == id));
+    pub fn check(&mut self, pending: &[(i64, DateTime<Utc>)], now: DateTime<Utc>) -> (bool, Duration) {
+        self.tried.retain(|id, _| pending.iter().any(|(s, _)| s == id));
         let mut go = false;
         let mut wait = TICK;
-        for (id, at) in scheduled {
+        for (id, at) in pending {
             if let Ok(left) = (*at - now).to_std() {
                 if !left.is_zero() {
                     wait = wait.min(left + Duration::from_millis(100));
@@ -75,19 +75,21 @@ pub fn is_scheduled(op: &Op) -> bool {
     op.payload["sendAt"].is_string()
 }
 
-/// Hasil satu email terjadwal, untuk notifikasi.
+/// Hasil satu email. Yang terjadwal diberitahukan lewat notifikasi.
 pub struct Outcome {
+    pub scheduled: bool,
     pub to: String,
     pub subject: String,
     pub error: Option<String>,
 }
 
-/// Judul dan isi notifikasi.
+/// Judul dan isi notifikasi untuk email terjadwal.
 pub fn notice(list: &[Outcome]) -> Option<(String, String)> {
     use crate::lang::tr;
     let title = |failed: bool| if failed { tr("Email terjadwal gagal terkirim", "Scheduled email was not sent") } else { tr("Email terjadwal terkirim", "Scheduled email sent") };
+    let list: Vec<&Outcome> = list.iter().filter(|o| o.scheduled).collect();
     let failed = list.iter().filter(|o| o.error.is_some()).count();
-    match list {
+    match list[..] {
         [] => None,
         [o] => {
             let subject = if o.subject.trim().is_empty() { tr("(tanpa subjek)", "(no subject)") } else { &o.subject };
@@ -97,35 +99,39 @@ pub fn notice(list: &[Outcome]) -> Option<(String, String)> {
     }
 }
 
-/// Email terjadwal yang waktunya sudah tiba.
-fn due(st: &Store) -> Result<Vec<Op>, String> {
-    Ok(st.ops()?.into_iter().filter(|o| o.kind == "send" && is_scheduled(o) && o.error.is_none() && crate::ops::held_for(o).is_none()).collect())
+/// Email yang boleh dikirim sekarang. Yang masih ditahan, dibatalkan, atau ditolak menunggu.
+pub(crate) fn due(st: &Store) -> Result<Vec<Op>, String> {
+    Ok(st.ops()?.into_iter().filter(|o| o.kind == "send" && o.error.is_none() && crate::ops::held_for(o).is_none()).collect())
 }
 
-/// Kirim email terjadwal yang sudah waktunya, tanpa menunggu sinkron yang sedang berjalan.
-/// Galat koneksi menghentikan putaran ini; sisanya dicoba lagi oleh `outbox_loop`.
+/// Kirim email yang sudah waktunya, tanpa menunggu sinkron yang sedang berjalan. Satu-satunya pengirim email.
 pub async fn send_due(a: &Active) -> (Vec<Outcome>, Option<Error>) {
     let _one = a.sending.lock().await;
+    run_due(&a.db, |op| send_one(a, op)).await
+}
+
+/// Galat koneksi menghentikan putaran ini; sisanya dicoba lagi oleh `outbox_loop`.
+pub async fn run_due<F: Future<Output = Result<(), Error>>>(store: &Db, send: impl Fn(Op) -> F) -> (Vec<Outcome>, Option<Error>) {
     let mut out = Vec::new();
     let run = async {
-        let ids: Vec<i64> = due(&db(&a.db))?.iter().map(|o| o.id).collect();
+        let ids: Vec<i64> = due(&db(store))?.iter().map(|o| o.id).collect();
         for id in ids {
             // Bisa sudah dibuang selama email sebelumnya dikirim.
-            let Some(op) = due(&db(&a.db))?.into_iter().find(|o| o.id == id) else { continue };
-            let result = send_one(a, &op).await;
+            let Some(op) = due(&db(store))?.into_iter().find(|o| o.id == id) else { continue };
+            let result = send(op.clone()).await;
             let error = match result {
                 Ok(()) => {
-                    db(&a.db).delete_op(op.id)?;
+                    db(store).delete_op(op.id)?;
                     None
                 }
                 Err(Error::Rejected(m)) => {
-                    db(&a.db).set_op_error(op.id, &m)?;
+                    db(store).set_op_error(op.id, &m)?;
                     Some(m)
                 }
                 Err(other) => return Err(other),
             };
             let text = |k: &str| op.payload[k].as_str().unwrap_or_default().to_string();
-            out.push(Outcome { to: text("to"), subject: text("subject"), error });
+            out.push(Outcome { scheduled: is_scheduled(&op), to: text("to"), subject: text("subject"), error });
         }
         Ok(())
     };
@@ -133,7 +139,8 @@ pub async fn send_due(a: &Active) -> (Vec<Outcome>, Option<Error>) {
     (out, stopped)
 }
 
-async fn send_one(a: &Active, op: &Op) -> Result<(), Error> {
+async fn send_one(a: &Active, op: Op) -> Result<(), Error> {
+    let op = &op;
     let Some(conf) = a.mail() else { return crate::ops::execute(&a.session().await?, &a.db, op).await };
     if a.is_ews() {
         return crate::ews::send_queued(&a.ews()?, &a.db, op).await;
@@ -223,7 +230,7 @@ pub fn end<T>(store: &Db, op: &Op, result: &Result<T, Error>) -> Result<(), Erro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ops::{cancel_send, queue_send, ready, Outgoing};
+    use crate::ops::{cancel_send, queue_send, Outgoing};
     use std::sync::Mutex;
 
     fn at(text: &str) -> DateTime<Utc> {
@@ -244,7 +251,7 @@ mod tests {
         st.set_op_payload(id, &p).unwrap();
     }
     fn ids(st: &Store) -> Vec<i64> {
-        ready(st).unwrap().iter().map(|o| o.id).collect()
+        due(st).unwrap().iter().map(|o| o.id).collect()
     }
 
     #[test]
@@ -270,12 +277,12 @@ mod tests {
         };
         let st = Store::open(&path).unwrap();
         assert_eq!(ids(&st), [b]);
-        assert_eq!(st.scheduled_sends().unwrap().iter().map(|s| s.0).collect::<Vec<_>>(), [a]);
+        assert_eq!(st.pending_sends().unwrap().iter().map(|s| s.0).collect::<Vec<_>>(), [a, b]);
         // Aplikasi tertutup saat waktunya lewat: langsung boleh dikirim.
         expire(&st, a);
-        assert_eq!(ids(&st), [b], "email terjadwal tidak lewat antrean sinkron");
-        assert_eq!(due(&st).unwrap().iter().map(|o| o.id).collect::<Vec<_>>(), [a]);
-        assert!(Watch::default().check(&st.scheduled_sends().unwrap(), Utc::now()).0);
+        assert_eq!(ids(&st), [a, b]);
+        assert!(crate::ops::ready(&st).unwrap().is_empty(), "email tidak lewat antrean sinkron");
+        assert!(Watch::default().check(&st.pending_sends().unwrap(), Utc::now()).0);
     }
 
     #[test]
@@ -285,8 +292,8 @@ mod tests {
         let back = cancel_send(&st, id).unwrap();
         assert!(back["sendAt"].is_string());
         expire(&st, id);
-        assert!(ids(&st).is_empty() && due(&st).unwrap().is_empty());
-        assert!(st.scheduled_sends().unwrap().is_empty());
+        assert!(ids(&st).is_empty());
+        assert!(st.pending_sends().unwrap().is_empty());
     }
 
     #[test]
@@ -314,11 +321,30 @@ mod tests {
     fn isi_notifikasi() {
         let _g = crate::lang::TEST_LOCK.lock().unwrap();
         crate::lang::set("id");
-        let o = |error: Option<&str>| Outcome { to: "budi@x.test".into(), subject: "Laporan".into(), error: error.map(str::to_string) };
+        let o = |error: Option<&str>| Outcome { scheduled: true, to: "budi@x.test".into(), subject: "Laporan".into(), error: error.map(str::to_string) };
         assert!(notice(&[]).is_none());
         assert_eq!(notice(&[o(None)]).unwrap(), ("Email terjadwal terkirim".into(), "Laporan\nKepada: budi@x.test".into()));
         assert_eq!(notice(&[o(Some("x"))]).unwrap().0, "Email terjadwal gagal terkirim");
         assert_eq!(notice(&[o(None), o(Some("x"))]).unwrap().1, "1 dari 2 email");
+        assert!(notice(&[Outcome { scheduled: false, ..o(None) }]).is_none(), "email biasa tanpa notifikasi");
+    }
+
+    #[tokio::test]
+    async fn ditolak_ditandai_dan_putus_koneksi_menghentikan_putaran() {
+        let db: Db = Mutex::new(Store::memory().unwrap());
+        let ids: Vec<i64> = ["tolak", "ok", "putus", "sisa"].iter().map(|s| queue_send(&db.lock().unwrap(), "uji@x.test", Outgoing { hold_seconds: 0, ..mail(s, None) }).unwrap()).collect();
+        let (done, stopped) = run_due(&db, |op| async move {
+            match op.payload["subject"].as_str().unwrap() {
+                "tolak" => Err(Error::Rejected("ditolak".into())),
+                "ok" => Ok(()),
+                "putus" => Err(Error::Offline("putus".into())),
+                _ => panic!("tidak boleh dicoba setelah koneksi putus"),
+            }
+        }).await;
+        assert!(matches!(stopped, Some(Error::Offline(_))));
+        assert_eq!(done.iter().map(|o| o.error.is_some()).collect::<Vec<_>>(), [true, false]);
+        let left: Vec<(i64, bool)> = db.lock().unwrap().ops().unwrap().iter().map(|o| (o.id, o.error.is_some())).collect();
+        assert_eq!(left, [(ids[0], true), (ids[2], false), (ids[3], false)]);
     }
 
     #[test]

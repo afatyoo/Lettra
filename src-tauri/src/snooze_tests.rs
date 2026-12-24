@@ -150,3 +150,18 @@ fn dipindah_atau_dihapus_di_tempat_lain_tidak_kembali() {
     assert!(wake(&mut st, due, true).unwrap().is_empty());
     assert!(st.snooze_rows().unwrap().is_empty() && st.ops().unwrap().is_empty());
 }
+
+#[test]
+fn dicek_tepat_saat_waktunya_habis() {
+    let st = Store::memory().unwrap();
+    let now = DateTime::parse_from_rfc3339("2026-12-24T01:00:00Z").unwrap().to_utc();
+    let max = std::time::Duration::from_secs(30);
+    assert_eq!(next_check(&st, now, max), max);
+    let put = |id: &str, until: &str, returned| st.snooze_put(&Row { email_id: id.into(), print: id.into(), until: until.into(), returned }).unwrap();
+    put("lewat", "2026-12-24T00:59:00Z", false);
+    put("kembali", "2026-12-24T01:00:02Z", true);
+    put("jauh", "2026-12-24T09:00:00Z", false);
+    assert_eq!(next_check(&st, now, max), max, "yang sudah lewat atau kembali tidak membuat putaran tanpa jeda");
+    put("dekat", "2026-12-24T01:00:07Z", false);
+    assert_eq!(next_check(&st, now, max), std::time::Duration::from_millis(7050));
+}

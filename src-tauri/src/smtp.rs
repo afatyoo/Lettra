@@ -313,7 +313,8 @@ mod tests {
             // Diantrekan dua kali, seperti pengiriman yang diulang setelah jawabannya hilang.
             for _ in 0..2 {
                 a.db.lock().unwrap().push_op("send", &payload).unwrap();
-                assert_eq!(crate::imap::flush(&mut s, &a.db, a.mail().unwrap(), &a.password().unwrap()).await.unwrap(), Vec::<String>::new());
+                let (done, stopped) = crate::outbox::send_due(&a).await;
+                assert!(stopped.is_none() && done.len() == 1 && done[0].error.is_none());
             }
             let sent = a.db.lock().unwrap().mailbox_by_role("sent").unwrap().unwrap().id;
             let count = async |s: &mut ImapSession, folder: &str| {

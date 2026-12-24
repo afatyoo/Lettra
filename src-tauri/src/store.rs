@@ -357,6 +357,11 @@ impl Store {
         rows.collect::<std::result::Result<_, _>>().map_err(e)
     }
 
+    /// Waktu kembali terdekat setelah `now`.
+    pub fn snooze_next(&self, now: &str) -> Result<Option<String>> {
+        self.db.query_row("SELECT min(until) FROM snoozed WHERE returned=0 AND until > ?1", [now], |r| r.get(0)).map_err(e)
+    }
+
     pub fn snooze_put(&self, r: &crate::snooze::Row) -> Result<()> {
         self.db.execute("INSERT OR REPLACE INTO snoozed VALUES(?1, ?2, ?3, ?4)", params![r.email_id, r.print, r.until, r.returned]).map(|_| ()).map_err(e)
     }
@@ -654,9 +659,9 @@ impl Store {
         Ok(out)
     }
 
-    /// Email terjadwal yang menunggu waktunya (id, waktu kirim), tanpa memuat isi dan lampirannya.
-    pub fn scheduled_sends(&self) -> Result<Vec<(i64, chrono::DateTime<chrono::Utc>)>> {
-        let mut stmt = self.db.prepare("SELECT id, json_extract(payload, '$.sendAt') FROM ops WHERE kind='send' AND error IS NULL AND json_extract(payload, '$.sendAt') IS NOT NULL").map_err(e)?;
+    /// Email yang belum terkirim (id, waktu boleh dikirim), tanpa memuat isi dan lampirannya.
+    pub fn pending_sends(&self) -> Result<Vec<(i64, chrono::DateTime<chrono::Utc>)>> {
+        let mut stmt = self.db.prepare("SELECT id, coalesce(json_extract(payload, '$.sendAfter'), '1970-01-01T00:00:00Z') FROM ops WHERE kind='send' AND error IS NULL").map_err(e)?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).map_err(e)?;
         let mut out = Vec::new();
         for row in rows {

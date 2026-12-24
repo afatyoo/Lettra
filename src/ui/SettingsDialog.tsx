@@ -12,6 +12,7 @@ import { checkForUpdate, inDesktopApp, type AvailableUpdate } from "../updater";
 import { getLang, setLang, t, useLang, type Lang } from "../i18n";
 
 import { DavSettings } from "./DavSettings";
+import { NotificationStatus } from "./NotificationStatus";
 
 export type SettingsSection = Section;
 type Section = "aturan" | "impor" | "penyimpanan" | "umum" | "akun" | "tanda-tangan" | "template" | "mengirim" | "libur" | "privasi" | "notifikasi" | "tentang";
@@ -737,6 +738,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
               <h3>{t("Notifikasi")}</h3>
               <p className="note">{t("Lettra menampilkan notifikasi untuk email baru di Kotak Masuk. Izin notifikasi diatur oleh sistem operasi, bukan oleh aplikasi ini.")}</p>
               {error && <p className="error" role="alert">{error}</p>}
+              <NotificationStatus backend={backend} />
               <button className="btn-line inline" disabled={!backend.live} aria-describedby={backend.live ? undefined : "notif-demo"}
                 onClick={() => backend.openNotificationSettings().catch((e) => setError(String(e)))}>
                 {t("Buka pengaturan notifikasi")}

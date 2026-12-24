@@ -812,8 +812,7 @@ fn prune_found(st: &Store, folder: &str, uv: u32, from: u32) -> Result<(), Error
 
 /// Kirim antrean aksi ke server IMAP, dengan aturan yang sama dengan `ops::flush`:
 /// aksi yang tertimpa dibuang, aksi yang ditolak dibatalkan dan dilaporkan.
-/// Email keluar (`send`) dikirim lewat SMTP oleh `smtp::send_queued`.
-pub async fn flush(s: &mut ImapSession, store: &Db, conf: &MailConf, password: &str) -> Result<Vec<String>, Error> {
+pub async fn flush(s: &mut ImapSession, store: &Db) -> Result<Vec<String>, Error> {
     let mut queued = crate::ops::ready(&db(store))?;
     if queued.is_empty() {
         return Ok(Vec::new());
@@ -851,9 +850,7 @@ pub async fn flush(s: &mut ImapSession, store: &Db, conf: &MailConf, password: &
             continue;
         }
         let id = op.payload["id"].as_str().unwrap_or_default().to_string();
-        let result = if op.kind == "send" {
-            crate::smtp::send_queued(s, store, conf, password, &op).await
-        } else if crate::ops::EMAIL_KINDS.contains(&op.kind.as_str()) {
+        let result = if crate::ops::EMAIL_KINDS.contains(&op.kind.as_str()) {
             execute(s, &caps, &op).await
         } else {
             Err(Error::Rejected("Tidak tersedia untuk akun IMAP".into()))
@@ -861,13 +858,8 @@ pub async fn flush(s: &mut ImapSession, store: &Db, conf: &MailConf, password: &
         match result {
             Ok(()) => db(store).delete_op(op.id)?,
             Err(Error::Rejected(m)) => {
-                if op.kind == "send" {
-                    problems.push(m.clone());
-                    db(store).set_op_error(op.id, &m)?;
-                } else {
-                    problems.push(format!("Perubahan pada \"{}\" ditolak server: {m}", crate::ops::subject_of(store, &id)));
-                    db(store).delete_op(op.id)?;
-                }
+                problems.push(format!("Perubahan pada \"{}\" ditolak server: {m}", crate::ops::subject_of(store, &id)));
+                db(store).delete_op(op.id)?;
             }
             Err(other) => return Err(other),
         }
