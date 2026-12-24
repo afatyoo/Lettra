@@ -2369,11 +2369,20 @@ fn imap_can(a: &Active, kind: &str) -> Result<(), String> {
     }
 }
 
+/// Satu kejadian hanya bisa dipisah dari seri yang sudah ada di server.
+fn unsent_part(id: &str) -> Result<(), String> {
+    if id.starts_with("local-") && id.contains('#') {
+        return Err("Acara ini belum sampai ke server. Coba lagi setelah tersinkron".into());
+    }
+    Ok(())
+}
+
 /// Simpan kontak atau acara lewat antrean: terapkan di cache dulu, kirim saat tersambung.
 /// Mengubah item yang masih sementara memperbarui antrean pembuatannya, bukan menambah aksi baru.
 pub(crate) fn queue_save(a: &Active, kind: &str, input: Value) -> Result<String, String> {
     imap_can(a, kind)?;
     let given = input["id"].as_str().unwrap_or_default().to_string();
+    unsent_part(&given)?;
     let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
     if given.starts_with("local-") {
         let op = db
@@ -2426,6 +2435,7 @@ pub(crate) fn queue_save(a: &Active, kind: &str, input: Value) -> Result<String,
 /// Hapus lewat antrean. Item sementara cukup dibuang dari antrean dan cache.
 pub(crate) fn queue_delete(a: &Active, save_kind: &str, delete_kind: &str, payload: Value) -> Result<(), String> {
     imap_can(a, delete_kind)?;
+    unsent_part(payload["id"].as_str().unwrap_or_default())?;
     let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
     let id = payload["id"].as_str().unwrap_or_default();
     if id.starts_with("local-") {

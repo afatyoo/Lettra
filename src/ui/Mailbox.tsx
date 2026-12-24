@@ -804,6 +804,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   const searched = parseSearch(query);
   const inboxes = parts.flatMap((p) => p.folders.filter((f) => f.role === "inbox"));
   const heads = view.snoozed ? [] : view.unified ? inboxes : current ? [current] : [];
+  const headTotal = heads.reduce((n, f) => n + f.total, 0);
   const headUnread = heads.reduce((n, f) => n + f.unread, 0);
   // Akun yang dipilih memakai angka foldernya sendiri, karena itu yang paling cepat berubah.
   const allUnread = view.unified && parts.length ? inboxes.reduce((n, f) => n + f.unread, 0)
@@ -1021,7 +1022,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
         <div className="list-head">
           <div>
             <h2>{title}</h2>
-            {!query && heads.length > 0 && <small>{heads.reduce((n, f) => n + f.total, 0)} {" "}{t("pesan ·")}{" "}{headUnread} {" "}{t("belum dibaca")}</small>}
+            {!query && heads.length > 0 && <small>{headTotal === 1 ? t("1 pesan ·") : <>{headTotal} {t("pesan ·")}</>}{" "}{headUnread} {" "}{t("belum dibaca")}</small>}
           </div>
           <select className="select" value={filter} onChange={(e) => setFilter(e.target.value as "all" | "unread")} aria-label={t("Filter")}>
             <option value="all">{t("Semua")}</option>

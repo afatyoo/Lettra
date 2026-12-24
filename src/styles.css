@@ -154,11 +154,12 @@ input, textarea { font: inherit; color: inherit; }
 .avatar { border-radius: 50%; display: grid; place-items: center; font-weight: 600; font-size: 12px; flex: none; }
 .reader-scroll { overflow-y: auto; flex: 1; padding: 22px 28px 40px; display: flex; flex-direction: column; }
 .reader-scroll > * { flex: none; }
-.sender { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 18px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
-.sender-main { flex: 1; min-width: 0; }
+.sender { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 12px; margin-bottom: 18px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+/* Kolom sempit: tombol turun ke baris sendiri supaya nama dan tanggal tetap utuh. */
+.sender-main { flex: 1 1 min(230px, calc(100% - 52px)); min-width: 0; }
 .sender-main b { font-size: 14px; }
 .sender-main div { color: var(--text-3); font-size: 12px; margin-top: 2px; }
-.sender-side { display: flex; align-items: center; gap: 2px; color: var(--text-2); }
+.sender-side { display: flex; align-items: center; gap: 2px; margin-left: auto; color: var(--text-2); }
 .subject { font-size: 20px; font-weight: 600; letter-spacing: -0.01em; margin: 0 0 16px; }
 .attachments { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 18px; }
 .attachment { display: flex; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; text-align: left; }
@@ -700,11 +701,12 @@ input, textarea { font: inherit; color: inherit; }
 .card.unread .card-subject { color: var(--text); }
 
 /* Kepala email */
-.sender-name { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.sender-name { display: flex; align-items: baseline; gap: 0 6px; flex-wrap: wrap; }
+.sender-name > * { min-width: 0; overflow-wrap: anywhere; }
 .sender-name b { font-size: 14px; color: var(--text); }
 .sender-name span { color: var(--text-3); font-size: 12px; }
 .sender-to { color: var(--text-2); font-size: 12px; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sender-main time { display: block; color: var(--text-3); font-size: 12px; margin-top: 2px; }
+.sender-main time { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-3); font-size: 12px; margin-top: 2px; }
 .sender-side .icon-btn { width: 32px; height: 32px; border-radius: 8px; color: var(--text-2); }
 .sender-side .icon-btn:hover, .sender-side .icon-btn.on:not(.star) { background: var(--hover); color: var(--text); }
 .sender-side .star.on { color: var(--star); }

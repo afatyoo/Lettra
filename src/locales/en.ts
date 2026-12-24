@@ -676,6 +676,7 @@ export const en: Record<string, string> = {
   "lagi": "more",
   "mengandung": "contains",
   "pesan ·": "messages ·",
+  "1 pesan ·": "1 message ·",
   "sama dengan": "is",
   "Syarat: {n}": "Conditions: {n}",
   "tanpa email": "no email",
@@ -847,4 +848,10 @@ export const en: Record<string, string> = {
   "Cara enkripsi dan tanda tangan": "Encryption and signing method",
   "Enkripsi email ini": "Encrypt this email",
   "Dienkripsi": "Encrypted",
+  "Ubah yang mana?": "Edit which one?",
+  "Hapus yang mana?": "Delete which one?",
+  "Kejadian ini saja": "Only this event",
+  "Seluruh seri": "The whole series",
+  "Hapus kejadian ini saja?": "Delete only this event?",
+  "Hapus seluruh seri?": "Delete the whole series?",
 };

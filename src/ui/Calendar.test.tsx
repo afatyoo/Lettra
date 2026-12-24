@@ -492,6 +492,65 @@ describe("Calendar", () => {
     expect(screen.queryAllByRole("button", { name: "Hapus tanpa mengabari" })).toHaveLength(n);
   });
 
+  describe("acara berulang di akun IMAP", () => {
+    const o = { ...occurrence("Standup", new Date(Date.now() + 86400000), 9), recurring: true, localStart: "2027-01-06T09:00:00" };
+    const ev = { id: o.eventId, calendarId: "cal1", title: "Standup", description: "Isi", location: "", start: "2027-01-04T09:00:00", timeZone: "Asia/Jakarta", duration: "PT30M", allDay: false, rules: [{ frequency: "daily", interval: 1, count: 5, until: null, byDay: [], nth: null }], excluded: [], overrides: null } as unknown as CalendarEvent;
+    async function buka(invites: boolean | null = false, item = o) {
+      const b = setup([item], { getEvent: vi.fn(async () => ev) });
+      cleanup();
+      render(<Calendar backend={b} invites={invites} />);
+      fireEvent.click((await screen.findAllByText("Standup"))[0]);
+      await screen.findByText("Isi");
+      return b;
+    }
+    const klik = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
+
+    it("mengubah kejadian ini saja", async () => {
+      const b = await buka();
+      klik("Ubah");
+      klik("Kejadian ini saja");
+      await screen.findByRole("dialog", { name: "Ubah acara" });
+      expect((screen.getByLabelText("Mulai") as HTMLInputElement).value).toBe("2027-01-06");
+      expect(screen.queryByLabelText("Ulangi")).toBeNull();
+      fireEvent.change(screen.getByLabelText("Jam mulai"), { target: { value: "09:15" } });
+      klik("Simpan");
+      await waitFor(() => expect(b.saveEvent).toHaveBeenCalledTimes(1));
+      expect((b.saveEvent as ReturnType<typeof vi.fn>).mock.calls[0][0]).toMatchObject({ id: `${o.eventId}#2027-01-06T09:00:00`, start: "2027-01-06T09:15:00", duration: "PT15M", repeat: "none" });
+    });
+
+    it("mengubah seluruh seri tetap memakai awal seri", async () => {
+      const b = await buka();
+      klik("Ubah");
+      klik("Seluruh seri");
+      await screen.findByRole("dialog", { name: "Ubah acara" });
+      fireEvent.change(screen.getByLabelText("Judul"), { target: { value: "Baru" } });
+      klik("Simpan");
+      await waitFor(() => expect(b.saveEvent).toHaveBeenCalledTimes(1));
+      expect((b.saveEvent as ReturnType<typeof vi.fn>).mock.calls[0][0]).toMatchObject({ id: o.eventId, start: "2027-01-04T09:00:00", recurrence: "keep" });
+    });
+
+    it.each([["Kejadian ini saja", "Hapus kejadian ini saja?", `${o.eventId}#2027-01-06T09:00:00`], ["Seluruh seri", "Hapus seluruh seri?", o.eventId]])("menghapus: %s", async (pilihan, tanya, id) => {
+      const b = await buka();
+      klik(/Hapus$/);
+      klik(pilihan);
+      expect(screen.getByText(tanya)).toBeTruthy();
+      expect(b.deleteEvent).not.toHaveBeenCalled();
+      klik("Ya, hapus");
+      await waitFor(() => expect(b.deleteEvent).toHaveBeenCalledWith(id, false));
+    });
+
+    it("tanpa pilihan di protokol lain dan pada seri yang belum terkirim", async () => {
+      await buka(null);
+      expect(screen.getByText("Perubahan berlaku untuk seluruh seri.")).toBeTruthy();
+      klik("Ubah");
+      expect(screen.queryByText("Ubah yang mana?")).toBeNull();
+      cleanup();
+      await buka(true, { ...o, eventId: "local-1" });
+      klik("Ubah");
+      expect(screen.queryByText("Ubah yang mana?")).toBeNull();
+    });
+  });
+
   it("server tanpa undangan: peserta terkunci dengan penjelasan", async () => {
     const b = setup();
     cleanup();

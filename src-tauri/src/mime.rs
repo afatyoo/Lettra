@@ -1,7 +1,7 @@
 //! Mengurai email mentah (RFC 5322/MIME) dari IMAP dan POP3 menjadi bentuk cache yang sama
 //! dengan JMAP: `Email` untuk daftar dan `Body` untuk isi.
 use crate::store::{Attachment, Body, Email};
-use mail_parser::{Address, HeaderValue, Message, MessageParser, MimeHeaders};
+use mail_parser::{Address, HeaderValue, Message, MessageParser, MessagePart, MimeHeaders};
 
 fn addr_list(a: Option<&Address>) -> Vec<(String, String)> {
     let Some(a) = a else { return Vec::new() };
@@ -38,8 +38,21 @@ pub fn thread_key(msg: &Message, fallback: &str) -> String {
     format!("t:{}", root.unwrap_or_else(|| fallback.to_string()).trim_matches(|c| c == '<' || c == '>'))
 }
 
+/// Bungkus enkripsi dan tanda tangan bukan lampiran yang dikirim orang. Begitu juga bagian multipart,
+/// yang terhitung lampiran saat hanya kepala emailnya yang ada.
+fn is_wrapper(p: &MessagePart) -> bool {
+    p.content_type().is_some_and(|c| {
+        let kind = c.subtype().unwrap_or_default().to_ascii_lowercase();
+        c.ctype().eq_ignore_ascii_case("multipart") || c.ctype().eq_ignore_ascii_case("application") && ["pgp-signature", "pgp-encrypted", "pkcs7-signature", "x-pkcs7-signature", "pkcs7-mime", "x-pkcs7-mime"].contains(&kind.as_str())
+    })
+}
+
 fn has_attachment(msg: &Message) -> bool {
-    if msg.attachment_count() > 0 {
+    // Isi email terenkripsi: ada tidaknya lampiran baru diketahui setelah dibuka.
+    if msg.content_type().is_some_and(|c| c.ctype().eq_ignore_ascii_case("multipart") && c.subtype().is_some_and(|s| s.eq_ignore_ascii_case("encrypted"))) {
+        return false;
+    }
+    if msg.attachments().any(|p| !is_wrapper(p)) {
         return true;
     }
     // Hanya header: multipart/mixed hampir selalu berarti ada lampiran.
@@ -170,6 +183,20 @@ mod tests {
         assert!(m.unread && m.flagged && m.has_attachment);
         assert_eq!(m.preview, "Halo semua, rapat besok.");
         assert_eq!(m.mailbox_ids, ["INBOX"]);
+    }
+
+    #[test]
+    fn tanda_tangan_dan_enkripsi_bukan_lampiran() {
+        let has = |body: &str| {
+            let raw = format!("From: a@contoh.test\r\nMIME-Version: 1.0\r\n{}", body.replace('\n', "\r\n"));
+            let head = format!("{}\r\n\r\n", raw.split("\r\n\r\n").next().unwrap());
+            (email_from(raw.as_bytes(), "x", "INBOX", "", 0, vec![]).has_attachment, email_from(head.as_bytes(), "x", "INBOX", "", 0, vec![]).has_attachment)
+        };
+        let signed = |inner: &str| format!("Content-Type: multipart/signed; protocol=\"application/pgp-signature\"; boundary=b\n\n--b\n{inner}\n--b\nContent-Type: application/pgp-signature; name=\"signature.asc\"\nContent-Disposition: attachment; filename=\"signature.asc\"\n\nx\n--b--\n");
+        assert_eq!(has(&signed("Content-Type: text/plain\n\nHalo")), (false, false));
+        assert!(has(&signed("Content-Type: multipart/mixed; boundary=c\n\n--c\nContent-Type: text/plain\n\nHalo\n--c\nContent-Type: application/pdf; name=a.pdf\nContent-Disposition: attachment; filename=a.pdf\n\nx\n--c--")).0);
+        assert_eq!(has("Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=b\n\n--b\nContent-Type: application/pgp-encrypted\n\nVersion: 1\n--b\nContent-Type: application/octet-stream; name=encrypted.asc\n\nx\n--b--\n"), (false, false));
+        assert_eq!(has("Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name=smime.p7m\nContent-Disposition: attachment; filename=smime.p7m\n\nx"), (false, false));
     }
 
     #[test]

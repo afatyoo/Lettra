@@ -379,6 +379,8 @@ export const RUST_EN: [string, string][] = [
   ["Bcc tidak bisa dipakai bersama enkripsi, karena penerima lain bisa melihat bahwa email ini juga dienkripsi untuknya", "Bcc cannot be used with encryption, because the other recipients could see that the email was also encrypted for that person"],
   ["Tanda tangan ini memakai cara lama yang tidak aman lagi", "This signature uses an old method that is no longer safe"],
   ["Sertifikat pengirim sudah kedaluwarsa", "The sender's certificate has expired"],
+  ["Kejadian ini sudah tidak ada. Muat ulang kalendernya", "This event no longer exists. Reload the calendar"],
+  ["Acara ini belum sampai ke server. Coba lagi setelah tersinkron", "This event has not reached the server yet. Try again after it syncs"],
 ];
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

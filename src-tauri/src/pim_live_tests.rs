@@ -1006,6 +1006,31 @@ async fn pim_live_dav_acara() {
     let want = ["2027-01-05T04:00:00Z Seri", "2027-01-07T04:00:00Z Seri", "2027-01-08T04:00:00Z Seri"];
     assert_eq!((starts(&a), starts(&other)), (want.map(String::from).to_vec(), want.map(String::from).to_vec()));
 
+    // Kejadian yang belum pernah dipisah: satu diubah dan satu dihapus sebelum ada yang terkirim.
+    let series = get(&a, "Seri");
+    let part = |key: &str, extra: Value| {
+        let mut v = edited(&series, extra);
+        (v["id"], v["rules"], v["excluded"]) = (json!(format!("{}#{key}", series.id)), json!([]), json!([]));
+        if v["start"] == json!(series.start) { v["start"] = json!(key); }
+        v
+    };
+    save(&a, part("2027-01-07T11:00:00", json!({ "title": format!("Sendiri {stamp}"), "start": "2027-01-07T15:00:00" })));
+    delete(&a, &format!("{}#2027-01-08T11:00:00", series.id));
+    let want = ["2027-01-05T04:00:00Z Seri", "2027-01-07T08:00:00Z Sendiri"];
+    assert_eq!(starts(&a), want, "langsung terlihat sebelum terkirim");
+    ok(&a).await;
+    ok(&other).await;
+    assert_eq!((starts(&a), starts(&other)), (want.map(String::from).to_vec(), want.map(String::from).to_vec()));
+    assert!(get(&other, "Sendiri").series_part && get(&other, "Seri").rules.len() == 1);
+    // Sudah dihapus di perangkat lain sebelum suntingannya sampai.
+    delete(&other, &get(&other, "Sendiri").id);
+    ok(&other).await;
+    save(&a, edited(&get(&a, "Sendiri"), json!({ "location": "x" })));
+    let told = round(&a).await;
+    assert!(told.len() == 1 && told[0].contains("sudah tidak ada"), "{told:?}");
+    ok(&a).await;
+    assert_eq!(starts(&a), want[..1]);
+
     // Seharian dan zona dengan jam musim panas.
     let mut v = base("Libur");
     (v["allDay"], v["start"], v["duration"]) = (json!(true), json!("2027-02-10T00:00:00"), json!("P2D"));

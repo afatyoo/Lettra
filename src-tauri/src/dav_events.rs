@@ -100,9 +100,29 @@ fn can_write(st: &Store, calendar: &str) -> Result<bool, String> {
     Ok(st.calendars()?.iter().any(|c| c.id == calendar && c.can_write))
 }
 
+/// Pisahkan satu kejadian dari serinya di cache. None: sudah terpisah, sudah dihapus, atau serinya tidak ada.
+/// Mengembalikan serinya tanpa kejadian itu, dan kejadian itu sebagai acara sendiri.
+fn part_of(st: &Store, id: &str) -> Result<Option<(Event, Event)>, String> {
+    let Some((base, key)) = id.split_once('#') else { return Ok(None) };
+    if st.event(id)?.is_some() {
+        return Ok(None);
+    }
+    let Some(mut series) = st.event(base)?.filter(|e| !e.excluded.iter().any(|k| k == key)) else { return Ok(None) };
+    series.excluded.push(key.to_string());
+    let part = Event { id: id.to_string(), start: key.to_string(), rules: Vec::new(), rules_partial: false, excluded: Vec::new(), series_part: true, ..series.clone() };
+    Ok(Some((series, part)))
+}
+
 /// Lengkapi isian sebelum masuk antrean: CalDAV mengirim selisihnya, jadi keadaan sebelum disunting ikut disimpan.
 pub fn prepare(st: &mut Store, id: &str, p: &mut Value) -> Result<(), String> {
-    let before = st.event(id)?;
+    let split = part_of(st, id)?;
+    let before = match &split {
+        Some((_, part)) => Some(part.clone()),
+        None => st.event(id)?,
+    };
+    if id.contains('#') && before.is_none() {
+        return Err("Kejadian ini sudah tidak ada. Muat ulang kalendernya".into());
+    }
     let target = p["calendarId"].as_str().unwrap_or_default();
     if !can_write(st, target)? || before.as_ref().is_some_and(|b| !can_write(st, &b.calendar_id).unwrap_or(false)) {
         return Err(READ_ONLY.into());
@@ -115,15 +135,21 @@ pub fn prepare(st: &mut Store, id: &str, p: &mut Value) -> Result<(), String> {
         return Err(NO_INVITES.into());
     }
     p["before"] = serde_json::to_value(before).map_err(|e| e.to_string())?;
+    if let Some((series, part)) = split {
+        st.upsert_events(&[series, part])?;
+    }
     Ok(())
 }
 
 /// Sembunyikan acara yang dihapus, termasuk kejadian seri yang pernah dipindah.
 pub fn hide(st: &mut Store, id: &str) -> Result<(), String> {
-    if let Some(e) = st.event(id)? {
+    if let Some(e) = st.event(id)?.or(st.event(base_of(id))?) {
         if !can_write(st, &e.calendar_id)? {
             return Err(READ_ONLY.into());
         }
+    }
+    if let Some((series, _)) = part_of(st, id)? {
+        return st.upsert_events(&[series]);
     }
     if id.contains('#') { st.delete_events(&[id.to_string()]) } else { drop_paths(st, &HashSet::from([id])) }
 }
@@ -402,6 +428,10 @@ fn settle(st: &mut Store, op: &crate::store::Op, s: &Saved) -> Result<(), String
         if o.kind == "event_delete" && !new.contains('#') {
             drop_paths(st, &HashSet::from([new.as_str()]))?;
         } else {
+            // Kejadian yang belum dipisah di server tetap terpisah di sini.
+            if let Some((series, part)) = part_of(st, &new)? {
+                st.upsert_events(&[series, part])?;
+            }
             crate::ops::apply_local(st, &o.kind, &p)?;
         }
     }

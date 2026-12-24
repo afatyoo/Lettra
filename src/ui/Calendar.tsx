@@ -155,6 +155,9 @@ function dariTeksLokal(local: string): Date {
   return Number.isNaN(d.getTime()) ? new Date() : d;
 }
 
+/** Id satu kejadian yang belum dipisah dari serinya (CalDAV): id seri dan jadwal aslinya. */
+const partId = (o: Occurrence) => `${o.eventId}#${o.localStart}`;
+
 /** Satu kejadian dalam seri bisa punya isi sendiri. */
 function isiKejadian(ev: CalendarEvent, o: Occurrence): string {
   const own = (ev.overrides as Record<string, { description?: unknown }> | null | undefined)?.[o.localStart]?.description;
@@ -196,6 +199,10 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  /** Menunggu pilihan: kejadian ini saja, atau seluruh seri. */
+  const [choose, setChoose] = useState<"edit" | "delete" | null>(null);
+  /** Yang dihapus hanya kejadian yang dibuka. */
+  const [only, setOnly] = useState(false);
   const [addresses, setAddresses] = useState<string[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
   const handled = useRef<number | null>(null);
@@ -355,7 +362,7 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request]);
 
-  async function ubah(occurrence: Occurrence) {
+  async function ubah(occurrence: Occurrence, one = false) {
     // Tanpa rincian, form akan kosong dan menimpa pengulangan, peserta, dan deskripsi.
     let ev = detailEvent;
     if (!ev) {
@@ -370,7 +377,8 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
         setBusy(false);
       }
     }
-    formUbah(occurrence, ev);
+    if (one) formUbah({ ...occurrence, eventId: partId(occurrence) }, { ...ev, id: partId(occurrence), start: occurrence.localStart, rules: [], excluded: [], overrides: null, rulesPartial: false, seriesPart: true });
+    else formUbah(occurrence, ev);
   }
 
   function formUbah(occurrence: Occurrence, ev: CalendarEvent) {
@@ -473,7 +481,7 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
     setBusy(true);
     setError("");
     try {
-      await backend.deleteEvent(occurrence.eventId, notify);
+      await backend.deleteEvent(only ? partId(occurrence) : occurrence.eventId, notify);
       setDetail(null);
       setConfirm(false);
       load();
@@ -510,6 +518,8 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
   function bukaDetail(o: Occurrence) {
     setDetail(o);
     setConfirm(false);
+    setChoose(null);
+    setOnly(false);
     setError("");
   }
 
@@ -521,6 +531,8 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
 
   // Kalender orang lain yang dibagikan bisa hanya untuk dibaca.
   const tetap = readOnly || calendars.find((c) => c.id === detail?.calendarId)?.canWrite === false;
+  // Hanya CalDAV yang bisa memisahkan satu kejadian, dan serinya harus sudah ada di server.
+  const satuan = !!detail?.recurring && invites != null && !detail.eventId.startsWith("local-");
   const undang = !!form && form.canEditAttendees && invites !== false;
 
   return (
@@ -642,20 +654,32 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
             {detailEvent && <EventNotes key={detail.eventId + detail.localStart} backend={backend} description={isiKejadian(detailEvent, detail)} />}
             {detailEvent?.descriptionLoaded === false && <p className="note">{t("Isi acara belum termuat dari server. Coba sinkronkan lagi.")}</p>}
             {tetap && detailEvent?.rulesPartial && <p className="note">{t("Pengulangan acara ini belum sepenuhnya didukung, jadi sebagian jadwalnya mungkin tidak tampil.")}</p>}
-            {!tetap && detail.recurring && <p className="note">{t("Perubahan berlaku untuk seluruh seri.")}</p>}
+            {!tetap && detail.recurring && !satuan && <p className="note">{t("Perubahan berlaku untuk seluruh seri.")}</p>}
             {error && <p className="error" role="alert">{error}</p>}
             <div className="cal-dialog-foot">
-              {!tetap && <button className="btn-line" disabled={busy} onClick={() => void ubah(detail)}>{t("Ubah")}</button>}
-              {tetap ? <span className="note">{t("Hanya bisa dibaca")}</span> : confirm ? (
+              {!tetap && !confirm && !choose && <button className="btn-line" disabled={busy} onClick={() => (satuan ? setChoose("edit") : void ubah(detail))}>{t("Ubah")}</button>}
+              {tetap ? <span className="note">{t("Hanya bisa dibaca")}</span> : choose ? (
                 <>
-                  <span className="note">{batal ? t("Kabari peserta bahwa rapat ini batal?") : t("Yakin hapus?")}</span>
+                  <span className="note">{choose === "edit" ? t("Ubah yang mana?") : t("Hapus yang mana?")}</span>
+                  {[true, false].map((one) => (
+                    <button key={String(one)} className="btn-line" disabled={busy} onClick={() => {
+                      setChoose(null);
+                      if (choose === "edit") void ubah(detail, one);
+                      else { setOnly(one); setConfirm(true); }
+                    }}>{one ? t("Kejadian ini saja") : t("Seluruh seri")}</button>
+                  ))}
+                  <button className="btn-line" onClick={() => setChoose(null)}>{t("Batal")}</button>
+                </>
+              ) : confirm ? (
+                <>
+                  <span className="note">{batal ? t("Kabari peserta bahwa rapat ini batal?") : only ? t("Hapus kejadian ini saja?") : satuan ? t("Hapus seluruh seri?") : t("Yakin hapus?")}</span>
                   <button className="btn-line danger" disabled={busy} onClick={() => void hapus(detail, batal)}>{batal ? t("Hapus dan kabari") : t("Ya, hapus")}</button>
                   {/* Server CalDAV selalu mengabari bila satu kejadian dari seri dihapus. */}
-                  {batal && !(invites && detailEvent?.seriesPart) && <button className="btn-line" disabled={busy} onClick={() => void hapus(detail, false)}>{t("Hapus tanpa mengabari")}</button>}
+                  {batal && !(invites && (only || detailEvent?.seriesPart)) && <button className="btn-line" disabled={busy} onClick={() => void hapus(detail, false)}>{t("Hapus tanpa mengabari")}</button>}
                   <button className="btn-line" onClick={() => setConfirm(false)}>{t("Batal")}</button>
                 </>
               ) : (
-                <button className="btn-line" onClick={() => setConfirm(true)}><IconTrash size={14} /> {" "}{t("Hapus")}</button>
+                <button className="btn-line" onClick={() => (satuan ? setChoose("delete") : setConfirm(true))}><IconTrash size={14} /> {" "}{t("Hapus")}</button>
               )}
               <span className="grow" />
               <button className="btn-dark" onClick={() => setDetail(null)}>{t("Tutup")}</button>

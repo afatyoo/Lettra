@@ -14,6 +14,7 @@ Full notes and installers for each version are on the [releases page](https://gi
 * Undo send, rules, block sender, read receipts, quota and automatic replies on more account types.
 * Search on IMAP and Exchange servers for mail that is not on this computer yet.
 * Answer meeting invitations from the email on IMAP accounts.
+* Change or delete a single occurrence of a repeating event on IMAP accounts.
 * Rename and recolour labels. Each email being written keeps its own draft.
 * Archiving, deleting, moving or snoozing the open email opens the next one. The display options menu can switch this back to the list.
 * Archive, delete, read and snooze buttons on a row when you point at it.
@@ -31,6 +32,8 @@ Full notes and installers for each version are on the [releases page](https://gi
 * Sending no longer waits for a sync, and snoozed mail returns on time while Lettra is open.
 * macOS asks for notification permission, and Settings shows when it is off.
 * Blank rows in the mail list on macOS, and links that did not open in the built app.
+* Signed emails without attachments no longer show the attachment icon on IMAP and POP3 accounts.
+* The date and sender above an email stay on one line in a narrow reading pane.
 * The account menu no longer runs past the sidebar, so unread counts and the active account are visible.
 * Folders created by an Outlook import are named "Import" when Lettra is in English.
 * Shortcut hints show Ctrl instead of ⌘ on Windows and Linux.

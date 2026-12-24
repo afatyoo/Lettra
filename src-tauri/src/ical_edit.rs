@@ -204,13 +204,16 @@ impl Slot {
         })
     }
 
+    fn end(&self) -> NaiveDateTime {
+        if self.all_day {
+            return self.start + Duration::days(self.length.num_days().max(1));
+        }
+        let end = local_to_utc(self.zone, self.start) + self.length;
+        self.zone.map_or(self.start + self.length, |z| end.with_timezone(&z).naive_local())
+    }
+
     fn write(&self, c: &mut Comp, zone: &Zone) {
-        let end = if self.all_day {
-            self.start + Duration::days(self.length.num_days().max(1))
-        } else {
-            let end = local_to_utc(self.zone, self.start) + self.length;
-            self.zone.map_or(self.start + self.length, |z| end.with_timezone(&z).naive_local())
-        };
+        let end = self.end();
         c.set("DTSTART", vec![zone.line("DTSTART", self.start, self.all_day)]);
         c.set("DURATION", Vec::new());
         c.set("DTEND", vec![zone.line("DTEND", end, self.all_day)]);
@@ -502,14 +505,58 @@ fn position(root: &Comp, key: Option<&str>, r: &Reader) -> Option<usize> {
     })
 }
 
+/// Parameter dan nilai untuk waktu `at`, dalam bentuk yang sama dengan DTSTART acara itu.
+fn like_start(c: &Comp, at: NaiveDateTime) -> Option<String> {
+    let text = &c.prop("DTSTART")?.text;
+    let p = split_prop(text)?;
+    let head = &text[p.name.len()..text.len() - p.value.len()];
+    let value = match p.value.trim() {
+        v if v.len() == 8 => at.format("%Y%m%d").to_string(),
+        v => format!("{}{}", at.format("%Y%m%dT%H%M%S"), if v.ends_with(['Z', 'z']) { "Z" } else { "" }),
+    };
+    Some(format!("{head}{value}"))
+}
+
+/// Induk seri di berkas itu, bila aturannya memang menghasilkan kejadian `key` yang belum dihapus atau dipisah.
+fn series_with(text: &str, key: &str, machine: Option<Tz>) -> Option<(Event, NaiveDateTime)> {
+    let m = crate::ical::parse(text, "x", "", "", machine).into_iter().find(|e| part_key(&e.id).is_none())?;
+    let at = parse_local(key)?;
+    let near = Utc.from_utc_datetime(&at);
+    let found = crate::recurrence::expand_in(&m, near - Duration::days(2), near + Duration::days(2), machine).iter().any(|o| o.recurring && o.local_start == key);
+    found.then_some((m, at))
+}
+
+/// Pisahkan satu kejadian dari serinya menjadi VEVENT sendiri, dengan isi yang masih sama.
+fn detach(text: &str, key: &str, machine: Option<Tz>) -> Option<String> {
+    let (m, at) = series_with(text, key, machine)?;
+    let mut root = tree(text)?;
+    let place = root.items.iter().position(|n| matches!(n, Node::Comp(c) if is_master(c)))?;
+    let Node::Comp(master) = &root.items[place] else { return None };
+    let mut c = component(&master.text())?;
+    let start = like_start(&c, at)?;
+    let end = like_start(&c, Slot { start: at, ..Slot::of(&m)? }.end())?;
+    for name in ["RRULE", "RDATE", "EXDATE", "EXRULE"] {
+        c.set(name, Vec::new());
+    }
+    c.set("DTSTART", vec![format!("DTSTART{start}")]);
+    if c.prop("DTEND").is_some() {
+        c.set("DTEND", vec![format!("DTEND{end}")]);
+    }
+    c.set("RECURRENCE-ID", vec![format!("RECURRENCE-ID{start}")]);
+    root.items.insert(place + 1, Node::Comp(c));
+    Some(root.text())
+}
+
 fn same_text(a: &str, b: &str) -> bool {
     a.replace("\r\n", "\n").trim() == b.replace("\r\n", "\n").trim()
 }
 
 /// Terapkan suntingan pengguna pada teks dari server. `before` = acara yang dilihat pengguna saat menyunting.
 /// Bagian yang juga diganti di tempat lain dengan isi berbeda ditolak.
-pub fn edit(text: &str, id: &str, before: &Event, input: &EventInput, machine: Option<Tz>, now: DateTime<Utc>) -> Result<String, String> {
+pub fn edit(original: &str, id: &str, before: &Event, input: &EventInput, machine: Option<Tz>, now: DateTime<Utc>) -> Result<String, String> {
     let key = part_key(id);
+    let detached = key.and_then(|k| detach(original, k, machine));
+    let text = detached.as_deref().unwrap_or(original);
     let (_, zones): (_, HashMap<String, Tz>) = blocks(text);
     let r = Reader { zones: &zones, machine };
     let there = crate::ical::parse(text, "x", "", "", machine).into_iter().find(|e| part_key(&e.id) == key).ok_or(GONE)?;
@@ -642,7 +689,7 @@ pub fn edit(text: &str, id: &str, before: &Event, input: &EventInput, machine: O
     }
 
     if !touched {
-        return Ok(text.to_string());
+        return Ok(original.to_string());
     }
     for (i, c) in events_mut(&mut root).enumerate() {
         if !(whole || i == target) {
@@ -672,7 +719,17 @@ pub fn remove(text: &str, id: &str, machine: Option<Tz>, now: DateTime<Utc>) -> 
     let (_, zones) = blocks(text);
     let r = Reader { zones: &zones, machine };
     let mut root = tree(text).ok_or(UNREADABLE)?;
-    let Some(at) = position(&root, Some(key), &r) else { return Ok(Some(text.to_string())) };
+    let Some(at) = position(&root, Some(key), &r) else {
+        // Belum pernah dipisah: cukup dikecualikan dari serinya.
+        let Some((_, at)) = series_with(text, key, machine) else { return Ok(Some(text.to_string())) };
+        for c in events_mut(&mut root).filter(|c| is_master(c)) {
+            let Some(when) = like_start(c, at) else { return Err(UNREADABLE.into()) };
+            let all = c.props("EXDATE").map(|l| l.text.clone()).chain([format!("EXDATE{when}")]).collect();
+            c.set("EXDATE", all);
+            stamp(c, now);
+        }
+        return Ok(Some(root.text()));
+    };
     let mut rid = None;
     let mut n = 0;
     root.items.retain(|item| {
