@@ -1,7 +1,7 @@
 import { invoke as rawInvoke } from "@tauri-apps/api/core";
 import { errorText, translateRust } from "../locales/errors";
 import { listen } from "@tauri-apps/api/event";
-import { folders as sampleFolders, messages as sampleMessages, type Label } from "./sample";
+import { folders as sampleFolders, messages as sampleMessages, workMessages, type Label } from "./sample";
 import { demoTasks } from "./demoTasks";
 import { demoNotes } from "./demoNotes";
 import type { NotesApi, TasksApi } from "./pim";
@@ -25,8 +25,8 @@ export type Opened = { html: string; text: string; hasRemote: boolean; attachmen
 export type InvitationInfo = { blobId: string; uid: string; title: string; startLocal: string; timeZone: string | null; duration: string; allDay: boolean; location: string; organizer: string; method: string; myStatus: string | null; myParticipantId: string | null; alreadyInCalendar: boolean; eventId: string | null; error: string | null };
 export type Participant = { id: string; name: string; email: string; role: "owner" | "attendee" | string; status: string };
 export type EventAlert = { id: string; offsetSeconds: number; absolute: string | null };
-export type Pending = { id: number; to: string; subject: string; error: string | null; kind?: "email" | "kontak" | "acara" | string };
-export type View = { mailbox: string | null; starred?: boolean; label?: string };
+export type Pending = { id: number; to: string; subject: string; error: string | null; kind?: "email" | "kontak" | "acara" | string; /** Terisi di kotak masuk gabungan. */ account?: string };
+export type View = { mailbox: string | null; starred?: boolean; label?: string; /** Kotak masuk semua akun. */ unified?: boolean };
 export type Snapshot = { folders: Folder[]; emails: Email[]; outbox: Pending[]; addresses: string[] };
 export type Upload = { name: string; mime: string; data: string; blobId?: string; cid?: string };
 export type Labeled = { value: string; label?: string | null };
@@ -69,6 +69,8 @@ export type EmailSource = { headers: HeaderLine[]; text: string; truncated: bool
 export type SaveAll = { folder: string; count: number };
 export type Preview = { kind: "image" | "text" | "none"; mime: string; data: string };
 export type LabelDef = { id: string; name: string; color: string };
+/** Kotak masuk satu akun di dalam kotak masuk gabungan. */
+export type UnifiedPart = { account: string; folders: Folder[]; labels: LabelDef[]; emails: Email[]; outbox: Pending[] };
 export type SavedSearch = { id: string; name: string; query: string };
 export type Unsubscribe = { url: string; oneClick: boolean };
 export type SearchFilter = { text: string; from?: string; to?: string; subject?: string; hasAttachment?: boolean; unread?: boolean; flagged?: boolean; before?: string; after?: string; folder?: string; label?: string; minSizeKb?: number };
@@ -172,6 +174,10 @@ export interface Backend extends TasksApi, NotesApi {
   /** Keluarkan akun yang sedang dipilih; mengembalikan akun berikutnya bila masih ada. */
   logout(): Promise<AccountInfo | null>;
   accounts(): Promise<AccountSummary[]>;
+  /** Kotak masuk semua akun, satu bagian per akun. */
+  unified?(limit?: number): Promise<UnifiedPart[]>;
+  /** Backend untuk akun lain tanpa mengganti akun yang dipilih. */
+  forAccount?(email: string): Backend;
   switchAccount(email: string): Promise<AccountInfo>;
   addAccount(email: string, server?: string): Promise<AccountInfo>;
   /** Akun IMAP: sinkron folder yang baru dibuka. */
@@ -196,14 +202,14 @@ export function liveBackend(account: string, server?: string): Backend {
       const offs = [listen("changed", onChange), listen<Status>("status", (e) => onStatus({ ...e.payload, message: e.payload.message ? translateRust(e.payload.message) : null }))];
       return () => offs.forEach((p) => p.then((off) => off()));
     },
-    open: (id, allowRemote) => invoke("open_email", { id, allowRemote }),
-    action: (kind, id, value, mailbox) => invoke("action", { kind, id, value, mailbox }),
-    send: (message) => invoke("send_email", { message }),
-    outbox: (id, retry) => invoke("outbox_action", { id, retry }),
-    loadOlder: (mailbox) => invoke("load_older", { mailbox }),
-    thread: (threadId) => invoke("thread_emails", { threadId }),
-    saveDraft: (draft) => invoke("save_draft", { draft }),
-    discardDraft: (id) => invoke("discard_draft", { id }),
+    open: (id, allowRemote) => invoke("open_email", { account, id, allowRemote }),
+    action: (kind, id, value, mailbox) => invoke("action", { account, kind, id, value, mailbox }),
+    send: (message) => invoke("send_email", { account, message }),
+    outbox: (id, retry) => invoke("outbox_action", { account, id, retry }),
+    loadOlder: (mailbox) => invoke("load_older", { account, mailbox }),
+    thread: (threadId) => invoke("thread_emails", { account, threadId }),
+    saveDraft: (draft) => invoke("save_draft", { account, draft }),
+    discardDraft: (id) => invoke("discard_draft", { account, id }),
     capabilities: () => invoke("capabilities"),
     davStatus: () => invoke("dav_status"),
     davConfigure: (url, username, password) => invoke("dav_configure", { url, username, password }),
@@ -230,7 +236,7 @@ export function liveBackend(account: string, server?: string): Backend {
     getEvent: (id) => invoke("event_get", { id }),
     saveEvent: (input) => invoke("event_save", { input }),
     deleteEvent: (id, notify) => invoke("event_delete", { id, notify }),
-    invitationRespond: (blobId, status) => invoke("invitation_respond", { blobId, status }),
+    invitationRespond: (blobId, status) => invoke("invitation_respond", { account, blobId, status }),
     importIcs: (dataBase64) => invoke("import_ics_data", { dataBase64 }),
     pstPick: () => invoke("pst_pick"),
     pstScan: (path) => invoke("pst_scan", { path }),
@@ -248,35 +254,35 @@ export function liveBackend(account: string, server?: string): Backend {
     createFolder: (name) => invoke("folder_create", { name }),
     renameFolder: (id, name) => invoke("folder_rename", { id, name }),
     deleteFolder: (id) => invoke("folder_delete", { id }),
-    actionBulk: (kind, ids, value, mailbox) => invoke("action_bulk", { kind, ids, value: value ?? null, mailbox: mailbox ?? null }),
-    markFolderRead: (mailbox) => invoke("mark_folder_read", { mailbox }),
+    actionBulk: (kind, ids, value, mailbox) => invoke("action_bulk", { account, kind, ids, value: value ?? null, mailbox: mailbox ?? null }),
+    markFolderRead: (mailbox) => invoke("mark_folder_read", { account, mailbox }),
     emptyFolder: (mailbox) => invoke("empty_folder", { mailbox }),
-    identities: () => invoke("identities"),
+    identities: () => invoke("identities", { account }),
     identityUpdate: (id, name, textSignature) => invoke("identity_update", { id, name, textSignature }),
-    undoSend: (id) => invoke("undo_send", { id }),
-    sendReceipt: (emailId) => invoke("send_receipt", { emailId }),
-    labelList: () => invoke("labels"),
-    labelSave: (name, color) => invoke("label_save", { name, color }),
+    undoSend: (id) => invoke("undo_send", { account, id }),
+    sendReceipt: (emailId) => invoke("send_receipt", { account, emailId }),
+    labelList: () => invoke("labels", { account }),
+    labelSave: (name, color) => invoke("label_save", { account, name, color }),
     labelRename: (slug, name, color) => invoke("label_rename", { slug, name, color }),
     labelDelete: (slug) => invoke("label_delete", { slug }),
-    labelApply: (ids, slug, value) => invoke("label_apply", { ids, slug, value }),
-    searchAdvanced: (filter) => invoke("search_advanced", { filter }),
-    searchServer: (filter) => invoke("search_server", { filter }),
+    labelApply: (ids, slug, value) => invoke("label_apply", { account, ids, slug, value }),
+    searchAdvanced: (filter) => invoke("search_advanced", { account, filter }),
+    searchServer: (filter) => invoke("search_server", { account, filter }),
     savedSearches: () => invoke("saved_searches"),
     saveSearch: (name, query) => invoke("saved_search_save", { name, query }),
     deleteSearch: (id) => invoke("saved_search_delete", { id }),
     unsubscribe: (url, oneClick) => invoke("unsubscribe", { url, oneClick }),
-    saveEml: (emailId) => invoke("save_eml", { emailId }),
-    emailSource: (emailId) => invoke("email_source", { emailId }),
-    saveAllAttachments: (emailId) => invoke("save_all_attachments", { emailId }),
-    attachmentPreview: (emailId, blobId) => invoke("attachment_preview", { emailId, blobId }),
-    trustedSenders: () => invoke("trusted_senders"),
-    trustSender: (email, trusted) => invoke("trust_sender", { email, trusted }),
+    saveEml: (emailId) => invoke("save_eml", { account, emailId }),
+    emailSource: (emailId) => invoke("email_source", { account, emailId }),
+    saveAllAttachments: (emailId) => invoke("save_all_attachments", { account, emailId }),
+    attachmentPreview: (emailId, blobId) => invoke("attachment_preview", { account, emailId, blobId }),
+    trustedSenders: () => invoke("trusted_senders", { account }),
+    trustSender: (email, trusted) => invoke("trust_sender", { account, email, trusted }),
     autostartGet: () => invoke("autostart_get"),
     autostartSet: (enabled) => invoke("autostart_set", { enabled }),
     sieveGet: () => invoke("sieve_get"),
     sieveSave: (rules, replaceActive) => invoke("sieve_save", { rules, replaceActive }),
-    sieveBlockSender: (email) => invoke("sieve_block_sender", { email }),
+    sieveBlockSender: (email) => invoke("sieve_block_sender", { account, email }),
     quota: () => invoke("quota"),
     openByMessageId: (messageId) => invoke("email_open_by_message_id", { account, messageId }),
     subscribeDesktop({ onMailto, onNew, onOpenEmail, onOpenTask }) {
@@ -295,15 +301,17 @@ export function liveBackend(account: string, server?: string): Backend {
       ambil();
       return () => offs.forEach((p) => p.then((off) => off()));
     },
-    saveAttachment: (emailId, blobId) => invoke("save_attachment", { emailId, blobId }),
+    saveAttachment: (emailId, blobId) => invoke("save_attachment", { account, emailId, blobId }),
     openLink: (url) => invoke("open_link", { url }),
-    settings: () => invoke("settings"),
+    settings: () => invoke("settings", { account }),
     setSetting: (key, value) => invoke("set_setting", { key, value }),
-    sync: () => invoke("sync_now"),
+    sync: () => invoke("sync_now", { account }),
     folderOpened: (mailbox) => invoke("folder_opened", { mailbox }),
     mailPassword: (password) => invoke("mail_password", { password }),
     logout: () => invoke("logout"),
     accounts: () => invoke("accounts_list"),
+    unified: (limit) => invoke("unified_inbox", { limit: limit ?? null }),
+    forAccount: (email) => liveBackend(email),
     switchAccount: (email) => invoke("account_switch", { email }),
     addAccount: (email, server) => invoke("account_add", { email, server: server || null }),
     removeAccount: (email) => invoke("account_remove", { email }),
@@ -343,7 +351,14 @@ function demoSize(m: { html: string; attachments: { size: string }[] }): number 
 export function demoBackend(account = "uji@lettra.test"): Backend {
   // Semua akun contoh sudah dikeluarkan, lalu mode contoh dibuka lagi: mulai dari awal.
   if (demoAccounts.length === 0) demoAccounts = DEMO_ACCOUNTS;
-  let emails: Email[] = sampleMessages.map((m) => ({
+  const samples = account === "kerja@contoh.test" ? workMessages : sampleMessages;
+  const others = new Map<string, Backend>();
+  const other = (email: string) => {
+    let b = others.get(email);
+    if (!b) { b = demoBackend(email); b.subscribe(() => changed(), () => {}); others.set(email, b); }
+    return b;
+  };
+  let emails: Email[] = samples.map((m) => ({
     id: m.id, threadId: m.subject.replace(/^Re: /, ""), fromName: m.from.name, fromEmail: m.from.email, to: m.to, cc: "", replyTo: "",
     subject: m.subject, preview: m.preview, receivedAt: m.date, unread: m.unread, flagged: m.flagged,
     hasAttachment: m.attachments.length > 0, size: demoSize(m), mailboxIds: [m.folderId], labels: m.labels,
@@ -440,7 +455,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     return list.filter((c) => [c.name, c.organization, ...c.emails.map((e) => e.value), ...c.phones.map((p) => p.value)]
       .some((v) => v.toLowerCase().includes(q)));
   };
-  const find = (id: string) => sampleMessages.find((m) => m.id === id);
+  const find = (id: string) => samples.find((m) => m.id === id);
   // Message-ID contoh; email pertama dipakai tugas contoh "Kirim revisi penawaran".
   const NOT_SENT = "Mode contoh: email tidak dikirim.";
   let outbox: { id: number; message: Outgoing; until: number; stopped: boolean }[] = [];
@@ -742,6 +757,14 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     async sync() {},
     async logout() { return demoRemove(account, account); },
     async accounts() { return demoAccounts.map((a) => ({ ...a, current: a.email === account })); },
+    async unified(limit) {
+      return Promise.all(demoAccounts.map(async (a) => {
+        const b = a.email === account ? this : other(a.email);
+        const { folders, emails, outbox } = await b.snapshot({ mailbox: null }, limit);
+        return { account: a.email, folders, emails, outbox, labels: await b.labelList() };
+      }));
+    },
+    forAccount(email) { return email === account ? this : other(email); },
     async switchAccount(email) {
       const a = demoAccounts.find((x) => x.email === email);
       if (!a) throw "Akun tidak ditemukan";

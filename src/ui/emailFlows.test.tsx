@@ -41,7 +41,7 @@ describe("tugas dan catatan dari email", () => {
     render(<Mailbox backend={backend} onAccount={() => {}} />);
     await screen.findByText("Penawaran proyek migrasi email");
     fireEvent.click(screen.getByRole("button", { name: "Tugas" }));
-    fireEvent.click(await screen.findByRole("button", { name: /^Semua/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Semua(?! kotak)/ }));
     fireEvent.click(await screen.findByText(/Kirim revisi penawaran|Send the revised quote/));
     fireEvent.click(await screen.findByRole("button", { name: /Buka email/ }));
     await waitFor(() => expect(document.querySelector(".reader .subject")?.textContent).toBe("Penawaran proyek migrasi email"));

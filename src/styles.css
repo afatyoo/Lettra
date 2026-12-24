@@ -126,6 +126,8 @@ input, textarea { font: inherit; color: inherit; }
 .card-subject { font-weight: 600; margin: 5px 0 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card:not(.unread) .card-subject { font-weight: 500; }
 .card-preview { color: var(--text-3); font-size: 12px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.card-account { margin-top: 4px; font-size: 11px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list.compact .card-account { order: 5; flex: none; max-width: 180px; margin: 0 0 0 8px; }
 .pills { display: flex; gap: 4px; margin-top: 8px; }
 .pill { font-size: 11px; font-weight: 500; padding: 2px 8px; border-radius: 6px; color: #fff; }
 .empty { padding: 48px 20px; text-align: center; color: var(--text-3); }

@@ -23,6 +23,7 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 
 * OAuth 2.0 sign-in (PKCE) in the system browser, refresh token stored in Keychain or Credential Manager
 * Multiple accounts: switch from the sidebar, all accounts sync in the background, unread counts per account
+* All inboxes: one list for every account; replies, moves and deletes always go through the account that owns the email
 * Server discovery via SRV records
 * Local SQLite cache, incremental sync, push over EventSource, desktop notifications, tray icon
 * Read, search (including advanced search), attachments, inline `cid:` images, conversations within a folder

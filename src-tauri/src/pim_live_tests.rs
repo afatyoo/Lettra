@@ -1557,7 +1557,8 @@ async fn pim_live_blokir_jmap() {
 #[tokio::test]
 #[ignore = "butuh server uji lokal"]
 async fn pim_live_blokir_imap() {
-    blokir(imap, false).await;
+    // Carbonio tidak menyediakan ManageSieve: aturannya dijalankan Lettra.
+    blokir(imap, std::env::var("LETTRA_LIVE_GUEST_IMAP").is_ok()).await;
 }
 
 #[tokio::test]
@@ -1676,6 +1677,11 @@ async fn pim_live_kuota() {
     let dir = tempfile::tempdir().unwrap();
     let a = imap(dir.path());
     let q = crate::imap::quota(&mut a.imap().await.unwrap()).await.unwrap();
+    // Carbonio mengaku mendukung QUOTA, tetapi tidak memberi angkanya.
+    if std::env::var("LETTRA_LIVE_GUEST_IMAP").is_ok() {
+        assert!(q.is_empty(), "{q:?}");
+        return;
+    }
     assert_eq!(q.len(), 1, "{q:?}");
     assert_eq!(q[0].limit, Some(50 * 1024 * 1024));
     let dir = tempfile::tempdir().unwrap();

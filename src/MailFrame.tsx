@@ -13,6 +13,8 @@ const LINK_SCRIPT_HASH = "sha256-mpk+SiOnwEnhznDonz4C7wjb5/v4PgDkmPJTCgHbHE4=";
 /// Email tanpa warna atau tata letak sendiri (teks biasa, atau HTML sederhana) aman digelapkan.
 /// Email HTML yang mengatur warna, latar, atau tabel tetap di latar putih supaya tidak rusak.
 export function canDarken(html: string): boolean {
+  // Pembungkus teks biasa buatan Lettra sendiri bukan gaya dari pengirim.
+  if (html.startsWith('<div style="white-space:pre-wrap;font-family:system-ui">')) html = html.slice(56);
   return !/<style|style\s*=|bgcolor|\scolor\s*=|background|<table|<img/i.test(html);
 }
 

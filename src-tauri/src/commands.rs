@@ -180,6 +180,14 @@ fn active(state: &AppState) -> Result<Arc<Active>, String> {
     lock(&state.accounts).iter().find(|a| a.account.email == current).cloned().ok_or_else(|| "Belum masuk".into())
 }
 
+/// Akun pemilik email. Kotak masuk gabungan bisa menampilkan email akun yang tidak sedang dipilih.
+fn owner(state: &AppState, account: Option<String>) -> Result<Arc<Active>, String> {
+    match account {
+        Some(email) => named(state, &email),
+        None => active(state),
+    }
+}
+
 fn status(app: &AppHandle, error: Option<&Error>) {
     let s = match error {
         None => Status::default(),
@@ -664,9 +672,39 @@ fn outbox_row(o: crate::store::Op) -> Option<Pending> {
     Some(Pending { id: o.id, to, subject, error: o.error.clone(), kind: kind.into() })
 }
 
+/// Kotak masuk satu akun di dalam kotak masuk gabungan.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnifiedPart {
+    account: String,
+    folders: Vec<Mailbox>,
+    labels: Vec<LabelDef>,
+    emails: Vec<Email>,
+    outbox: Vec<Pending>,
+}
+
+fn unified_part(a: &Active, limit: usize) -> Result<UnifiedPart, String> {
+    let labels = labels_of(a);
+    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
+    let folders = db.mailboxes()?;
+    let emails = match folders.iter().find(|f| f.role.as_deref() == Some("inbox")) {
+        Some(f) => db.emails_in(&f.id, limit)?,
+        None => Vec::new(),
+    };
+    let outbox = db.ops()?.into_iter().filter_map(outbox_row).collect();
+    Ok(UnifiedPart { account: a.account.email.clone(), folders, labels, emails, outbox })
+}
+
 #[tauri::command]
-pub async fn sync_now(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let a = active(&state)?;
+pub fn unified_inbox(state: State<'_, AppState>, limit: Option<u32>) -> Result<Vec<UnifiedPart>, String> {
+    let all: Vec<Arc<Active>> = lock(&state.accounts).iter().cloned().collect();
+    let limit = limit.unwrap_or(500).clamp(50, 20_000) as usize;
+    all.iter().map(|a| unified_part(a, limit)).collect()
+}
+
+#[tauri::command]
+pub async fn sync_now(app: AppHandle, state: State<'_, AppState>, account: Option<String>) -> Result<(), String> {
+    let a = owner(&state, account)?;
     // Tugas dan catatan yang tadinya ditolak server dicoba lagi.
     crate::pim_sync::clear_errors(&a)?;
     refresh(&app, &a).await;
@@ -674,8 +712,8 @@ pub async fn sync_now(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
 }
 
 #[tauri::command]
-pub async fn open_email(state: State<'_, AppState>, id: String, allow_remote: bool) -> Result<Opened, String> {
-    let a = active(&state)?;
+pub async fn open_email(state: State<'_, AppState>, account: Option<String>, id: String, allow_remote: bool) -> Result<Opened, String> {
+    let a = owner(&state, account)?;
     let cached = a.db.lock().unwrap_or_else(|p| p.into_inner()).body(&id)?;
     let body = match cached {
         Some(b) => b,
@@ -767,11 +805,11 @@ async fn read_invitations(a: &Active, attachments: &[Attachment]) -> Vec<invitat
 }
 
 #[tauri::command]
-pub fn action(app: AppHandle, state: State<'_, AppState>, kind: String, id: String, value: Option<bool>, mailbox: Option<String>) -> Result<(), String> {
+pub fn action(app: AppHandle, state: State<'_, AppState>, account: Option<String>, kind: String, id: String, value: Option<bool>, mailbox: Option<String>) -> Result<(), String> {
     if !["flag", "seen", "move", "destroy"].contains(&kind.as_str()) || (kind == "move" && mailbox.is_none()) {
         return Err("Aksi tidak valid".into());
     }
-    let a = active(&state)?;
+    let a = owner(&state, account)?;
     let payload: Value = json!({ "id": id, "value": value, "mailbox": mailbox });
     {
         let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
@@ -784,8 +822,8 @@ pub fn action(app: AppHandle, state: State<'_, AppState>, kind: String, id: Stri
 }
 
 #[tauri::command]
-pub fn send_email(app: AppHandle, state: State<'_, AppState>, message: Outgoing) -> Result<i64, String> {
-    let a = active(&state)?;
+pub fn send_email(app: AppHandle, state: State<'_, AppState>, account: Option<String>, message: Outgoing) -> Result<i64, String> {
+    let a = owner(&state, account)?;
     let to = [&message.to, &message.cc, &message.bcc];
     let mut count = 0;
     for list in to {
@@ -802,8 +840,8 @@ pub fn send_email(app: AppHandle, state: State<'_, AppState>, message: Outgoing)
 }
 
 #[tauri::command]
-pub fn outbox_action(app: AppHandle, state: State<'_, AppState>, id: i64, retry: bool) -> Result<(), String> {
-    let a = active(&state)?;
+pub fn outbox_action(app: AppHandle, state: State<'_, AppState>, account: Option<String>, id: i64, retry: bool) -> Result<(), String> {
+    let a = owner(&state, account)?;
     {
         let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
         if retry {
@@ -849,8 +887,8 @@ pub struct DraftInput {
 
 /// Simpan draft ke folder Draft di server. Mengembalikan id email di server.
 #[tauri::command]
-pub async fn save_draft(state: State<'_, AppState>, draft: DraftInput) -> Result<String, String> {
-    let a = active(&state)?;
+pub async fn save_draft(state: State<'_, AppState>, account: Option<String>, draft: DraftInput) -> Result<String, String> {
+    let a = owner(&state, account)?;
     let drafts = {
         let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
         db.mailbox_by_role("drafts")?.map(|m| m.id)
@@ -894,8 +932,8 @@ pub async fn save_draft(state: State<'_, AppState>, draft: DraftInput) -> Result
 
 /// Hapus draft di server, mis. setelah email terkirim atau draft dibuang.
 #[tauri::command]
-pub async fn discard_draft(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let a = active(&state)?;
+pub async fn discard_draft(state: State<'_, AppState>, account: Option<String>, id: String) -> Result<(), String> {
+    let a = owner(&state, account)?;
     if a.is_pop3() {
         return Ok(());
     }
@@ -916,8 +954,8 @@ pub async fn discard_draft(state: State<'_, AppState>, id: String) -> Result<(),
 
 /// Isi satu percakapan, lintas folder. Tanpa koneksi memakai cache.
 #[tauri::command]
-pub async fn thread_emails(state: State<'_, AppState>, thread_id: String) -> Result<Vec<Email>, String> {
-    let a = active(&state)?;
+pub async fn thread_emails(state: State<'_, AppState>, account: Option<String>, thread_id: String) -> Result<Vec<Email>, String> {
+    let a = owner(&state, account)?;
     let session = a.session().await.ok();
     sync::thread(session.as_ref(), &a.db, &thread_id).await.map_err(|e| e.to_string())
 }
@@ -942,8 +980,8 @@ pub async fn folder_opened(app: AppHandle, state: State<'_, AppState>, mailbox: 
 }
 
 #[tauri::command]
-pub async fn load_older(app: AppHandle, state: State<'_, AppState>, mailbox: String) -> Result<usize, String> {
-    let a = active(&state)?;
+pub async fn load_older(app: AppHandle, state: State<'_, AppState>, account: Option<String>, mailbox: String) -> Result<usize, String> {
+    let a = owner(&state, account)?;
     // POP3 dan Exchange: semua email sudah ikut tersinkron bertahap.
     if a.is_pop3() || a.is_ews() {
         return Ok(0);
@@ -979,8 +1017,8 @@ fn unique_download_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf
 
 /// Simpan ke folder Unduhan lalu tunjukkan di Finder atau Explorer. Berkas tidak dijalankan.
 #[tauri::command]
-pub async fn save_attachment(app: AppHandle, state: State<'_, AppState>, email_id: String, blob_id: String) -> Result<String, String> {
-    let a = active(&state)?;
+pub async fn save_attachment(app: AppHandle, state: State<'_, AppState>, account: Option<String>, email_id: String, blob_id: String) -> Result<String, String> {
+    let a = owner(&state, account)?;
     let body = a.db.lock().unwrap_or_else(|p| p.into_inner()).body(&email_id)?.ok_or("Email belum dibuka")?;
     let att = body.attachments.into_iter().find(|x| x.blob_id == blob_id).ok_or("Lampiran tidak ditemukan")?;
     let data = download_blob(&a, &att.blob_id, &safe_name(&att.name), &att.mime).await?;
@@ -1001,9 +1039,9 @@ pub fn open_link(app: AppHandle, url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn action_bulk(app: AppHandle, state: State<'_, AppState>, kind: String, ids: Vec<String>, value: Option<bool>, mailbox: Option<String>) -> Result<(), String> {
+pub fn action_bulk(app: AppHandle, state: State<'_, AppState>, account: Option<String>, kind: String, ids: Vec<String>, value: Option<bool>, mailbox: Option<String>) -> Result<(), String> {
     bulk::validate_bulk(&kind, &ids, mailbox.as_deref())?;
-    let a = active(&state)?;
+    let a = owner(&state, account)?;
     {
         let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
         bulk::apply_bulk_local(&mut db, &kind, &ids, value, mailbox.as_deref())?;
@@ -1014,8 +1052,8 @@ pub fn action_bulk(app: AppHandle, state: State<'_, AppState>, kind: String, ids
 }
 
 #[tauri::command]
-pub async fn mark_folder_read(app: AppHandle, state: State<'_, AppState>, mailbox: String) -> Result<u32, String> {
-    let a = active(&state)?;
+pub async fn mark_folder_read(app: AppHandle, state: State<'_, AppState>, account: Option<String>, mailbox: String) -> Result<u32, String> {
+    let a = owner(&state, account)?;
     if a.mail().is_some() {
         let (total, ids) = {
             let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
@@ -1071,8 +1109,8 @@ pub async fn empty_folder(app: AppHandle, state: State<'_, AppState>, mailbox: S
 }
 
 #[tauri::command]
-pub fn identities(state: State<'_, AppState>) -> Result<Vec<Identity>, String> {
-    let a = active(&state)?;
+pub fn identities(state: State<'_, AppState>, account: Option<String>) -> Result<Vec<Identity>, String> {
+    let a = owner(&state, account)?;
     if a.mail().is_some() {
         return Ok(vec![mail_identity(&a)]);
     }
@@ -1109,8 +1147,8 @@ pub async fn identity_update(app: AppHandle, state: State<'_, AppState>, id: Str
 
 /// Batalkan satu email di Kotak Keluar dan kembalikan isinya untuk jendela tulis.
 #[tauri::command]
-pub fn undo_send(app: AppHandle, state: State<'_, AppState>, id: i64) -> Result<Value, String> {
-    let a = active(&state)?;
+pub fn undo_send(app: AppHandle, state: State<'_, AppState>, account: Option<String>, id: i64) -> Result<Value, String> {
+    let a = owner(&state, account)?;
     let message = ops::cancel_send(&a.db.lock().unwrap_or_else(|p| p.into_inner()), id)?;
     let _ = app.emit("changed", ());
     Ok(message)
@@ -1118,8 +1156,8 @@ pub fn undo_send(app: AppHandle, state: State<'_, AppState>, id: i64) -> Result<
 
 /// Kirim tanda baca untuk satu email.
 #[tauri::command]
-pub async fn send_receipt(app: AppHandle, state: State<'_, AppState>, email_id: String) -> Result<(), String> {
-    let a = active(&state)?;
+pub async fn send_receipt(app: AppHandle, state: State<'_, AppState>, account: Option<String>, email_id: String) -> Result<(), String> {
+    let a = owner(&state, account)?;
     if a.mail().is_some() {
         crate::receipt::send(&a, &email_id).await?;
     } else {
@@ -1232,8 +1270,8 @@ fn subject_of(a: &Active, id: &str) -> String {
 }
 
 #[tauri::command]
-pub async fn save_eml(app: AppHandle, state: State<'_, AppState>, email_id: String) -> Result<String, String> {
-    let a = active(&state)?;
+pub async fn save_eml(app: AppHandle, state: State<'_, AppState>, account: Option<String>, email_id: String) -> Result<String, String> {
+    let a = owner(&state, account)?;
     let data = raw_email(&a, &email_id).await?;
     let dir = app.path().download_dir().map_err(|e| e.to_string())?;
     let subject = subject_of(&a, &email_id);
@@ -1245,8 +1283,8 @@ pub async fn save_eml(app: AppHandle, state: State<'_, AppState>, email_id: Stri
 }
 
 #[tauri::command]
-pub async fn email_source(state: State<'_, AppState>, email_id: String) -> Result<EmailSource, String> {
-    let a = active(&state)?;
+pub async fn email_source(state: State<'_, AppState>, account: Option<String>, email_id: String) -> Result<EmailSource, String> {
+    let a = owner(&state, account)?;
     if a.mail().is_some() {
         let raw = raw_email(&a, &email_id).await?;
         let headers = mail_parser::MessageParser::default()
@@ -1279,8 +1317,8 @@ pub async fn email_source(state: State<'_, AppState>, email_id: String) -> Resul
 }
 
 #[tauri::command]
-pub async fn save_all_attachments(app: AppHandle, state: State<'_, AppState>, email_id: String) -> Result<SaveAll, String> {
-    let a = active(&state)?;
+pub async fn save_all_attachments(app: AppHandle, state: State<'_, AppState>, account: Option<String>, email_id: String) -> Result<SaveAll, String> {
+    let a = owner(&state, account)?;
     let body = a.db.lock().unwrap_or_else(|p| p.into_inner()).body(&email_id)?.ok_or("Email belum dibuka")?;
     let list: Vec<_> = body.attachments.into_iter().filter(|x| x.cid.is_none()).collect();
     if list.is_empty() {
@@ -1322,8 +1360,8 @@ pub async fn save_all_attachments(app: AppHandle, state: State<'_, AppState>, em
 }
 
 #[tauri::command]
-pub async fn attachment_preview(state: State<'_, AppState>, email_id: String, blob_id: String) -> Result<Preview, String> {
-    let a = active(&state)?;
+pub async fn attachment_preview(state: State<'_, AppState>, account: Option<String>, email_id: String, blob_id: String) -> Result<Preview, String> {
+    let a = owner(&state, account)?;
     let body = a.db.lock().unwrap_or_else(|p| p.into_inner()).body(&email_id)?.ok_or("Email belum dibuka")?;
     let att = body.attachments.into_iter().find(|x| x.blob_id == blob_id).ok_or("Lampiran tidak ditemukan")?;
     let kind = preview_kind(&att.mime, att.size);
@@ -1351,19 +1389,19 @@ fn trusted_of(a: &Active) -> Vec<String> {
 }
 
 #[tauri::command]
-pub fn trusted_senders(state: State<'_, AppState>) -> Result<Vec<String>, String> {
-    let a = active(&state)?;
+pub fn trusted_senders(state: State<'_, AppState>, account: Option<String>) -> Result<Vec<String>, String> {
+    let a = owner(&state, account)?;
     Ok(trusted_of(&a))
 }
 
 #[tauri::command]
-pub fn trust_sender(state: State<'_, AppState>, email: String, trusted: bool) -> Result<Vec<String>, String> {
+pub fn trust_sender(state: State<'_, AppState>, account: Option<String>, email: String, trusted: bool) -> Result<Vec<String>, String> {
     let alamat = email.trim().to_lowercase();
     let valid = alamat.split_once('@').is_some_and(|(u, d)| !u.is_empty() && !d.is_empty() && !alamat.contains(char::is_whitespace));
     if !valid {
         return Err("Alamat email tidak valid".into());
     }
-    let a = active(&state)?;
+    let a = owner(&state, account)?;
     let mut list = trusted_of(&a);
     if trusted {
         if !list.contains(&alamat) {
@@ -1391,8 +1429,8 @@ pub async fn sieve_save(state: State<'_, AppState>, rules: Vec<Rule>, replace_ac
 }
 
 #[tauri::command]
-pub async fn sieve_block_sender(app: AppHandle, state: State<'_, AppState>, email: String) -> Result<(), String> {
-    crate::rules::block(&*active(&state)?, &email).await?;
+pub async fn sieve_block_sender(app: AppHandle, state: State<'_, AppState>, account: Option<String>, email: String) -> Result<(), String> {
+    crate::rules::block(&*owner(&state, account)?, &email).await?;
     let _ = app.emit("changed", ());
     Ok(())
 }
@@ -1432,14 +1470,14 @@ fn write_labels(a: &Active, list: &[LabelDef]) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn labels(state: State<'_, AppState>) -> Result<Vec<LabelDef>, String> {
-    let a = active(&state)?;
+pub fn labels(state: State<'_, AppState>, account: Option<String>) -> Result<Vec<LabelDef>, String> {
+    let a = owner(&state, account)?;
     Ok(labels_of(&a))
 }
 
 #[tauri::command]
-pub fn label_save(state: State<'_, AppState>, name: String, color: String) -> Result<LabelDef, String> {
-    let a = active(&state)?;
+pub fn label_save(state: State<'_, AppState>, account: Option<String>, name: String, color: String) -> Result<LabelDef, String> {
+    let a = owner(&state, account)?;
     labels::validate_label(&name, &color)?;
     let mut list = labels_of(&a);
     if list.len() >= labels::max_labels() {
@@ -1501,11 +1539,11 @@ fn bulk_ids(v: &Value) -> Vec<String> {
 }
 
 #[tauri::command]
-pub fn label_apply(app: AppHandle, state: State<'_, AppState>, ids: Vec<String>, slug: String, value: bool) -> Result<(), String> {
+pub fn label_apply(app: AppHandle, state: State<'_, AppState>, account: Option<String>, ids: Vec<String>, slug: String, value: bool) -> Result<(), String> {
     if ids.is_empty() {
         return Err("Tidak ada email yang dipilih".into());
     }
-    let a = active(&state)?;
+    let a = owner(&state, account)?;
     {
         let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
         for id in &ids {
@@ -1520,8 +1558,8 @@ pub fn label_apply(app: AppHandle, state: State<'_, AppState>, ids: Vec<String>,
 }
 
 #[tauri::command]
-pub async fn search_advanced(app: AppHandle, state: State<'_, AppState>, filter: SearchFilter) -> Result<Vec<Email>, String> {
-    let a = active(&state)?;
+pub async fn search_advanced(app: AppHandle, state: State<'_, AppState>, account: Option<String>, filter: SearchFilter) -> Result<Vec<Email>, String> {
+    let a = owner(&state, account)?;
     let mailboxes = { a.db.lock().unwrap_or_else(|p| p.into_inner()).mailboxes()? };
     if a.mail().is_some() {
         let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
@@ -1540,8 +1578,8 @@ pub async fn search_advanced(app: AppHandle, state: State<'_, AppState>, filter:
 /// Lanjutan pencarian akun IMAP dan Exchange: isi email dan email lama yang belum ada di komputer ini.
 /// None: `search_advanced` sudah lengkap, atau server tidak bisa ditanya untuk jenis akun ini.
 #[tauri::command]
-pub async fn search_server(state: State<'_, AppState>, filter: SearchFilter) -> Result<Option<Vec<Email>>, String> {
-    let a = active(&state)?;
+pub async fn search_server(state: State<'_, AppState>, account: Option<String>, filter: SearchFilter) -> Result<Option<Vec<Email>>, String> {
+    let a = owner(&state, account)?;
     let able = if a.is_ews() { crate::ews::search_query(&filter, false).is_some() } else { a.is_imap() && crate::imap::search_criteria(&filter, false).is_some() };
     if !able {
         return Ok(None);
@@ -1849,8 +1887,8 @@ pub fn event_delete(app: AppHandle, state: State<'_, AppState>, id: String, noti
 }
 
 #[tauri::command]
-pub async fn invitation_respond(app: AppHandle, state: State<'_, AppState>, blob_id: String, status: String) -> Result<Event, String> {
-    let a = active(&state)?;
+pub async fn invitation_respond(app: AppHandle, state: State<'_, AppState>, account: Option<String>, blob_id: String, status: String) -> Result<Event, String> {
+    let a = owner(&state, account)?;
     if let Some(item) = blob_id.strip_prefix(crate::ews_pim::MEETING_PREFIX) {
         let ews = a.ews()?;
         let info = crate::ews_pim::meeting(&ews, item).await?.ok_or("Undangan tidak ditemukan")?;
@@ -2375,8 +2413,8 @@ const SETTING_MAX: usize = 500;
 const SIGNATURES_MAX: usize = 1_000_000;
 
 #[tauri::command]
-pub fn settings(state: State<'_, AppState>) -> Result<BTreeMap<String, String>, String> {
-    let a = active(&state)?;
+pub fn settings(state: State<'_, AppState>, account: Option<String>) -> Result<BTreeMap<String, String>, String> {
+    let a = owner(&state, account)?;
     let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
     stored_settings(&db)
 }

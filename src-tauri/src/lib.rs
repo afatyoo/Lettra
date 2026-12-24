@@ -102,6 +102,7 @@ pub fn run() {
             commands::account_add,
             commands::account_remove,
             commands::snapshot,
+            commands::unified_inbox,
             commands::sync_now,
             commands::open_email,
             commands::action,

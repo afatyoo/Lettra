@@ -289,7 +289,7 @@ impl Store {
 
     pub fn emails_in(&self, mailbox_id: &str, limit: usize) -> Result<Vec<Email>> {
         self.rows(
-            "SELECT e.data FROM emails e JOIN email_mailbox m ON m.email_id=e.id WHERE m.mailbox_id=?1 ORDER BY e.received_at DESC LIMIT ?2",
+            "SELECT e.data FROM emails e JOIN email_mailbox m ON m.email_id=e.id WHERE m.mailbox_id=?1 ORDER BY e.received_at DESC, e.id DESC LIMIT ?2",
             params![mailbox_id, limit as i64],
         )
     }
@@ -297,7 +297,7 @@ impl Store {
     pub fn emails_with_keyword(&self, slug: &str, limit: usize) -> Result<Vec<Email>> {
         let key = format!("$label-{slug}");
         self.rows(
-            "SELECT data FROM emails WHERE EXISTS (SELECT 1 FROM json_each(data, '$.keywords') WHERE value = ?1) ORDER BY received_at DESC LIMIT ?2",
+            "SELECT data FROM emails WHERE EXISTS (SELECT 1 FROM json_each(data, '$.keywords') WHERE value = ?1) ORDER BY received_at DESC, id DESC LIMIT ?2",
             params![key, limit as i64],
         )
     }
@@ -325,7 +325,7 @@ impl Store {
 
     pub fn flagged(&self, limit: usize) -> Result<Vec<Email>> {
         self.rows(
-            "SELECT data FROM emails WHERE json_extract(data, '$.flagged') = 1 ORDER BY received_at DESC LIMIT ?1",
+            "SELECT data FROM emails WHERE json_extract(data, '$.flagged') = 1 ORDER BY received_at DESC, id DESC LIMIT ?1",
             [limit as i64],
         )
     }

@@ -134,3 +134,17 @@ export const messages: Message[] = [
     attachments: [],
   },
 ];
+
+/** Isi akun contoh kedua. Id-nya sengaja sama dengan akun pertama, seperti yang terjadi di server sungguhan. */
+export const workMessages: Message[] = [
+  {
+    id: "m1", folderId: "inbox", from: { name: "Dewi Lestari", email: "dewi@contoh.test" }, to: "Anda",
+    subject: "Jadwal piket kantor", preview: "Jadwal piket minggu depan sudah siap, tolong dicek.",
+    html: "<p>Jadwal piket minggu depan sudah siap, tolong dicek.</p>", date: at(0, 8, 30), unread: true, flagged: false, attachments: [],
+  },
+  {
+    id: "m2", folderId: "inbox", from: { name: "Bagian Umum", email: "umum@contoh.test" }, to: "Anda",
+    subject: "Kunci ruang rapat", preview: "Kunci ruang rapat sekarang dititipkan di resepsionis.",
+    html: "<p>Kunci ruang rapat sekarang dititipkan di resepsionis.</p>", date: at(1, 14, 5), unread: false, flagged: false, attachments: [],
+  },
+];

@@ -5,7 +5,7 @@ import type { Backend, Identity, Outgoing, Upload } from "../data/backend";
 import { extractCidImages, fileSizeLabel, mentionsAttachment } from "./composeHelpers";
 import { t } from "../i18n";
 
-export type Draft = { to: string; cc: string; bcc?: string; subject: string; html: string; inReplyTo: string | null; files?: Upload[] }
+export type Draft = { to: string; cc: string; bcc?: string; subject: string; html: string; inReplyTo: string | null; files?: Upload[]; /** Akun pengirim bila bukan akun yang sedang dipilih. */ account?: string }
   & Partial<Pick<Outgoing, "identityId" | "holdSeconds" | "requestReceipt" | "priority" | "replyTo">>;
 
 export const emptyDraft: Draft = { to: "", cc: "", subject: "", html: "", inReplyTo: null };

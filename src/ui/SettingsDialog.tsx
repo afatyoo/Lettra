@@ -545,7 +545,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                       </label>
                       <div className="rule-list-text">
                         <b>{rule.name}</b>
-                        <small>{rule.conditions.length} {" "}{t("syarat ·")}{" "}{rule.actions.length} {" "}{t("tindakan")}</small>
+                        <small>{t("Syarat: {n}", { n: rule.conditions.length })} · {t("Tindakan: {n}", { n: rule.actions.length })}</small>
                       </div>
                       <button className="icon-btn" aria-label={t("Naikkan {name}", { name: rule.name })} disabled={index === 0}
                         onClick={() => {

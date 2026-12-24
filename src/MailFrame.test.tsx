@@ -49,6 +49,8 @@ describe("MailFrame", () => {
 describe("email gelap", () => {
   it("teks biasa boleh digelapkan, HTML berwarna tidak", () => {
     expect(canDarken("<p>Halo,<br>apa kabar <b>Budi</b></p>")).toBe(true);
+    expect(canDarken('<div style="white-space:pre-wrap;font-family:system-ui">Teks biasa</div>')).toBe(true);
+    expect(canDarken('<div style="white-space:pre-wrap;font-family:system-ui"><p style="color:red">x</p></div>')).toBe(false);
     expect(canDarken('<p style="color:red">Promo</p>')).toBe(false);
     expect(canDarken("<table bgcolor=#fff><tr><td>x</td></tr></table>")).toBe(false);
   });
