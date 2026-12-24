@@ -53,6 +53,15 @@ describe("jendela tulis", () => {
     expect(await screen.findByText(/Belum ada kunci OpenPGP untuk budi@contoh.test/)).toBeTruthy();
   });
 
+  it("pesan gagal kirim hilang setelah enkripsi dimatikan", async () => {
+    compose(fake({ send: vi.fn(async () => { throw "kunci penerima belum ada"; }) }));
+    fireEvent.click(await lock());
+    fireEvent.click(screen.getByRole("button", { name: /^Kirim$/ }));
+    expect(await screen.findByText("kunci penerima belum ada")).toBeTruthy();
+    fireEvent.click(await lock());
+    expect(screen.queryByText("kunci penerima belum ada")).toBeNull();
+  });
+
   it("draft terenkripsi tidak disalin ke server, dan salinan lamanya dibuang", async () => {
     const b = fake();
     saveDraft(ME, "d1", { ...emptyDraft, to: "budi@contoh.test", html: "<p>isi</p>" });

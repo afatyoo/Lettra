@@ -10,6 +10,7 @@ Download the latest version from the [releases page](https://github.com/afatyoo/
 2. Open Lettra from Applications. macOS says it cannot verify the developer. Click **Done** (or **Cancel**).
 3. Open **System Settings > Privacy & Security** and scroll down to **Security**. You will see a line about Lettra being blocked. Click **Open Anyway**, then confirm with your password or Touch ID.
 4. Lettra opens. From now on it opens normally, and later versions arrive through the built-in updater.
+5. macOS asks whether Lettra may send notifications. Answer before you quit Lettra, because macOS treats no answer as a refusal. You can change it later in **System Settings > Notifications**.
 
 On macOS 14 or older you can instead right-click Lettra in Applications, choose **Open**, then **Open** again.
 
@@ -27,7 +28,7 @@ xattr -dr com.apple.quarantine /Applications/lettra.app
 
 ## Linux
 
-Lettra needs WebKitGTK 4.1, which Ubuntu 22.04, Debian 12, Fedora 38 and newer releases have. Pick one file:
+Lettra needs WebKitGTK 4.1, which Ubuntu 22.04, Debian 12, Fedora 38 and newer releases have. The packages are for 64-bit Intel and AMD computers (x86_64). Pick one file:
 
 * **Debian, Ubuntu, Mint:** `sudo apt install ./lettra_..._amd64.deb`
 * **Fedora, openSUSE:** `sudo dnf install ./lettra-...x86_64.rpm`, or `sudo zypper install ./lettra-...x86_64.rpm`
@@ -44,3 +45,5 @@ Removing the warning needs an Apple Developer ID (paid yearly) and a Windows cod
 ## Updating
 
 From beta.3 on, open **Settings > About > Check for updates**, or wait for the update banner. Older betas need one manual download.
+
+On Linux, updates start with beta.14. The `.deb` and `.rpm` packages ask for an administrator password when an update is installed. The `.AppImage` replaces its own file, so keep it in a folder you can write to.

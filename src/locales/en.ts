@@ -497,7 +497,7 @@ export const en: Record<string, string> = {
   "Email yang dibuang langsung dihapus, karena akun POP3 tidak punya folder Sampah.": "Discarded emails are deleted right away, because POP3 accounts have no Trash folder.",
   "Semua peserta akan dikirimi perubahan jam atau tempat ini.": "All attendees will be sent this change of time or place.",
   "Kalender dan kontak": "Calendar and contacts",
-  "Lewat CalDAV dan CardDAV untuk {account}. Kontak bisa diubah, kalender baru bisa dibaca.": "Over CalDAV and CardDAV for {account}. Contacts can be edited, the calendar is read only for now.",
+  "Lewat CalDAV dan CardDAV untuk {account}. Kontak dan acaranya bisa diubah di Lettra.": "Over CalDAV and CardDAV for {account}. You can edit contacts and events in Lettra.",
   "tidak ditemukan": "not found",
   "Server ditemukan di {host}, di luar domain email ini. Password akun ini akan dikirim ke sana.": "A server was found at {host}, outside this email domain. The password of this account will be sent there.",
   "Izinkan {host}": "Allow {host}",

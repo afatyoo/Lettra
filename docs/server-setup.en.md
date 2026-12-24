@@ -26,7 +26,7 @@ Lettra uses a public client (no secret) with these values.
 | Type | Public, no client secret |
 | Grants | Authorization code and refresh token |
 | Redirect URI | `http://127.0.0.1/callback` |
-| Scope | `mail` (`urn:ietf:params:oauth:scope:mail`) |
+| Scope | `mail` (`urn:ietf:params:oauth:scope:mail`), plus `contacts` and `calendars` when the server offers them |
 
 The redirect uses a loopback address because the app opens a random local port on the user's computer to receive the sign-in result. Stalwart matches any port for loopback addresses, so a single entry without a port is enough.
 
@@ -41,6 +41,8 @@ stalwart-cli --url https://mail.example.com create OAuthClient --json '{
   "grantTypes": {"authorizationCode": true, "refreshToken": true}
 }'
 ```
+
+Lettra always asks for `mail`. It also asks for `urn:ietf:params:oauth:scope:contacts` and `urn:ietf:params:oauth:scope:calendars` when the server lists them in `scopes_supported`. In that case allow those two scopes for the client as well, otherwise contacts and calendars do not show up.
 
 ### With the WebUI
 
@@ -110,6 +112,7 @@ The app is available in English and Indonesian. Error messages are quoted as the
 | "The server cannot be reached" | The hostname cannot be reached, or the certificate is not trusted | Install a certificate from a public CA and check DNS |
 | "Your session ended, sign in again." | The refresh token expired or was revoked | Sign in again. Set the refresh token lifetime on the OIDC provider |
 | Sign-in works but the inbox fails | The `mail` scope was not granted | Add the scope to the OAuth client |
+| Contacts or Calendar are missing | The server does not offer JMAP Contacts and Calendars, or their scopes were not granted | Add the `contacts` and `calendars` scopes to the OAuth client, then sign out and sign in again |
 | New mail does not appear automatically | A proxy blocks push (EventSource) | Disable buffering for `/jmap/eventsource`. Lettra still checks for new mail about once a minute |
 | Large attachments or emails fail | A size limit on the server or reverse proxy | Raise the upload limit on the reverse proxy |
 

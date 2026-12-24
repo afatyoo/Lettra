@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { readFileSync } from "node:fs";
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { LINK_SCRIPT_BODY, MailFrame, buildDoc, canDarken } from "./MailFrame";
 
@@ -43,6 +43,20 @@ describe("MailFrame", () => {
 
     window.dispatchEvent(new MessageEvent("message", { data: { lettra: "link", href: "javascript:alert(1)" }, source: frame.contentWindow }));
     expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("iframe baru terlihat setelah isinya melapor, juga saat pindah email", () => {
+    const { container, rerender } = render(<MailFrame html="<p>satu</p>" allowRemote={false} />);
+    const frame = container.querySelector("iframe")!;
+    const report = () => act(() => { window.dispatchEvent(new MessageEvent("message", { data: { lettra: "height", height: 120 }, source: frame.contentWindow })); });
+    expect(frame.style.visibility).toBe("hidden");
+    report();
+    expect(frame.style.visibility).toBe("");
+    expect(frame.style.height).toBe("120px");
+    rerender(<MailFrame html="<p>dua</p>" allowRemote={false} />);
+    expect(frame.style.visibility).toBe("hidden");
+    report();
+    expect(frame.style.visibility).toBe("");
   });
 });
 

@@ -32,4 +32,4 @@ When you add an Exchange account, Lettra also signs in to the usual Exchange add
 
 ## Removing your data
 
-Removing an account in Lettra deletes its local copy and its password or sign-in token. Unfinished drafts stay on this computer until you discard them, so discard them first if you do not want to keep them. Emails on the server are not affected.
+Removing an account in Lettra deletes its local copy and its password or sign-in token. Unfinished drafts stay on this computer until you discard them, so discard them first if you do not want to keep them. OpenPGP and S/MIME keys are shared by all accounts and stay too, until you delete them under **Settings > Encryption**. Emails on the server are not affected.

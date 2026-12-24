@@ -279,6 +279,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
   function toggleEncrypt() {
     cryptPicked.current = true;
     cryptTouched.current = true;
+    setError("");
     setEncrypt(!encrypt);
     if (!encrypt && choice?.canSign) setSign(true);
   }

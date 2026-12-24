@@ -7,9 +7,9 @@ Full notes and installers for each version are on the [releases page](https://gi
 ### New
 
 * Linux: `.deb`, `.rpm` and `.AppImage` packages, with tray icon, notifications, `mailto:` links and passwords in GNOME Keyring or KWallet.
-* Email encryption and signatures with OpenPGP and S/MIME: create, import and back up keys in Settings, encrypt or sign while writing, and see who signed an email while reading.
+* Email encryption and signatures with OpenPGP and S/MIME on every account type: create an OpenPGP key or import your own keys and certificates, back them up in Settings, encrypt or sign while writing, and see who signed an email while reading.
 * Snooze an email until a chosen time, schedule an email to send later, and save reply templates per account.
-* Command palette (Cmd+Shift+P, or Ctrl+Shift+P on Windows), also while the cursor is inside an email.
+* Command palette (Cmd+Shift+P, or Ctrl+Shift+P on Windows and Linux), also while the cursor is inside an email.
 * Combined inbox for all accounts, and a summary of today's mail, events and tasks.
 * Undo send, rules, block sender, read receipts, quota and automatic replies on more account types.
 * Search on IMAP and Exchange servers for mail that is not on this computer yet.
@@ -38,6 +38,8 @@ Full notes and installers for each version are on the [releases page](https://gi
 * The date and sender above an email stay on one line in a narrow reading pane.
 * The account menu no longer runs past the sidebar, so unread counts and the active account are visible.
 * Folders created by an Outlook import are named "Import" when Lettra is in English.
+* The mail list says "1 message" instead of "1 messages".
+* No more white flash when an email opens in dark mode.
 * Shortcut hints show Ctrl instead of ⌘ on Windows and Linux.
 * Keyboard shortcuts keep working after ticking the box of an email.
 

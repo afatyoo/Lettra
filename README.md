@@ -8,7 +8,7 @@ A desktop email client for macOS, Windows and Linux that talks to the server ove
 
 ## Download
 
-Get the installer for your system from [Releases](https://github.com/afatyoo/Lettra/releases): `.dmg` for macOS (Apple Silicon and Intel), `-setup.exe` for Windows, and `.deb`, `.rpm` or `.AppImage` for Linux (new in the next beta).
+Get the installer for your system from [Releases](https://github.com/afatyoo/Lettra/releases): `.dmg` for macOS (Apple Silicon and Intel), `-setup.exe` for Windows, and `.deb`, `.rpm` or `.AppImage` for Linux (from beta.14 on).
 
 The beta builds are not signed yet, so the system warns you the first time:
 
@@ -27,7 +27,7 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 * Snooze: hide an email until a chosen time, stored on this computer only
 * All inboxes: one list for every account; replies, moves and deletes always go through the account that owns the email
 * Server discovery via SRV records
-* Local SQLite cache, incremental sync, push over EventSource, desktop notifications, tray icon
+* Local SQLite cache, incremental sync, push over EventSource, desktop notifications (click one to open its email), tray icon
 * Read, search (including advanced search), attachments, inline `cid:` images, conversations within a folder
 * Compose, reply and forward with formatting, attachments, several drafts at once and reply templates
 * Scheduled send: pick a date and time; Lettra sends the email itself, so it has to be open (an email that is overdue goes out on the next start)
@@ -41,13 +41,13 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 * Tasks: lists, subtasks, due dates, priority, repeat and reminders, shown in the calendar
 * Notes: formatted text, checklists, images, attachments, labels, pinning and search
 * Tasks and notes sync through mail folders on JMAP, IMAP and Exchange accounts, and can be created from an email
-* Automatic updates from beta.3 on, checked in the background or from Settings > About
+* Automatic updates from beta.3 on, checked in the background or from Settings > About; on Linux from beta.14 on, where the `.deb` and `.rpm` packages ask for an administrator password
 * Contact groups, vCard import and export, duplicate merging
 * Interface in Indonesian or English, chosen in Settings, including tray, notifications and error messages
 * Command palette (Cmd+Shift+P, or Ctrl+Shift+P on Windows and Linux): open folders and screens, act on the open or selected emails, change settings
 * Keyboard reachable controls, labelled for screen readers, colours checked against WCAG AA contrast
 * Offline queue for actions, outgoing mail, contacts and calendar events
-* Email HTML is sanitized in Rust and rendered in a script-free iframe, remote images are blocked by default
+* Email HTML is sanitized in Rust and rendered in an isolated iframe that runs no script from the email, remote images are blocked by default
 * Light and dark mode
 * IMAP and POP3 accounts with SMTP, including self signed server certificates you choose to trust
 * Exchange accounts over EWS (Exchange 2010 SP2 and later, Stalwart): Autodiscover, mail, contacts and contact groups, calendar, meeting invitation replies and vacation reply
@@ -75,7 +75,7 @@ To only look at the interface, run `pnpm dev`, open `http://localhost:1420`, and
 Full setup guide: [docs/server-setup.en.md](docs/server-setup.en.md) ([Bahasa Indonesia](docs/server-setup.md)).
 
 * JMAP Mail and Submission over HTTPS with a valid certificate
-* A public OAuth client with id `lettra`, redirect URI `http://127.0.0.1/callback`, scope `mail`
+* A public OAuth client with id `lettra`, redirect URI `http://127.0.0.1/callback`, scope `mail`, plus `contacts` and `calendars` when the server offers them
 
 ### Local test server
 
@@ -94,10 +94,10 @@ dev/live-tests.sh   # against a throwaway Stalwart, needs Docker
 | Path | Contents |
 |---|---|
 | `src/` | React and TypeScript interface |
-| `src-tauri/src/` | Rust core: auth, jmap, store, sync, ops |
+| `src-tauri/src/` | Rust core: auth, jmap, imap, ews, crypt, store, sync, ops |
 | `dev/` | Local Stalwart and sample emails |
 | `design/` | Logo source and icon generator |
-| `docs/` | Design, plans and findings (in Indonesian) |
+| `docs/` | User and server guides, release steps, and design notes (partly in Indonesian) |
 
 ## License
 

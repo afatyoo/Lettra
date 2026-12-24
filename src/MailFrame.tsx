@@ -53,6 +53,8 @@ export function MailFrame({ html, allowRemote, onOpenLink }: {
   const frame = useRef<HTMLIFrameElement>(null);
   const dark = useDark() && canDarken(html);
   const [height, setHeight] = useState<number | null>(null);
+  // Sebelum isinya jadi, iframe digambar putih oleh WebKit dan menyilaukan di tema gelap.
+  const [shown, setShown] = useState<string | null>(null);
 
   useEffect(() => {
     function onMessage(e: MessageEvent) {
@@ -63,6 +65,7 @@ export function MailFrame({ html, allowRemote, onOpenLink }: {
       if (!data || typeof data !== "object") return;
       if (data.lettra === "height" && typeof data.height === "number" && Number.isFinite(data.height)) {
         setHeight(Math.min(Math.max(Math.ceil(data.height), 40), 30000));
+        setShown(html);
         return;
       }
       if (data.lettra === "palette") {
@@ -75,7 +78,8 @@ export function MailFrame({ html, allowRemote, onOpenLink }: {
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [onOpenLink]);
+  }, [onOpenLink, html]);
 
-  return <iframe ref={frame} title="Isi email" className={`mail-body ${dark ? "dark" : ""}`} sandbox="allow-scripts" style={height === null ? undefined : { flex: "none", height }} srcDoc={buildDoc(html, allowRemote, dark)} />;
+  return <iframe ref={frame} title="Isi email" className={`mail-body ${dark ? "dark" : ""}`} sandbox="allow-scripts" onLoad={() => setShown(html)}
+    style={{ ...(height === null ? {} : { flex: "none", height }), visibility: shown === html ? undefined : "hidden" }} srcDoc={buildDoc(html, allowRemote, dark)} />;
 }

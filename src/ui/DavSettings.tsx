@@ -50,7 +50,7 @@ export function DavSettings({ backend, account }: { backend: Backend; account: s
   return (
     <div className="dav-settings">
       <h4>{t("Kalender dan kontak")}</h4>
-      <p className="note">{t("Lewat CalDAV dan CardDAV untuk {account}. Kontak bisa diubah, kalender baru bisa dibaca.", { account })}</p>
+      <p className="note">{t("Lewat CalDAV dan CardDAV untuk {account}. Kontak dan acaranya bisa diubah di Lettra.", { account })}</p>
       {line(t("Kalender"), status.calendar)}
       {line(t("Kontak"), status.contacts)}
       {status.ask && (
