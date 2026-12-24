@@ -46,6 +46,16 @@ describe("membuka dan menutup palet", () => {
     expect(document.activeElement).toBe(cari);
   });
 
+  it("terbuka juga saat fokus ada di dalam isi email", async () => {
+    await buka();
+    fireEvent.click(card(PENAWARAN));
+    const frame = await waitFor(() => { const f = document.querySelector<HTMLIFrameElement>("iframe.mail-body"); expect(f).toBeTruthy(); return f!; });
+    fireEvent(window, new MessageEvent("message", { data: { lettra: "palette" }, source: window }));
+    expect(palet()).toBeNull();
+    fireEvent(window, new MessageEvent("message", { data: { lettra: "palette" }, source: frame.contentWindow }));
+    expect(document.activeElement).toBe(kolom());
+  });
+
   it("Cmd+P dan Cmd+K tidak membuka palet", async () => {
     await buka();
     fireEvent.keyDown(document.body, { key: "p", metaKey: true });
