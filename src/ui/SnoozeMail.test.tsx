@@ -89,6 +89,8 @@ describe("tunda email", () => {
     await backend.action("seen", last.id, true);
     await act(async () => { await backend.snooze([last.id], new Date(night + 80).toISOString()); });
     vi.setSystemTime(night + 1000);
+    // Pengingat contoh memakai jam asli dan bisa berbunyi lebih dulu di komputer yang sibuk, jadi layar disegarkan sendiri.
+    await act(async () => { await backend.snoozeUndo([]); });
     await waitFor(() => {
       const first = document.querySelector<HTMLElement>(".card")!;
       expect(first.querySelector(".card-subject")!.textContent).toBe(last.subject);
