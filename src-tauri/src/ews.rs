@@ -568,12 +568,31 @@ async fn check_seals(ews: &Ews, unsure: &[String], list: &mut [crate::store::Ema
     for ids in unsure.chunks(50) {
         let Ok(items) = get_items(ews, ids, r#"<t:FieldURI FieldURI="item:Attachments"/>"#).await else { return };
         for (id, item) in ids.iter().zip(items) {
-            let wrap = item.find("Attachments").map(seals_of).unwrap_or(Wrap::None);
+            let Some(files) = item.find("Attachments") else { continue };
+            let wrap = seals_of(files);
+            // Seluruh emailnya ada di dalam satu lampiran: hanya isinya yang tahu ada lampiran atau tidak.
+            let inside = match packed_size(files) {
+                Some(size) if size > PACKED_MAX => true,
+                Some(_) => raw(ews, id).await.map_or(true, |mime| crate::mime::raw_has_attachment(&mime)),
+                None => false,
+            };
             if let Some(m) = list.iter_mut().find(|m| &m.id == id).filter(|_| wrap != Wrap::None) {
-                m.has_attachment = false;
+                m.has_attachment = inside;
                 m.encrypted = wrap == Wrap::Encrypted;
             }
         }
+    }
+}
+
+/// Di atas ini email bertanda tangan dianggap berlampiran tanpa mengunduhnya, supaya sinkron tidak berat.
+const PACKED_MAX: u64 = 256 * 1024;
+
+/// Exchange (juga Stalwart sejak 1.3) menyajikan email bertanda tangan S/MIME sebagai satu lampiran
+/// `multipart/signed` berisi seluruh email. Hasilnya ukuran lampiran itu.
+fn packed_size(attachments: &Node) -> Option<u64> {
+    match attachments.children.as_slice() {
+        [f] if f.text_of("ContentType").to_ascii_lowercase().starts_with("multipart/signed") => Some(f.text_of("Size").parse().unwrap_or(0)),
+        _ => None,
     }
 }
 
@@ -1503,6 +1522,12 @@ mod tests {
         assert_eq!(files(&[("", "application/pgp-encrypted"), ("encrypted.asc", "application/octet-stream")]), Wrap::Encrypted);
         assert_eq!(files(&[("smime.p7m", "application/pkcs7-mime")]), Wrap::Encrypted);
         assert_eq!(files(&[("kunci.asc", "application/pgp-keys")]), Wrap::None);
+        assert_eq!(files(&[("smime.p7m", "multipart/signed")]), Wrap::Signed);
+        let packed = |x: &str| packed_size(parse_tree(&format!(r#"<r xmlns:t="t"><t:Attachments>{x}</t:Attachments></r>"#)).find("Attachments").unwrap());
+        let one = r#"<t:FileAttachment><t:Name>smime.p7m</t:Name><t:ContentType>multipart/signed</t:ContentType><t:Size>3192</t:Size></t:FileAttachment>"#;
+        assert_eq!(packed(one), Some(3192));
+        assert_eq!(packed(&one.repeat(2)), None);
+        assert_eq!(packed(&one.replace("multipart/signed", "application/pkcs7-signature")), None);
     }
 
     #[test]

@@ -90,6 +90,11 @@ pub fn head_has_attachment(head: &[u8]) -> bool {
     MessageParser::default().parse_headers(head).is_some_and(|m| has_attachment(&m))
 }
 
+/// Lampiran sungguhan di email utuh, tanpa menghitung bagian tanda tangannya.
+pub fn raw_has_attachment(raw: &[u8]) -> bool {
+    MessageParser::default().parse(raw).is_none_or(|m| has_attachment(&m))
+}
+
 fn has_attachment(msg: &Message) -> bool {
     // Isi email terenkripsi: ada tidaknya lampiran baru diketahui setelah dibuka.
     if wrap(msg) == Wrap::Encrypted {
