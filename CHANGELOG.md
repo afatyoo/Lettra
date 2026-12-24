@@ -14,7 +14,10 @@ Full notes and installers for each version are on the [releases page](https://gi
 * Undo send, rules, block sender, read receipts, quota and automatic replies on more account types.
 * Search on IMAP and Exchange servers for mail that is not on this computer yet.
 * Answer meeting invitations from the email on IMAP accounts.
-* Change or delete a single occurrence of a repeating event on IMAP accounts.
+* Change or delete a single occurrence of a repeating event, or the whole series, on JMAP, Exchange and IMAP accounts.
+* Recipients are shown as separate addresses you can remove one by one. An address that is not valid is marked red and stops the email from being sent.
+* Drop files on the compose window to attach them. Lettra asks before it sends an email without a subject.
+* Encrypted emails are marked with a lock in the mail list.
 * Rename and recolour labels. Each email being written keeps its own draft.
 * Archiving, deleting, moving or snoozing the open email opens the next one. The display options menu can switch this back to the list.
 * Archive, delete, read and snooze buttons on a row when you point at it.
@@ -25,6 +28,9 @@ Full notes and installers for each version are on the [releases page](https://gi
 * Emptying a folder and deleting from Trash ask for confirmation.
 * The buttons above the reading pane can be undone, like the keyboard shortcuts.
 * Esc closes the compose window and keeps the draft.
+* The signature and encryption details above an email take one line and open on click. A warning is always open.
+* When a recipient has no key, one message says so, with buttons to open the Encryption settings or turn encryption off.
+* The sidebar shrinks to icons in a narrow window, and the window has a smallest size.
 
 ### Fixed
 
@@ -34,7 +40,9 @@ Full notes and installers for each version are on the [releases page](https://gi
 * Blank rows in the mail list on macOS, and links that did not open in the built app.
 * New mail no longer replaces the email you are reading when you return to the window. An email opens from a notification only when you click that notification, also for another account.
 * Updated `serde_json` to 1.0.157, which closes three published security advisories.
-* Signed emails without attachments no longer show the attachment icon on IMAP and POP3 accounts.
+* Signed emails without attachments no longer show the attachment icon, on every account type.
+* Recipient names with punctuation, such as "Budi (IT) @ Office", no longer stop an email from being sent on IMAP and POP3 accounts.
+* A file dropped outside the compose window no longer replaces the Lettra window.
 * The date and sender above an email stay on one line in a narrow reading pane.
 * The account menu no longer runs past the sidebar, so unread counts and the active account are visible.
 * Folders created by an Outlook import are named "Import" when Lettra is in English.
