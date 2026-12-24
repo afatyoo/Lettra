@@ -68,9 +68,10 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: Lettra ${{ github.ref_name }}
-          releaseBody: Unsigned build. See docs/server-setup.md to prepare a server.
+          releaseBody: See CHANGELOG.md for what is new.
           releaseDraft: true
-          prerelease: true
+          # Versi dengan tanda hubung (0.1.0-beta.14) adalah pre-release, 1.0.0 rilis penuh.
+          prerelease: ${{ contains(github.ref_name, '-') }}
           args: ${{ matrix.args }}
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true

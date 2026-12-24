@@ -1,0 +1,56 @@
+# Changelog
+
+Full notes and installers for each version are on the [releases page](https://github.com/afatyoo/Lettra/releases).
+
+## Unreleased (0.1.0-beta.14)
+
+### New
+
+* Snooze an email until a chosen time, schedule an email to send later, and save reply templates per account.
+* Command palette (Cmd+Shift+P, or Ctrl+Shift+P on Windows), also while the cursor is inside an email.
+* Combined inbox for all accounts, and a summary of today's mail, events and tasks.
+* Undo send, rules, block sender, read receipts, quota and automatic replies on more account types.
+* Search on IMAP and Exchange servers for mail that is not on this computer yet.
+* Answer meeting invitations from the email on IMAP accounts.
+* Rename and recolour labels. Each email being written keeps its own draft.
+* Archiving, deleting, moving or snoozing the open email opens the next one. The display options menu can switch this back to the list.
+* Archive, delete, read and snooze buttons on a row when you point at it.
+
+### Changed
+
+* Archiving or deleting a conversation row moves every email of that conversation in the folder, not only the newest one.
+* Emptying a folder and deleting from Trash ask for confirmation.
+* The buttons above the reading pane can be undone, like the keyboard shortcuts.
+* Esc closes the compose window and keeps the draft.
+
+### Fixed
+
+* Sending no longer waits for a sync, and snoozed mail returns on time while Lettra is open.
+* macOS asks for notification permission, and Settings shows when it is off.
+* Blank rows in the mail list on macOS, and links that did not open in the built app.
+* Keyboard shortcuts keep working after ticking the box of an email.
+
+### Security
+
+* Files saved from an email are marked as downloaded, so macOS and Windows can check them before they open.
+* Attachment names can no longer hide their real file type with text direction characters.
+* Updated the libraries that clean email HTML and build outgoing mail.
+
+## 0.1.0-beta.13 (22 December 2026)
+
+* Contacts and an editable calendar for IMAP accounts, over CardDAV and CalDAV.
+* New look and motion on every screen.
+* Fixed: a connection cut in the middle of an IMAP sync could empty the mail list on this computer until the next full sync.
+
+## 0.1.0-beta.12 (22 December 2026)
+
+* Attendees of meetings created on a JMAP account now receive invitations, updates and cancellations.
+* Choose whether to tell attendees when you delete a meeting.
+
+## 0.1.0-beta.11 (22 December 2026)
+
+* Tasks and notes, synced through the mail server.
+* PST import reads tasks, notes, recurring events and Outlook 97 to 2002 files.
+* Fixed: IMAP sync could stop until Lettra was restarted.
+
+Older versions are described on the releases page.

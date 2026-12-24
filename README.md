@@ -55,6 +55,8 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 
 The installers are not signed or notarized yet, so the system warns on first launch. JMAP servers get the full feature set. IMAP and POP3 accounts (with SMTP on port 465 or 587) cover mail, tasks and notes (POP3 keeps tasks and notes on this computer only). Filter rules on Exchange, POP3, and IMAP servers without ManageSieve only work while Lettra is open, and those IMAP servers and POP3 have no vacation reply. IMAP accounts get contacts and calendars over CardDAV and CalDAV, and meeting invitations can be answered from the email; a repeating event is edited as a whole series. On Exchange accounts Lettra labels stay on the device. Microsoft 365 needs modern sign-in and is not supported. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
 
+Privacy: [docs/privacy.md](docs/privacy.md). Reporting a vulnerability: [SECURITY.md](SECURITY.md). Changes per version: [CHANGELOG.md](CHANGELOG.md).
+
 ## Running
 
 You need Rust 1.91 or newer, Node 22 or newer, pnpm, and the [Tauri 2 prerequisites](https://tauri.app/start/prerequisites/).
@@ -64,7 +66,7 @@ pnpm install
 pnpm tauri dev
 ```
 
-To only look at the interface, run `pnpm dev`, open `http://localhost:1420`, and choose **Lihat dengan data contoh** (view with sample data).
+To only look at the interface, run `pnpm dev`, open `http://localhost:1420`, and choose **Try with sample data**.
 
 ### Server requirements
 
