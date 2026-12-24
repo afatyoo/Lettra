@@ -557,7 +557,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     }
   }
   function quoted(m: Email, text: string) {
-    return `<p><br></p><p>${escapeHtml(t("Pada {date}, {name} menulis:", { date: longTime(m.receivedAt), name: m.fromName }))}</p><blockquote>${escapeHtml(text || m.preview).replace(/\n/g, "<br>")}</blockquote>`;
+    return `<p><br></p><p data-quote>${escapeHtml(t("Pada {date}, {name} menulis:", { date: longTime(m.receivedAt), name: m.fromName }))}</p><blockquote>${escapeHtml(text || m.preview).replace(/\n/g, "<br>")}</blockquote>`;
   }
   /** Tanda tangan akun pemilik email, supaya balasan tidak memakai tanda tangan akun lain. */
   async function libraryOf(account?: string): Promise<SignatureLibrary> {

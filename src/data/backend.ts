@@ -304,7 +304,7 @@ export function liveBackend(account: string, server?: string): Backend {
     saveAttachment: (emailId, blobId) => invoke("save_attachment", { account, emailId, blobId }),
     openLink: (url) => invoke("open_link", { url }),
     settings: () => invoke("settings", { account }),
-    setSetting: (key, value) => invoke("set_setting", { key, value }),
+    setSetting: (key, value) => invoke("set_setting", { account, key, value }),
     sync: () => invoke("sync_now", { account }),
     folderOpened: (mailbox) => invoke("folder_opened", { mailbox }),
     mailPassword: (password) => invoke("mail_password", { password }),

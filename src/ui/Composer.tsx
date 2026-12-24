@@ -1,9 +1,11 @@
 import { EMPTY_LIBRARY, signatureBlock, signatureFor, type SignatureLibrary } from "./signatures";
 import { useEffect, useRef, useState } from "react";
-import { IconBold, IconDots, IconItalic, IconLink, IconList, IconMaximize, IconMinus, IconPaperclip, IconSend, IconTrash, IconX } from "@tabler/icons-react";
+import { IconBold, IconDots, IconItalic, IconLink, IconList, IconMaximize, IconMinus, IconPaperclip, IconSend, IconTemplate, IconTrash, IconX } from "@tabler/icons-react";
 import type { Backend, Identity, Outgoing, Upload } from "../data/backend";
 import { extractCidImages, fileSizeLabel, mentionsAttachment } from "./composeHelpers";
 import { dropDraft, newDraftId, pushDraft, saveDraft, serverIdOf, type SaveResult } from "./draftStore";
+import { TemplateMenu } from "./TemplateMenu";
+import { insertTemplate, templateBody } from "./templates";
 import { t } from "../i18n";
 
 export type Draft = { to: string; cc: string; bcc?: string; subject: string; html: string; inReplyTo: string | null; files?: Upload[]; /** Akun pengirim bila bukan akun yang sedang dipilih. */ account?: string;
@@ -74,6 +76,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
   const [min, setMin] = useState(false);
   const [big, setBig] = useState(false);
   const [link, setLink] = useState<string | null>(null);
+  const [panel, setPanel] = useState<"template" | null>(null);
   const [identities, setIdentities] = useState<Identity[]>([]);
   const [fromId, setFromId] = useState<string>(draft.identityId ?? "");
   const [hold, setHold] = useState(draft.holdSeconds ?? DEFAULT_HOLD);
@@ -166,6 +169,22 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
   }
 
   const format = (cmd: string, value?: string) => { editor.current?.focus(); document.execCommand(cmd, false, value); touched(); };
+
+  /** Letak kursor sebelum panel mengambil fokus. */
+  const cursor = useRef<Range | null>(null);
+  function togglePanel(next: "template") {
+    const s = window.getSelection();
+    if (s && s.rangeCount && editor.current?.contains(s.anchorNode)) cursor.current = s.getRangeAt(0).cloneRange();
+    setPanel(panel === next ? null : next);
+  }
+  function putTemplate(html: string) {
+    if (!editor.current) return;
+    insertTemplate(editor.current, html, cursor.current);
+    cursor.current = null;
+    setPanel(null);
+    editor.current.focus();
+    touched();
+  }
 
   function applyLink() {
     const url = link?.trim() ?? "";
@@ -281,6 +300,9 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
           <button type="submit" className="tool primary">{t("Sisipkan")}</button>
         </form>
       )}
+      {panel === "template" && (
+        <TemplateMenu backend={backend} onInsert={putTemplate} currentBody={() => templateBody(editor.current!)} onClose={() => setPanel(null)} />
+      )}
       {(showOpts || identities.length > 1 || signatures.length > 1 || images.length > 0) && <div className="composer-options">
         {identities.length > 1 && (
           <label className="opt">{t("Dari")}
@@ -348,6 +370,8 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
         <label className="icon-btn" aria-label={t("Lampirkan berkas")} title={t("Lampirkan berkas")}>
           <IconPaperclip size={17} /><input type="file" multiple hidden onChange={(e) => { attach(e.target.files); e.target.value = ""; }} />
         </label>
+        <button className={`icon-btn ${panel === "template" ? "on" : ""}`} aria-label={t("Template")} title={t("Template")} aria-expanded={panel === "template"}
+          onMouseDown={(e) => e.preventDefault()} onClick={() => togglePanel("template")}><IconTemplate size={17} /></button>
         <button className={`icon-btn ${showOpts ? "on" : ""}`} aria-label={t("Opsi kirim")} title={t("Opsi kirim")} aria-expanded={showOpts} onClick={() => setShowOpts(!showOpts)}><IconDots size={17} /></button>
         <span className="grow" />
         <button className="icon-btn" aria-label={t("Buang draft")} title={t("Buang draft")} onClick={discard}><IconTrash size={17} /></button>

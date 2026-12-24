@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { IconBell, IconDatabase, IconFileImport, IconFilter, IconInfoCircle, IconPencil, IconPlane, IconPlus, IconTrash, IconSend, IconSettings, IconShieldLock, IconUser, IconX } from "@tabler/icons-react";
+import { IconBell, IconDatabase, IconFileImport, IconFilter, IconInfoCircle, IconPencil, IconPlane, IconPlus, IconTrash, IconSend, IconSettings, IconShieldLock, IconTemplate, IconUser, IconX } from "@tabler/icons-react";
 import type { AccountInfo, AccountSummary, Backend, Capabilities, Folder, Identity, LabelDef, QuotaInfo, Rule, SieveState, Vacation } from "../data/backend";
 import { PstImport } from "./PstImport";
 import { DEFAULT_HOLD } from "./Composer";
@@ -7,18 +7,20 @@ import { RuleEditor } from "./RuleEditor";
 import { formatBytes } from "./format";
 import { newSignatureId, parseLibrary, SIGNATURES_KEY, signatureText, type SignatureLibrary, type SignatureUse } from "./signatures";
 import { SignatureEditor } from "./SignatureEditor";
+import { TemplateSettings } from "./TemplateSettings";
 import { checkForUpdate, inDesktopApp, type AvailableUpdate } from "../updater";
 import { getLang, setLang, t, useLang, type Lang } from "../i18n";
 
 import { DavSettings } from "./DavSettings";
 
 export type SettingsSection = Section;
-type Section = "aturan" | "impor" | "penyimpanan" | "umum" | "akun" | "tanda-tangan" | "mengirim" | "libur" | "privasi" | "notifikasi" | "tentang";
+type Section = "aturan" | "impor" | "penyimpanan" | "umum" | "akun" | "tanda-tangan" | "template" | "mengirim" | "libur" | "privasi" | "notifikasi" | "tentang";
 
 const SECTIONS: { id: Section; label: string; icon: typeof IconUser }[] = [
   { id: "umum", label: "Umum", icon: IconSettings },
   { id: "akun", label: "Akun", icon: IconUser },
   { id: "tanda-tangan", label: "Tanda tangan", icon: IconPencil },
+  { id: "template", label: "Template", icon: IconTemplate },
   { id: "mengirim", label: "Mengirim", icon: IconSend },
   { id: "aturan", label: "Aturan", icon: IconFilter },
   { id: "penyimpanan", label: "Penyimpanan", icon: IconDatabase },
@@ -490,6 +492,8 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
               </div>
             </section>
           )}
+
+          {section === "template" && <TemplateSettings backend={backend} />}
 
           {section === "mengirim" && (
             <section role="tabpanel" aria-label={t("Mengirim")}>

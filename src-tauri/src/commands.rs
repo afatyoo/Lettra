@@ -2406,9 +2406,9 @@ pub async fn contacts_merge(app: AppHandle, state: State<'_, AppState>, primary_
 }
 
 /// Setelan yang disimpan per akun di tabel `meta`.
-const SETTING_KEYS: [&str; 9] = ["signature", "signatures", "holdSeconds", "theme", "density", "syncMinutes", "notifications", "notifyInboxOnly", "hideOnClose"];
+const SETTING_KEYS: [&str; 10] = ["signature", "signatures", "templates", "holdSeconds", "theme", "density", "syncMinutes", "notifications", "notifyInboxOnly", "hideOnClose"];
 const SETTING_MAX: usize = 500;
-/// Kumpulan tanda tangan (JSON) boleh lebih panjang dari setelan biasa: logo yang sudah
+/// Kumpulan tanda tangan dan template (JSON) boleh lebih panjang dari setelan biasa: logo yang sudah
 /// diperkecil disimpan sebagai data URL di dalamnya.
 const SIGNATURES_MAX: usize = 1_000_000;
 
@@ -2430,25 +2430,30 @@ fn stored_settings(db: &crate::store::Store) -> Result<BTreeMap<String, String>,
 }
 
 #[tauri::command]
-pub fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Result<(), String> {
-    match crate::desktop::validate_setting(&key, &value)? {
-        true => {}
-        false => {
-            if !SETTING_KEYS.contains(&key.as_str()) {
-                return Err("Setelan tidak dikenal".into());
-            }
-        }
-    }
-    let max = if key == "signatures" { SIGNATURES_MAX } else { SETTING_MAX };
-    if value.chars().count() > max {
-        return Err(format!("Setelan paling banyak {max} karakter"));
-    }
-    let a = active(&state)?;
+pub fn set_setting(state: State<'_, AppState>, account: Option<String>, key: String, value: String) -> Result<(), String> {
+    check_setting(&key, &value)?;
+    let a = owner(&state, account)?;
     let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
     if value.trim().is_empty() {
         db.remove_meta(&key)?;
     } else {
         db.set_meta(&key, &value)?;
+    }
+    Ok(())
+}
+
+fn check_setting(key: &str, value: &str) -> Result<(), String> {
+    match crate::desktop::validate_setting(key, value)? {
+        true => {}
+        false => {
+            if !SETTING_KEYS.contains(&key) {
+                return Err("Setelan tidak dikenal".into());
+            }
+        }
+    }
+    let max = if ["signatures", "templates"].contains(&key) { SIGNATURES_MAX } else { SETTING_MAX };
+    if value.chars().count() > max {
+        return Err(format!("Setelan paling banyak {max} karakter"));
     }
     Ok(())
 }
@@ -3425,7 +3430,7 @@ mod pst_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{safe_name, stored_settings};
+    use super::{check_setting, safe_name, stored_settings};
     use crate::store::Store;
 
     #[test]
@@ -3436,6 +3441,20 @@ mod tests {
             st.set_meta(key, value).unwrap();
             assert_eq!(stored_settings(&st).unwrap().get(key).map(String::as_str), Some(value), "{key}");
         }
+    }
+
+    #[test]
+    fn template_disimpan_seperti_tanda_tangan() {
+        let besar = "x".repeat(200_000);
+        for key in ["signatures", "templates"] {
+            assert_eq!(check_setting(key, &besar), Ok(()), "{key}");
+            assert!(check_setting(key, &"x".repeat(1_000_001)).is_err());
+        }
+        assert!(check_setting("signature", &besar).is_err());
+        assert!(check_setting("template", "[]").is_err());
+        let st = Store::memory().unwrap();
+        st.set_meta("templates", "[]").unwrap();
+        assert_eq!(stored_settings(&st).unwrap().get("templates").map(String::as_str), Some("[]"));
     }
 
     #[test]
