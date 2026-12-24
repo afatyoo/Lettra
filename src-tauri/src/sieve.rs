@@ -79,7 +79,8 @@ pub fn validate_rules(rules: &[Rule], folder_names: &[String]) -> Result<(), Str
         if rule.conditions.is_empty() {
             return Err(format!("Aturan {nama} belum punya syarat"));
         }
-        if rule.actions.is_empty() {
+        // Aturan mati boleh kosong: tindakannya ikut hilang bersama label yang dihapus.
+        if rule.actions.is_empty() && rule.enabled {
             return Err(format!("Aturan {nama} belum punya tindakan"));
         }
         if ids.contains(&rule.id.as_str()) {

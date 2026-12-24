@@ -1,16 +1,18 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { IconBookmark, IconDots } from "@tabler/icons-react";
-import type { LabelDef } from "../data/backend";
+import type { LabelDef, LabelUse } from "../data/backend";
 import { t } from "../i18n";
 import { errorText } from "../locales/errors";
 import { LabelColors } from "./LabelMenu";
 
 /** Satu baris label email di sidebar, dengan menu ubah dan hapus seperti baris folder. */
-export function LabelRow({ label, active, onOpen, onSave, onDelete }: {
+export function LabelRow({ label, active, onOpen, onSave, onCheck, onDelete }: {
   label: LabelDef;
   active: boolean;
   onOpen: () => void;
   onSave: (name: string, color: string) => Promise<void>;
+  /** Aturan yang memakai label ini. */
+  onCheck: () => Promise<LabelUse>;
   onDelete: () => Promise<void>;
 }) {
   const [mode, setMode] = useState<"idle" | "menu" | "edit" | "confirm">("idle");
@@ -18,6 +20,8 @@ export function LabelRow({ label, active, onOpen, onSave, onDelete }: {
   const [color, setColor] = useState(label.color);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [used, setUsed] = useState<LabelUse | null>(null);
+  const check = useRef<Promise<LabelUse> | null>(null);
   // Tombol menu dipasang ulang setelah formulir ditutup, lalu mengambil fokus kembali.
   const [refocus, setRefocus] = useState(false);
 
@@ -27,15 +31,32 @@ export function LabelRow({ label, active, onOpen, onSave, onDelete }: {
     setName(label.name);
     setColor(label.color);
     if (next === "edit") setRefocus(true);
+    if (next === "confirm") { setUsed(null); ask().catch(() => {}); }
   }
 
-  async function run(work: () => Promise<void>) {
+  /** Tanyakan sekali per konfirmasi. Yang gagal ditanyakan lagi saat tombolnya ditekan. */
+  function ask() {
+    const p = onCheck();
+    check.current = p;
+    return p.then((u) => { if (check.current === p) setUsed(u); return u; }, (e) => { if (check.current === p) check.current = null; throw e; });
+  }
+
+  /** Label yang dipakai aturan tidak langsung terhapus kalau tombolnya ditekan sebelum peringatannya sempat tampil. */
+  async function remove() {
+    if (!used) {
+      const found = await (check.current ?? ask());
+      if (found.rules.length || found.foreign) { setUsed(found); return false; }
+    }
+    // Gagal di tengah jalan: aturannya mungkin sudah berubah, jadi peringatannya ditanyakan lagi.
+    await onDelete().catch((e) => { ask().catch(() => {}); throw e; });
+  }
+
+  async function run(work: () => Promise<void | false>) {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      await work();
-      setMode("idle");
+      if (await work() !== false) setMode("idle");
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -88,7 +109,10 @@ export function LabelRow({ label, active, onOpen, onSave, onDelete }: {
       {mode === "confirm" && (
         <div className="folder-menu">
           <span className="note">{t("Hapus label? Emailnya tetap ada.")}</span>
-          <button className="link danger" disabled={busy} onClick={() => void run(onDelete)}>{t("Ya, hapus")}</button>
+          {used && used.rules.length > 0 && <span className="note">{t("Dipakai {n} aturan: {names}. Tindakan labelnya ikut dihapus.", { n: used.rules.length, names: used.rules.join(", ") })}</span>}
+          {used && used.off.length > 0 && <span className="note">{t("Dimatikan karena tidak punya tindakan lain: {names}.", { names: used.off.join(", ") })}</span>}
+          {used?.foreign && <span className="note">{t("Skrip Sieve buatan tempat lain juga memasang label ini. Lettra tidak mengubah skrip itu.")}</span>}
+          <button className="link danger" disabled={busy} onClick={() => void run(remove)}>{busy ? t("Menghapus…") : t("Ya, hapus")}</button>
           <button autoFocus className="link" disabled={busy} onClick={() => show("idle")}>{t("Batal")}</button>
           {error && <p className="error" role="alert">{error}</p>}
         </div>

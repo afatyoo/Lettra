@@ -755,4 +755,10 @@ export const en: Record<string, string> = {
   "Jendela tulis sedang terbuka, jadi tindakan email tidak ditampilkan.": "The compose window is open, so email actions are not shown.",
   "{n} email dipilih": "{n} emails selected",
   "Email: {subject}": "Email: {subject}",
+  "Dipakai {n} aturan: {names}. Tindakan labelnya ikut dihapus.": "Used by {n} rules: {names}. Their label action is removed too.",
+  "Dimatikan karena tidak punya tindakan lain: {names}.": "Switched off because nothing else is left to do: {names}.",
+  "Skrip Sieve buatan tempat lain juga memasang label ini. Lettra tidak mengubah skrip itu.": "A Sieve script made elsewhere also adds this label. Lettra does not change that script.",
+  "Menghapus…": "Deleting…",
+  "Label {name} dihapus.": "Label {name} deleted.",
+  "Aturan yang diubah: {names}.": "Rules changed: {names}.",
 };

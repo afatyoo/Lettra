@@ -50,6 +50,13 @@ fn pop3(dir: &std::path::Path) -> Arc<Active> {
     for_test(dir, account, &var("LETTRA_LIVE_PASS"))
 }
 
+/// Akun POP3 yang tidak pernah tersambung ke mana pun, untuk tes biasa.
+pub fn offline_pop3(dir: &std::path::Path) -> Arc<Active> {
+    let server = ServerConf { host: "127.0.0.1".into(), port: 1, security: Security::Tls, username: "lokal@lettra.test".into(), pinned_cert: None };
+    let mail = MailConf { protocol: Protocol::Pop3, incoming: server.clone(), smtp: server, pop_delete: false, ews_url: None };
+    for_test(dir, Account { email: "lokal@lettra.test".into(), server: "pop://127.0.0.1".parse().unwrap(), mail: Some(mail) }, "rahasia")
+}
+
 /// Exchange. Stalwart juga melayani EWS setelah `Exchange.enable` dinyalakan.
 fn ews(dir: &std::path::Path) -> Arc<Active> {
     let server = ServerConf { host: "127.0.0.1".into(), port: port("LETTRA_LIVE_HTTP_PORT", 8080), security: Security::None, username: var("LETTRA_LIVE_USER"), pinned_cert: None };
@@ -1733,4 +1740,42 @@ async fn pim_live_hapus_label_jmap() {
 async fn pim_live_hapus_label_imap() {
     // Lebih dari satu batch sinkron, jadi sebagian emailnya tidak ada di cache.
     hapus_label(imap, 260).await;
+}
+
+/// Label yang dihapus hilang dari aturan di server, tanpa menyentuh balasan cuti dan skrip lain yang aktif.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_label_di_aturan() {
+    use crate::sieve::{Action, Condition, Rule};
+    let label = |slug: &str| Action::Label { slug: slug.into() };
+    let rule = |id: &str, actions| Rule { id: id.into(), name: id.into(), enabled: true, match_all: true, stop: false, conditions: vec![Condition::Subject { op: "contains".into(), value: "tidak-pernah-cocok".into() }], actions };
+    for (make, manage) in [(jmap as fn(&std::path::Path) -> Arc<Active>, false), (imap, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let a = make(dir.path());
+        round(&a).await;
+        crate::rules::save(&a, &[rule("dua", vec![label("proyek"), Action::Flag]), rule("satu", vec![label("proyek")])], true).await.unwrap();
+        let away = crate::vacation::Vacation { enabled: false, subject: "Cuti".into(), text_body: "Libur".into(), ..Default::default() };
+        if manage {
+            crate::rules::vacation_set(&a, &away).await.unwrap();
+        }
+        // Skrip lain dibuat aktif: isinya dan statusnya harus tetap.
+        let conf = a.mail().cloned().unwrap_or_else(|| imap(tempfile::tempdir().unwrap().path()).mail().cloned().unwrap());
+        let mut m = crate::managesieve::ManageSieve::connect(&conf.incoming, &var("LETTRA_LIVE_PASS")).await.unwrap();
+        m.put("buatan-lain", "keep;\r\n").await.unwrap();
+        m.activate("buatan-lain").await.unwrap();
+
+        let found = crate::label_rules::uses(&a, "proyek").await.unwrap();
+        assert_eq!((found.rules.len(), found.off.clone(), found.foreign), (2, vec!["satu".to_string()], false));
+        assert_eq!(crate::label_clear::delete(&a, "proyek").await.unwrap(), found);
+        let state = crate::rules::get(&a).await.unwrap();
+        assert_eq!(state.other_active.as_deref(), Some("buatan-lain"));
+        assert_eq!((state.rules[0].actions.as_slice(), state.rules[1].enabled, state.rules[1].actions.len()), (&[Action::Flag][..], false, 0));
+        assert_eq!(m.get("buatan-lain").await.unwrap().trim(), "keep;");
+        if manage {
+            assert_eq!(crate::rules::vacation_get(&a).await.unwrap(), away);
+        }
+        // Bersihkan untuk tes berikutnya: skrip Lettra aktif lagi dan kosong.
+        crate::rules::save(&a, &[], true).await.unwrap();
+        m.quit().await;
+    }
 }

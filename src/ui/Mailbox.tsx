@@ -23,7 +23,7 @@ import { LabelMenu } from "./LabelMenu";
 import { LabelRow } from "./LabelRow";
 import { AdvancedSearch } from "./AdvancedSearch";
 import { chips as searchChips, formatSearch, parseSearch } from "./searchQuery";
-import { readableTextColor } from "./labels";
+import { labelDeletedText, readableTextColor } from "./labels";
 import { draftFromMailto, draftFromOutgoing } from "./drafts";
 import { dropDraft, loadDraft, newDraftId, saveDraft, type DraftInfo } from "./draftStore";
 import { LocalDrafts } from "./LocalDrafts";
@@ -855,10 +855,14 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
               const saved = await backend.labelRename(l.id, name, color);
               setLabelDefs((old) => old.map((x) => (x.id === l.id ? saved : x)));
             }}
+            onCheck={() => backend.labelUses(l.id)}
             onDelete={async () => {
-              await backend.labelDelete(l.id);
+              const used = await backend.labelDelete(l.id);
               setLabelDefs((old) => old.filter((x) => x.id !== l.id));
               if (view.label === l.id) go({ mailbox: null });
+              const text = labelDeletedText(l.name, used);
+              // Pemberitahuan di daftar email tidak hilang sendiri, tapi hanya terlihat di layar email.
+              if (text) (section === "mail" ? setNotice(text) : setToast({ text }));
             }} />
         ))}
         {saved.length > 0 && <div className="section">{t("Pencarian tersimpan")}</div>}

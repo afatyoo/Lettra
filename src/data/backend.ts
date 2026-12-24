@@ -69,6 +69,8 @@ export type EmailSource = { headers: HeaderLine[]; text: string; truncated: bool
 export type SaveAll = { folder: string; count: number };
 export type Preview = { kind: "image" | "text" | "none"; mime: string; data: string };
 export type LabelDef = { id: string; name: string; color: string };
+/** Nama aturan yang memakai satu label. `off`: dimatikan karena tidak punya tindakan lain. `foreign`: dipakai skrip yang tidak bisa disunting Lettra. */
+export type LabelUse = { rules: string[]; off: string[]; foreign: boolean };
 /** Kotak masuk satu akun di dalam kotak masuk gabungan. */
 export type UnifiedPart = { account: string; folders: Folder[]; labels: LabelDef[]; emails: Email[]; outbox: Pending[] };
 export type SavedSearch = { id: string; name: string; query: string };
@@ -144,7 +146,9 @@ export interface Backend extends TasksApi, NotesApi {
   labelList(): Promise<LabelDef[]>;
   labelSave(name: string, color: string): Promise<LabelDef>;
   labelRename(slug: string, name: string, color: string | null): Promise<LabelDef>;
-  labelDelete(slug: string): Promise<void>;
+  /** Aturan yang memakai label ini; ditanyakan sebelum menghapusnya. */
+  labelUses(slug: string): Promise<LabelUse>;
+  labelDelete(slug: string): Promise<LabelUse>;
   labelApply(ids: string[], slug: string, value: boolean): Promise<void>;
   searchAdvanced(filter: SearchFilter): Promise<Email[]>;
   /** Akun IMAP dan Exchange: lanjutan di server. null bila hasil searchAdvanced sudah lengkap. */
@@ -267,6 +271,7 @@ export function liveBackend(account: string, server?: string): Backend {
     labelList: () => invoke("labels", { account }),
     labelSave: (name, color) => invoke("label_save", { account, name, color }),
     labelRename: (slug, name, color) => invoke("label_rename", { slug, name, color }),
+    labelUses: (slug) => invoke("label_uses", { slug }),
     labelDelete: (slug) => invoke("label_delete", { slug }),
     labelApply: (ids, slug, value) => invoke("label_apply", { account, ids, slug, value }),
     searchAdvanced: (filter) => invoke("search_advanced", { account, filter }),
@@ -692,9 +697,20 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
       changed();
       return updated;
     },
+    async labelUses(slug) {
+      const used = demoRules.filter((r) => r.actions.some((a) => a.kind === "label" && a.slug === slug));
+      return { rules: used.map((r) => r.name), off: used.filter((r) => r.enabled && r.actions.every((a) => a.kind === "label" && a.slug === slug)).map((r) => r.name), foreign: false };
+    },
     async labelDelete(slug) {
+      const used = await this.labelUses(slug);
+      demoRules = demoRules.map((r) => {
+        const actions = r.actions.filter((a) => a.kind !== "label" || a.slug !== slug);
+        return actions.length === r.actions.length ? r : { ...r, actions, enabled: r.enabled && actions.length > 0 };
+      });
       demoLabels = demoLabels.filter((l) => l.id !== slug);
+      emails = emails.map((m) => ({ ...m, keywords: m.keywords?.filter((k) => k !== `$label-${slug}`) }));
       changed();
+      return used;
     },
     async labelApply(ids, slug, value) {
       const key = `$label-${slug}`;

@@ -1,6 +1,7 @@
 //! Menghapus label sampai tuntas: keyword-nya dilepas dari semua email, di server dan di cache.
 use crate::account::Active;
 use crate::jmap::Error;
+use crate::label_rules::{self, LabelUse};
 use crate::store::Store;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -97,19 +98,25 @@ fn queue(st: &mut Store, slug: &str, imap: bool) -> Result<(), String> {
 }
 
 /// Hapus satu label. Definisinya dibuang paling akhir: kalau ada yang gagal, labelnya masih ada dan bisa dicoba lagi.
-pub async fn delete(a: &Active, slug: &str) -> Result<(), String> {
-    if a.mail().is_some() {
-        queue(&mut db(a), slug, a.is_imap())?;
-    } else {
-        // Antrean yang sedang dikirim bisa memasang label ini lagi di belakang kita.
-        let _busy = a.busy.lock().await;
-        let s = a.session().await?;
-        on_server(|m, args| s.call(m, args), &keyword(slug), s.max_set()).await?;
-        forget(&mut db(a), slug)?;
-    }
+/// Aturan lebih dulu dari email: kalau gagal belum ada yang berubah, dan email baru tidak lagi diberi label ini.
+pub async fn delete(a: &Active, slug: &str) -> Result<LabelUse, String> {
+    // Antrean yang sedang dikirim bisa memasang label ini lagi di belakang kita. Akun lain memakai antrean itu sendiri.
+    let _busy = if a.mail().is_none() { Some(a.busy.lock().await) } else { None };
+    let changed = label_rules::remove(a, slug).await?;
+    emails(a, slug).await.map_err(|e| if changed.rules.is_empty() { e } else { format!("{e} Aturan yang memakai label ini sudah diperbarui.") })?;
     let mut list = crate::commands::labels_of(a);
     list.retain(|l| l.id != slug);
-    crate::commands::write_labels(a, &list)
+    crate::commands::write_labels(a, &list)?;
+    Ok(changed)
+}
+
+async fn emails(a: &Active, slug: &str) -> Result<(), String> {
+    if a.mail().is_some() {
+        return queue(&mut db(a), slug, a.is_imap());
+    }
+    let s = a.session().await?;
+    on_server(|m, args| s.call(m, args), &keyword(slug), s.max_set()).await?;
+    forget(&mut db(a), slug)
 }
 
 #[cfg(test)]

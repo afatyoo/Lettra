@@ -27,6 +27,7 @@ mod managesieve;
 pub mod mime;
 pub mod mailto;
 pub mod label_clear;
+pub mod label_rules;
 pub mod labels;
 pub mod lang;
 pub mod notes;
@@ -163,6 +164,7 @@ pub fn run() {
             commands::label_save,
             commands::label_rename,
             commands::label_delete,
+            commands::label_uses,
             commands::label_apply,
             commands::search_advanced,
             commands::search_server,

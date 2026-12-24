@@ -20,11 +20,11 @@ const PROBED: &str = "sieve.probed";
 const RULED: &str = "$lettra-ruled";
 const WINDOW: usize = 2000;
 
-fn db(a: &Active) -> std::sync::MutexGuard<'_, Store> {
+pub(crate) fn db(a: &Active) -> std::sync::MutexGuard<'_, Store> {
     a.db.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-enum Place {
+pub(crate) enum Place {
     Jmap(Box<crate::jmap::Session>),
     Manage(Box<ManageSieve>),
     Local,
@@ -35,7 +35,7 @@ async fn manage(a: &Active) -> Result<ManageSieve, String> {
     ManageSieve::connect(&conf.incoming, &a.password()?).await
 }
 
-async fn place(a: &Active) -> Result<Place, String> {
+pub(crate) async fn place(a: &Active) -> Result<Place, String> {
     if a.mail().is_none() {
         let s = a.session().await?;
         return Ok(if s.supports(crate::jmap::SIEVE) { Place::Jmap(Box::new(s)) } else { Place::Local });
@@ -53,7 +53,7 @@ async fn place(a: &Active) -> Result<Place, String> {
     }
 }
 
-fn local(st: &Store) -> Result<Vec<Rule>, String> {
+pub(crate) fn local(st: &Store) -> Result<Vec<Rule>, String> {
     Ok(st.meta(RULES)?.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default())
 }
 
@@ -62,7 +62,7 @@ fn names(boxes: &[Mailbox]) -> Vec<String> {
 }
 
 /// Jalur folder untuk skrip di server IMAP: id folder adalah nama mentahnya, sedangkan Sieve memakai UTF-8.
-fn paths(rules: &[Rule], boxes: &[Mailbox]) -> Vec<Rule> {
+pub(crate) fn paths(rules: &[Rule], boxes: &[Mailbox]) -> Vec<Rule> {
     let mut out = rules.to_vec();
     for a in out.iter_mut().flat_map(|r| &mut r.actions) {
         if let Action::MoveTo { folder } = a {
@@ -208,7 +208,7 @@ pub async fn probe(a: &Active) {
 
 // ---------- aturan yang dijalankan Lettra ----------
 
-fn save_local(st: &mut Store, rules: &[Rule], pop3: bool) -> Result<(), String> {
+pub(crate) fn save_local(st: &mut Store, rules: &[Rule], pop3: bool) -> Result<(), String> {
     // Aturan hanya berlaku untuk email yang datang setelah aturan pertama dibuat.
     if local(st)?.is_empty() {
         st.set_meta(SINCE, &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true))?;

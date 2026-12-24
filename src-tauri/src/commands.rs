@@ -1531,14 +1531,20 @@ pub fn label_rename(state: State<'_, AppState>, slug: String, name: String, colo
 }
 
 #[tauri::command]
-pub async fn label_delete(app: AppHandle, state: State<'_, AppState>, slug: String) -> Result<(), String> {
+pub async fn label_delete(app: AppHandle, state: State<'_, AppState>, slug: String) -> Result<crate::label_rules::LabelUse, String> {
     let a = active(&state)?;
-    crate::label_clear::delete(&a, &slug).await?;
+    let changed = crate::label_clear::delete(&a, &slug).await?;
     let _ = app.emit("changed", ());
     if a.mail().is_some() {
         kick(&app, a);
     }
-    Ok(())
+    Ok(changed)
+}
+
+/// Aturan yang memakai label ini, ditanyakan sebelum label dihapus.
+#[tauri::command]
+pub async fn label_uses(state: State<'_, AppState>, slug: String) -> Result<crate::label_rules::LabelUse, String> {
+    crate::label_rules::uses(&*active(&state)?, &slug).await
 }
 
 fn bulk_ids(v: &Value) -> Vec<String> {
