@@ -1930,3 +1930,116 @@ async fn pim_live_tandai_kecuali_ditunda_imap() {
 async fn pim_live_tandai_kecuali_ditunda_ews() {
     tandai_kecuali_ditunda(ews).await;
 }
+
+// ---------- enkripsi ----------
+
+/// Kunci OpenPGP dan sertifikat S/MIME untuk akun uji dan tamu, dalam satu penyimpanan.
+fn crypt_keys() -> &'static crate::crypt::ring::Ring {
+    use std::process::Command;
+    static KEYS: std::sync::OnceLock<(tempfile::TempDir, &'static crate::crypt::ring::Ring)> = std::sync::OnceLock::new();
+    KEYS.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let ring = crate::crypt::ring::Ring::global_for_test(dir.path());
+        for email in [var("LETTRA_LIVE_USER"), var("LETTRA_LIVE_GUEST")] {
+            ring.add_pgp_secret(&crate::crypt::pgp::generate("Uji", &email).unwrap()).unwrap();
+            let at = |n: &str| dir.path().join(n).display().to_string();
+            let ssl = |args: &[&str]| {
+                let o = Command::new("openssl").args(args).output().unwrap();
+                assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            };
+            ssl(&["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-subj", &format!("/CN={email}"), "-addext", &format!("subjectAltName=email:{email}"), "-keyout", &at("k"), "-out", &at("c")]);
+            ssl(&["pkcs12", "-export", "-inkey", &at("k"), "-in", &at("c"), "-passout", "pass:uji", "-out", &at("p")]);
+            ring.import(&std::fs::read(at("p")).unwrap(), "uji").unwrap();
+        }
+        (dir, ring)
+    })
+    .1
+}
+
+/// Tunggu email dengan subjek ini sampai di kotak masuk.
+async fn wait_inbox(a: &Active, subject: &str) -> String {
+    for _ in 0..50 {
+        round(a).await;
+        let found = {
+            let db = a.db.lock().unwrap();
+            let inbox = db.mailbox_by_role("inbox").unwrap().unwrap().id;
+            db.emails_in(&inbox, 10_000).unwrap().into_iter().find(|e| e.subject == subject).map(|e| e.id)
+        };
+        if let Some(id) = found {
+            return id;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    panic!("{subject} tidak sampai");
+}
+
+/// Dua arah untuk tiap cara: terkirim tertutup lewat server, terbuka di penerima, lampirannya utuh.
+async fn enkripsi(make: fn(&std::path::Path) -> Arc<Active>) {
+    use crate::crypt::{open::Signature, ring::Method, seal::Protect};
+    crypt_keys();
+    let guest = Guest::new("enkripsi");
+    let dir = tempfile::tempdir().unwrap();
+    let a = make(dir.path());
+    round(&a).await;
+    round(&guest.account).await;
+    for method in [Method::Pgp, Method::Smime] {
+        for encrypt in [true, false] {
+            for (from, to) in [(&*a, &*guest.account), (&*guest.account, &*a)] {
+                let subject = format!("{} {method:?} {encrypt} {}", guest.tag, from.account.email);
+                let mut o = crate::ops::Outgoing {
+                    to: to.account.email.clone(), subject: subject.clone(), html: "<p>Isi sangat rahasia</p>".into(), text: "Isi sangat rahasia".into(),
+                    attachments: vec![crate::ops::Upload { name: "data.bin".into(), mime: "application/octet-stream".into(), data: "aXNpIGxhbXBpcmFuIGFzbGk=".into(), blob_id: None, cid: None }],
+                    protect: Some(Protect { method, sign: true, encrypt }), ..Default::default()
+                };
+                if !encrypt {
+                    // Bcc sampai ke orangnya tanpa tercantum di email.
+                    o.bcc = std::mem::replace(&mut o.to, from.account.email.clone());
+                }
+                crate::ops::queue_send(&from.db.lock().unwrap(), &from.account.email, o).unwrap();
+                let (done, stopped) = crate::outbox::send_due(from).await;
+                assert!(stopped.is_none() && done.iter().all(|d| d.error.is_none()), "{subject}: {stopped:?} {:?}", done.iter().map(|d| &d.error).collect::<Vec<_>>());
+
+                let id = wait_inbox(to, &subject).await;
+                let (body, opened) = crate::commands::view(to, &id).await.unwrap();
+                let p = opened.unwrap_or_else(|| panic!("{subject}: tidak dikenali")).protection;
+                assert_eq!((p.encrypted, p.opened, p.problem), (encrypt, encrypt, None), "{subject}");
+                assert_eq!(p.signature, Signature::Valid, "{subject}");
+                assert!(body.text.contains("Isi sangat rahasia"), "{subject}: {}", body.text);
+                let f = body.attachments.iter().find(|f| f.name == "data.bin").unwrap_or_else(|| panic!("{subject}: lampiran hilang"));
+                assert_eq!(crate::commands::download_blob(to, &f.blob_id, &f.name, &f.mime).await.unwrap(), b"isi lampiran asli", "{subject}");
+
+                let raw = String::from_utf8_lossy(&crate::commands::sealed_source(to, &id).await.unwrap()).into_owned();
+                assert!(!raw.to_ascii_lowercase().contains("\nbcc:"), "{subject}");
+                if encrypt {
+                    assert!(!raw.contains("rahasia"), "{subject}");
+                    let cached = to.db.lock().unwrap().body(&id).unwrap().unwrap();
+                    assert!(!cached.text.contains("rahasia") && !cached.html.contains("rahasia"), "{subject}: isi terbuka tersimpan");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_enkripsi_jmap() {
+    enkripsi(jmap).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_enkripsi_imap() {
+    enkripsi(imap).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_enkripsi_ews() {
+    enkripsi(ews).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_enkripsi_pop3() {
+    enkripsi(pop3).await;
+}

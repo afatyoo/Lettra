@@ -156,6 +156,8 @@ const MIGRATIONS: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS bodies_message_id ON bodies(json_extract(data, '$.messageId'));",
     // 10: email yang ditunda. Hanya ada di komputer ini, jadi bukan cache.
     "CREATE TABLE IF NOT EXISTS snoozed(email_id TEXT PRIMARY KEY, print TEXT NOT NULL, until TEXT NOT NULL, returned INTEGER NOT NULL DEFAULT 0);",
+    // 11: email mentah yang dienkripsi atau ditandatangani. Isi yang sudah dibuka tidak pernah disimpan.
+    "CREATE TABLE IF NOT EXISTS sealed(email_id TEXT PRIMARY KEY, raw BLOB NOT NULL);",
 ];
 
 fn user_version(db: &Connection) -> Result<i64> {
@@ -183,7 +185,8 @@ fn migrate(db: &mut Connection, steps: &[&str]) -> Result<()> {
     Ok(())
 }
 
-const DELETE_EMAIL: [&str; 3] = ["DELETE FROM emails WHERE id=?1", "DELETE FROM email_mailbox WHERE email_id=?1", "DELETE FROM bodies WHERE email_id=?1"];
+const DELETE_EMAIL: [&str; 4] =
+    ["DELETE FROM emails WHERE id=?1", "DELETE FROM email_mailbox WHERE email_id=?1", "DELETE FROM bodies WHERE email_id=?1", "DELETE FROM sealed WHERE email_id=?1"];
 
 pub struct Store {
     db: Connection,
@@ -282,7 +285,7 @@ impl Store {
     }
 
     pub fn clear_emails(&mut self) -> Result<()> {
-        self.db.execute_batch("DELETE FROM emails; DELETE FROM email_mailbox; DELETE FROM bodies;").map_err(e)
+        self.db.execute_batch("DELETE FROM emails; DELETE FROM email_mailbox; DELETE FROM bodies; DELETE FROM sealed;").map_err(e)
     }
 
     pub fn email(&self, id: &str) -> Result<Option<Email>> {
@@ -551,6 +554,16 @@ impl Store {
 
     pub fn body(&self, email_id: &str) -> Result<Option<Body>> {
         Ok(self.rows("SELECT data FROM bodies WHERE email_id=?1", [email_id])?.pop())
+    }
+
+    /// Email mentah yang dienkripsi atau ditandatangani, dalam bentuk aslinya dari server.
+    pub fn sealed(&self, email_id: &str) -> Result<Option<Vec<u8>>> {
+        use rusqlite::OptionalExtension;
+        self.db.query_row("SELECT raw FROM sealed WHERE email_id=?1", [email_id], |r| r.get(0)).optional().map_err(e)
+    }
+
+    pub fn set_sealed(&self, email_id: &str, raw: &[u8]) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO sealed VALUES(?1, ?2)", params![email_id, raw]).map(|_| ()).map_err(e)
     }
 
     /// Email di cache yang isinya punya Message-ID ini (tanpa kurung sudut). Sampah dan Junk dipilih terakhir.

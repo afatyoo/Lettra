@@ -634,6 +634,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   async function libraryOf(account?: string): Promise<SignatureLibrary> {
     return account ? parseLibrary(await backend.forAccount!(account).settings(), t("Tanda tangan")) : sigLib;
   }
+  /** Kutipan dari email terenkripsi tidak boleh keluar sebagai teks biasa tanpa disengaja. */
+  const replyProtection = (o: Opened | null) => (o?.protection?.encrypted && o.protection.opened ? { protect: { method: o.protection.method, sign: true, encrypt: true } } : {});
   async function reply(all: boolean, m = selected) {
     if (!m) return;
     try {
@@ -652,6 +654,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
         html: signatureHtml("reply", lib) + quoted(m, o?.text ?? ""),
         inReplyTo: o?.messageId || null,
         account,
+        ...replyProtection(o),
       }, lib);
     } catch (e) { fail(e); }
   }
@@ -664,7 +667,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       // Lampiran asli ikut diteruskan. Blob-nya sudah ada di akun yang sama,
       // jadi cukup kirim blobId-nya dan server memakai ulang tanpa upload lagi.
       const files = (o?.attachments ?? []).map((a) => ({ name: a.name, mime: a.mime, data: "", blobId: a.blobId }));
-      openDraft({ ...emptyDraft, subject: `Fwd: ${m.subject}`, html: signatureHtml("reply", lib) + quoted(m, o?.text ?? ""), files, account }, lib);
+      openDraft({ ...emptyDraft, subject: `Fwd: ${m.subject}`, html: signatureHtml("reply", lib) + quoted(m, o?.text ?? ""), files, account, ...replyProtection(o) }, lib);
     } catch (e) { fail(e); }
   }
 

@@ -169,6 +169,10 @@ pub struct Opened {
     unsubscribe: Option<Unsubscribe>,
     link_pairs: Vec<sanitize::LinkPair>,
     invitations: Vec<invitation::InvitationInfo>,
+    /// Keadaan enkripsi dan tanda tangan; kosong untuk email biasa.
+    protection: Option<crate::crypt::open::Protection>,
+    /// Subjek asli yang ikut dienkripsi.
+    subject: Option<String>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -186,7 +190,7 @@ fn active(state: &AppState) -> Result<Arc<Active>, String> {
 }
 
 /// Akun pemilik email. Kotak masuk gabungan bisa menampilkan email akun yang tidak sedang dipilih.
-fn owner(state: &AppState, account: Option<String>) -> Result<Arc<Active>, String> {
+pub(crate) fn owner(state: &AppState, account: Option<String>) -> Result<Arc<Active>, String> {
     match account {
         Some(email) => named(state, &email),
         None => active(state),
@@ -775,38 +779,136 @@ pub async fn sync_now(app: AppHandle, state: State<'_, AppState>, account: Optio
     Ok(())
 }
 
+/// Isi email dari cache, atau diunduh lalu disimpan. Email terenkripsi masih tertutup di sini.
+async fn stored_body(a: &Active, id: &str) -> Result<crate::store::Body, String> {
+    if let Some(b) = a_db(a).body(id)? {
+        return Ok(b);
+    }
+    if a.is_pop3() {
+        return Ok(crate::pop3::body(&a.db, id)?);
+    }
+    if a.is_ews() {
+        return Ok(crate::ews::body(&a.ews()?, &a.db, id).await?);
+    }
+    if a.mail().is_some() {
+        let mut s = a.imap().await?;
+        let b = crate::imap::body(&mut s, &a.db, id).await?;
+        return Ok(b);
+    }
+    let s = a.session().await?;
+    Ok(sync::body(Some(&s), &a.db, id).await?)
+}
+
+/// Email mentah yang terlindungi, dari salinan di komputer ini.
+fn sealed_raw(a: &Active, id: &str) -> Result<Option<Vec<u8>>, String> {
+    if a.is_pop3() {
+        return Ok(crate::pop3::raw(&a.db, id).ok());
+    }
+    a_db(a).sealed(id)
+}
+
+/// Email mentah yang terlindungi, diunduh sekali. Yang disimpan tetap bentuk tertutupnya.
+pub(crate) async fn sealed_source(a: &Active, id: &str) -> Result<Vec<u8>, String> {
+    if let Some(raw) = sealed_raw(a, id)? {
+        return Ok(raw);
+    }
+    let raw = raw_email(a, id).await?;
+    a_db(a).set_sealed(id, &raw)?;
+    Ok(raw)
+}
+
+pub(crate) fn sender_of(a: &Active, id: &str) -> Result<String, String> {
+    Ok(a_db(a).email(id)?.map(|m| m.from_email).unwrap_or_default())
+}
+
+/// Awalan `blob_id` lampiran dari dalam isi yang terlindungi: `sealed:<id email>:<nomor>`.
+const SEALED: &str = "sealed:";
+
+/// Isi email seperti yang tampil: kalau terenkripsi, dibuka di memori dan tidak pernah disimpan.
+pub(crate) async fn view(a: &Active, id: &str) -> Result<(crate::store::Body, Option<crate::crypt::open::Opened>), String> {
+    let mut body = stored_body(a, id).await?;
+    if !crate::crypt::open::looks_protected(&body) {
+        return Ok((body, None));
+    }
+    let raw = match sealed_source(a, id).await {
+        Ok(raw) => raw,
+        // Email yang hanya ditandatangani tetap terbaca dari cache saat offline, tanpa keterangan tanda tangan.
+        Err(_) if !crate::crypt::open::looks_encrypted(&body) => return Ok((body, None)),
+        Err(e) => return Err(e),
+    };
+    let from = sender_of(a, id)?;
+    let Some(o) = crate::crypt::open::open(&raw, &from, crate::crypt::ring::global()?) else { return Ok((body, None)) };
+    let inner = o.inner.as_deref().and_then(|i| crate::mime::body_from(i, &format!("{SEALED}{id}:")));
+    match inner {
+        Some(i) => {
+            body.html = i.html;
+            body.text = i.text;
+            body.attachments = i.attachments;
+            body.inline = i.inline;
+        }
+        // Tidak bisa dibuka: jangan tampilkan sandi mentahnya sebagai isi.
+        None if o.protection.encrypted => {
+            body.html = String::new();
+            body.text = String::new();
+            body.attachments = Vec::new();
+        }
+        None => {}
+    }
+    Ok((body, Some(o)))
+}
+
+/// Lampiran dari dalam isi yang terlindungi. Emailnya sudah pernah dibuka, jadi tidak butuh koneksi.
+fn sealed_attachment(a: &Active, blob_id: &str) -> Result<Vec<u8>, String> {
+    let (id, n) = blob_id.strip_prefix(SEALED).and_then(|r| r.rsplit_once(':')).ok_or("Lampiran tidak ditemukan")?;
+    let index: usize = n.parse().map_err(|_| "Lampiran tidak ditemukan")?;
+    let raw = sealed_raw(a, id)?.ok_or("Lampiran tidak ditemukan")?;
+    let o = crate::crypt::open::open(&raw, &sender_of(a, id)?, crate::crypt::ring::global()?).ok_or("Lampiran tidak ditemukan")?;
+    o.inner.as_deref().and_then(|i| crate::mime::attachment(i, index)).map(|x| x.2).ok_or_else(|| "Lampiran tidak ditemukan".into())
+}
+
+/// Lampiran yang hanya bisa dibaca di komputer ini diisi langsung, karena server tidak mengenalnya.
+fn fill_local(a: &Active, list: &mut [ops::Upload]) -> Result<(), String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    for f in list.iter_mut().filter(|f| f.data.is_empty()) {
+        let Some(blob) = f.blob_id.clone() else { continue };
+        let data = if blob.starts_with(SEALED) {
+            sealed_attachment(a, &blob)?
+        } else if blob.starts_with("pop:") {
+            pop_attachment(a, &blob)?
+        } else {
+            continue;
+        };
+        f.data = STANDARD.encode(data);
+        f.blob_id = None;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn open_email(state: State<'_, AppState>, account: Option<String>, id: String, allow_remote: bool) -> Result<Opened, String> {
     let a = owner(&state, account)?;
-    let cached = a.db.lock().unwrap_or_else(|p| p.into_inner()).body(&id)?;
-    let body = match cached {
-        Some(b) => b,
-        None if a.is_pop3() => crate::pop3::body(&a.db, &id)?,
-        None if a.is_ews() => crate::ews::body(&a.ews()?, &a.db, &id).await?,
-        None if a.mail().is_some() => {
-            let mut s = a.imap().await?;
-            let b = crate::imap::body(&mut s, &a.db, &id).await?;
-            b
-        }
-        None => {
-            let s = a.session().await?;
-            sync::body(Some(&s), &a.db, &id).await?
-        }
-    };
+    let outer = stored_body(&a, &id).await?.attachments;
+    let (body, sealed) = view(&a, &id).await?;
     let answered = a.db.lock().unwrap_or_else(|p| p.into_inner()).email(&id)?.is_some_and(|m| crate::receipt::already_sent(&m.keywords));
-    let html = sanitize::clean(&body.html, allow_remote);
+    let remote_ok = sealed.as_ref().is_none_or(|o| o.remote_ok);
+    let html = sanitize::clean(&body.html, allow_remote && remote_ok);
     let html = sanitize::resolve_cid(&html, &body.inline);
-    let has_remote = sanitize::clean(&body.html, true) != sanitize::clean(&body.html, false);
+    let has_remote = remote_ok && sanitize::clean(&body.html, true) != sanitize::clean(&body.html, false);
     let link_pairs = sanitize::link_pairs(&html);
+    let encrypted = sealed.as_ref().is_some_and(|o| o.protection.encrypted);
     let invitations = if a.is_ews() {
         // Exchange: undangan dibaca dari item rapatnya sendiri, bukan dari lampiran .ics.
         match crate::ews_pim::meeting(&a.ews()?, &id).await {
             Ok(Some(info)) => vec![info],
             _ => Vec::new(),
         }
+    } else if encrypted {
+        // Undangan dijawab lewat server, yang tidak bisa membaca isi terenkripsi.
+        Vec::new()
     } else {
-        read_invitations(&a, &body.attachments).await
+        read_invitations(&a, &outer).await
     };
+    let (protection, subject) = sealed.map(|o| (Some(o.protection), o.subject)).unwrap_or_default();
     Ok(Opened {
         invitations,
         has_remote,
@@ -817,6 +919,8 @@ pub async fn open_email(state: State<'_, AppState>, account: Option<String>, id:
         receipt_requested: body.receipt_requested && !answered,
         unsubscribe: body.unsubscribe,
         link_pairs,
+        protection,
+        subject,
     })
 }
 
@@ -829,6 +933,16 @@ fn my_addresses(a: &Active) -> Vec<String> {
         }
     }
     out
+}
+
+/// Alamat pengirim untuk identitas yang dipilih.
+pub(crate) fn sender_address(a: &Active, identity_id: Option<&str>) -> String {
+    if a.mail().is_some() {
+        return a.account.email.clone();
+    }
+    let list = identity::cached(&a.db);
+    let wanted = identity_id.unwrap_or_default();
+    list.iter().find(|i| !wanted.is_empty() && i.id == wanted).or_else(|| list.first()).map(|i| i.email.clone()).filter(|e| !e.is_empty()).unwrap_or_else(|| a.account.email.clone())
 }
 
 /// Kartu undangan untuk setiap lampiran `.ics`. Gagal per lampiran, tidak menggagalkan email.
@@ -881,7 +995,6 @@ pub fn action(app: AppHandle, state: State<'_, AppState>, account: Option<String
 
 #[tauri::command]
 pub fn send_email(app: AppHandle, state: State<'_, AppState>, account: Option<String>, mut message: Outgoing) -> Result<i64, String> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
     let a = owner(&state, account)?;
     let to = [&message.to, &message.cc, &message.bcc];
     let mut count = 0;
@@ -891,14 +1004,8 @@ pub fn send_email(app: AppHandle, state: State<'_, AppState>, account: Option<St
     if count == 0 {
         return Err("Isi dulu penerimanya".into());
     }
-    if a.is_pop3() {
-        // Lampiran yang diteruskan hanya ada di komputer ini.
-        for f in message.attachments.iter_mut().filter(|f| f.data.is_empty()) {
-            if let Some(blob) = f.blob_id.take().filter(|b| b.starts_with("pop:")) {
-                f.data = STANDARD.encode(pop_attachment(&a, &blob)?);
-            }
-        }
-    }
+    fill_local(&a, &mut message.attachments)?;
+    crate::crypt::seal::check_global(&message, &sender_address(&a, message.identity_id.as_deref()))?;
     let id = ops::queue_send(&a.db.lock().unwrap_or_else(|p| p.into_inner()), &a.account.email, message)?;
     let _ = app.emit("changed", ());
     kick(&app, a);
@@ -980,8 +1087,9 @@ pub struct DraftInput {
 
 /// Simpan draft ke folder Draft di server. Mengembalikan id email di server.
 #[tauri::command]
-pub async fn save_draft(state: State<'_, AppState>, account: Option<String>, draft: DraftInput) -> Result<String, String> {
+pub async fn save_draft(state: State<'_, AppState>, account: Option<String>, mut draft: DraftInput) -> Result<String, String> {
     let a = owner(&state, account)?;
+    fill_local(&a, &mut draft.attachments)?;
     let drafts = {
         let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
         db.mailbox_by_role("drafts")?.map(|m| m.id)
@@ -1091,7 +1199,7 @@ pub async fn load_older(app: AppHandle, state: State<'_, AppState>, account: Opt
     Ok(n)
 }
 
-fn safe_name(name: &str) -> String {
+pub(crate) fn safe_name(name: &str) -> String {
     let cleaned: String = plain_name(name).chars().filter(|c| !c.is_control() && !"/\\:*?\"<>|".contains(*c)).collect();
     let cleaned = cleaned.trim().trim_start_matches('.').chars().take(180).collect::<String>();
     if cleaned.is_empty() { "lampiran".into() } else { cleaned }
@@ -1104,7 +1212,7 @@ fn plain_name(name: &str) -> String {
 
 /// Simpan berkas dari email dengan tanda "dari internet", supaya macOS dan Windows memeriksanya sebelum dibuka.
 /// Disk yang tidak mendukung tanda itu tetap boleh dipakai.
-fn write_download(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+pub(crate) fn write_download(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
     std::fs::write(path, data).map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
     let _ = xattr::set(path, "com.apple.quarantine", format!("0081;{:x};Lettra;", chrono::Utc::now().timestamp()).as_bytes());
@@ -1118,7 +1226,7 @@ fn write_download(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
 }
 
 /// Nama berkas yang belum dipakai di folder itu, mis. `laporan.pdf`, `1-laporan.pdf`.
-fn unique_download_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+pub(crate) fn unique_download_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
     let mut path = dir.join(name);
     let mut n = 1;
     while path.exists() {
@@ -1132,7 +1240,7 @@ fn unique_download_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf
 #[tauri::command]
 pub async fn save_attachment(app: AppHandle, state: State<'_, AppState>, account: Option<String>, email_id: String, blob_id: String) -> Result<String, String> {
     let a = owner(&state, account)?;
-    let body = a.db.lock().unwrap_or_else(|p| p.into_inner()).body(&email_id)?.ok_or("Email belum dibuka")?;
+    let (body, _) = view(&a, &email_id).await?;
     let att = body.attachments.into_iter().find(|x| x.blob_id == blob_id).ok_or("Lampiran tidak ditemukan")?;
     let data = download_blob(&a, &att.blob_id, &safe_name(&att.name), &att.mime).await?;
     let dir = app.path().download_dir().map_err(|e| e.to_string())?;
@@ -1350,6 +1458,9 @@ fn pop_attachment(a: &Active, blob_id: &str) -> Result<Vec<u8>, String> {
 
 /// Isi lampiran dari server, untuk akun apa pun: JMAP (blob), IMAP (`imap:`), atau POP3 (`pop:`).
 pub(crate) async fn download_blob(a: &Active, blob_id: &str, name: &str, mime: &str) -> Result<Vec<u8>, String> {
+    if blob_id.starts_with(SEALED) {
+        return sealed_attachment(a, blob_id);
+    }
     if blob_id.starts_with("pop:") {
         return pop_attachment(a, blob_id);
     }
@@ -1441,7 +1552,7 @@ pub async fn email_source(state: State<'_, AppState>, account: Option<String>, e
 #[tauri::command]
 pub async fn save_all_attachments(app: AppHandle, state: State<'_, AppState>, account: Option<String>, email_id: String) -> Result<SaveAll, String> {
     let a = owner(&state, account)?;
-    let body = a.db.lock().unwrap_or_else(|p| p.into_inner()).body(&email_id)?.ok_or("Email belum dibuka")?;
+    let (body, _) = view(&a, &email_id).await?;
     let list: Vec<_> = body.attachments.into_iter().filter(|x| x.cid.is_none()).collect();
     if list.is_empty() {
         return Err("Email ini tidak punya lampiran".into());
@@ -1484,7 +1595,7 @@ pub async fn save_all_attachments(app: AppHandle, state: State<'_, AppState>, ac
 #[tauri::command]
 pub async fn attachment_preview(state: State<'_, AppState>, account: Option<String>, email_id: String, blob_id: String) -> Result<Preview, String> {
     let a = owner(&state, account)?;
-    let body = a.db.lock().unwrap_or_else(|p| p.into_inner()).body(&email_id)?.ok_or("Email belum dibuka")?;
+    let (body, _) = view(&a, &email_id).await?;
     let att = body.attachments.into_iter().find(|x| x.blob_id == blob_id).ok_or("Lampiran tidak ditemukan")?;
     let kind = preview_kind(&att.mime, att.size);
     if kind == "none" {

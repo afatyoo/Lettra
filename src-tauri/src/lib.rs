@@ -52,6 +52,7 @@ mod receipt;
 pub mod reminders;
 mod rules;
 pub mod sieve;
+pub mod crypt;
 pub mod smtp;
 pub mod sieve_remote;
 pub mod safe_url;
@@ -105,6 +106,13 @@ pub fn run() {
         .manage(commands::AppState::default())
         .invoke_handler(tauri::generate_handler![
             commands::login,
+            crypt::commands::crypt_keys,
+            crypt::commands::crypt_generate,
+            crypt::commands::crypt_import,
+            crypt::commands::crypt_delete,
+            crypt::commands::crypt_export,
+            crypt::commands::crypt_save_sender,
+            crypt::commands::crypt_check,
             commands::mail_discover,
             commands::mail_test,
             commands::mail_add,
@@ -214,6 +222,9 @@ pub fn run() {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
+            if let Ok(dir) = app.path().app_data_dir() {
+                crypt::ring::init(&dir);
+            }
             task_alerts::install(&handle);
             #[cfg(target_os = "macos")]
             mac_notify::ask();

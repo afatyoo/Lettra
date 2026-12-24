@@ -8,6 +8,15 @@ Lettra has no server of its own, no account to create, no ads, and no usage trac
 * Drafts, templates, signatures, snooze times and settings.
 * Passwords and sign-in tokens, in Keychain (macOS), Credential Manager (Windows) or the Secret Service (Linux).
 
+## Encrypted email
+
+* Your private keys stay on this computer, sealed with a key kept in the same password store. Lettra never uploads them. If you lose them without a backup, email encrypted for them cannot be opened again.
+* An encrypted email is stored in its encrypted form and opened in memory each time you read it. The opened text is not saved and does not appear in search.
+* Drafts and emails waiting in the Outbox are saved on this computer without encryption. A draft you marked for encryption is not copied to the server.
+* The subject, addresses and time of an encrypted email are not encrypted. Mail servers can read them.
+* If someone you write to has no key, Lettra does not send the email instead of sending it unencrypted.
+* Lettra does not look up keys online and does not ask certificate issuers whether a certificate was revoked, so no one learns whom you write to that way.
+
 ## What Lettra connects to
 
 | Where | When | What is sent |

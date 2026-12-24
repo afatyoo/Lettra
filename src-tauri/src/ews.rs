@@ -1118,8 +1118,14 @@ async fn files(ews: &Ews, o: &crate::ops::Outgoing) -> Result<Vec<(String, Strin
     Ok(out)
 }
 
+/// Bcc tidak ada di header MIME, jadi Exchange harus diberi tahu terpisah.
+fn bcc_xml(bcc: &str) -> Result<String, Error> {
+    let list: String = crate::ops::parse_addresses(bcc)?.iter().filter_map(|a| a["email"].as_str().map(|e| format!("<t:Mailbox><t:EmailAddress>{}</t:EmailAddress></t:Mailbox>", esc(e)))).collect();
+    Ok(if list.is_empty() { list } else { format!("<t:BccRecipients>{list}</t:BccRecipients>") })
+}
+
 /// Buat item dari MIME. `send` = kirim dan simpan salinan di Terkirim; selain itu simpan saja.
-async fn create_mime(ews: &Ews, raw: &[u8], folder: &str, send: bool) -> Result<Option<String>, Error> {
+async fn create_mime(ews: &Ews, raw: &[u8], bcc: &str, folder: &str, send: bool) -> Result<Option<String>, Error> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let (disp, saved) = if send {
         ("SendAndSaveCopy", r#"<m:SavedItemFolderId><t:DistinguishedFolderId Id="sentitems"/></m:SavedItemFolderId>"#.to_string())
@@ -1127,8 +1133,9 @@ async fn create_mime(ews: &Ews, raw: &[u8], folder: &str, send: bool) -> Result<
         ("SaveOnly", format!(r#"<m:SavedItemFolderId><t:FolderId Id="{}"/></m:SavedItemFolderId>"#, esc(folder)))
     };
     let extra = if send { "" } else { r#"<t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0x0E07" PropertyType="Integer"/><t:Value>9</t:Value></t:ExtendedProperty>"# };
+    let bcc = bcc_xml(bcc)?;
     let body = format!(
-        r#"<m:CreateItem MessageDisposition="{disp}">{saved}<m:Items><t:Message><t:MimeContent CharacterSet="UTF-8">{}</t:MimeContent>{extra}</t:Message></m:Items></m:CreateItem>"#,
+        r#"<m:CreateItem MessageDisposition="{disp}">{saved}<m:Items><t:Message><t:MimeContent CharacterSet="UTF-8">{}</t:MimeContent>{extra}{bcc}</t:Message></m:Items></m:CreateItem>"#,
         STANDARD.encode(raw)
     );
     let root = ews.tree(&body).await?;
@@ -1136,7 +1143,7 @@ async fn create_mime(ews: &Ews, raw: &[u8], folder: &str, send: bool) -> Result<
 }
 
 pub async fn send_mime(ews: &Ews, raw: &[u8]) -> Result<(), Error> {
-    create_mime(ews, raw, "", true).await.map(|_| ())
+    create_mime(ews, raw, "", "", true).await.map(|_| ())
 }
 
 /// Ukuran kotak surat dan batasnya. Kosong bila server tidak memberikannya.
@@ -1168,14 +1175,14 @@ pub async fn send_queued(ews: &Ews, store: &crate::sync::Db, op: &crate::store::
     let o: crate::ops::Outgoing = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
     let email = op.payload["account"].as_str().unwrap_or_default().to_string();
     let files = files(ews, &o).await?;
-    let message = crate::smtp::build(crate::smtp::sender(store, &email)?, &o, &files)?;
+    let raw = crate::crypt::seal::apply_global(crate::smtp::build(crate::smtp::sender(store, &email)?, &o, &files)?.formatted(), &o, &email)?;
     if crate::outbox::is_scheduled(op) && already_sent(ews, store, &o.message_id).await? {
         return Ok(());
     }
     if !crate::outbox::begin(store, op)? {
         return Ok(());
     }
-    let result = create_mime(ews, &message.formatted(), "", true).await;
+    let result = create_mime(ews, &raw, &o.bcc, "", true).await;
     crate::outbox::end(store, op, &result)?;
     result.map(|_| ())
 }
@@ -1212,7 +1219,7 @@ pub async fn save_draft(ews: &Ews, store: &crate::sync::Db, email: &str, o: &cra
         draft.to = email.to_string();
     }
     let message = crate::smtp::build(crate::smtp::sender(store, email)?, &draft, &files)?;
-    let id = create_mime(ews, &message.formatted(), &drafts, false).await?.ok_or_else(|| Error::Rejected("Draft gagal disimpan".into()))?;
+    let id = create_mime(ews, &message.formatted(), &o.bcc, &drafts, false).await?.ok_or_else(|| Error::Rejected("Draft gagal disimpan".into()))?;
     if let Some(old) = replace {
         delete_items(ews, &[old.to_string()]).await?;
         db(store).delete_emails(&[old.to_string()])?;
@@ -1340,6 +1347,12 @@ pub async fn refresh(store: &crate::sync::Db, conf: &MailConf, password: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bcc_disebut_terpisah_dari_mime() {
+        assert_eq!(bcc_xml(" ").unwrap(), "");
+        assert_eq!(bcc_xml("A & B <a@contoh.test>, b@contoh.test").unwrap(), "<t:BccRecipients><t:Mailbox><t:EmailAddress>a@contoh.test</t:EmailAddress></t:Mailbox><t:Mailbox><t:EmailAddress>b@contoh.test</t:EmailAddress></t:Mailbox></t:BccRecipients>");
+    }
 
     #[test]
     fn email_terkirim_dikenali_dari_message_id() {

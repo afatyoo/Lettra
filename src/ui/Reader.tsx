@@ -8,6 +8,7 @@ import type { EmailSource, Preview } from "../data/backend";
 import type { Backend, Email, Opened } from "../data/backend";
 import { MailFrame } from "../MailFrame";
 import { Avatar } from "./Avatar";
+import { ProtectionNote } from "./Protection";
 import { ThreadItem } from "./ThreadItem";
 import { longTime } from "./format";
 import { t } from "../i18n";
@@ -31,6 +32,7 @@ export function Reader({ backend, email, thread, onSelect, onRead, onStar, onLoa
   const [note, setNote] = useState("");
   const [receiptDone, setReceiptDone] = useState(false);
   const [preview, setPreview] = useState<{ data: Preview; name: string; blobId: string } | null>(null);
+  const [again, setAgain] = useState(0);
   const [source, setSource] = useState<EmailSource | null>(null);
   const [trusted, setTrusted] = useState<string[]>([]);
   const [confirmLink, setConfirmLink] = useState<string | null>(null);
@@ -49,7 +51,7 @@ export function Reader({ backend, email, thread, onSelect, onRead, onStar, onLoa
       .then((o) => { if (live) { setContent(o); onLoaded(o); } })
       .catch((e) => live && setError(String(e)));
     return () => { live = false; };
-  }, [backend, email.id, remote]);
+  }, [backend, email.id, remote, again]);
 
   // Percakapan dibaca dari atas ke bawah: yang lebih lama di atas email ini, balasannya di bawah.
   const others = thread.filter((m) => m.id !== email.id).sort((a, b) => a.receivedAt.localeCompare(b.receivedAt));
@@ -66,13 +68,13 @@ export function Reader({ backend, email, thread, onSelect, onRead, onStar, onLoa
     <>
     <div className="reader-scroll">
       <div className="print-only">
-        <h1>{email.subject || t("(tanpa subjek)")}</h1>
+        <h1>{content?.subject || email.subject || t("(tanpa subjek)")}</h1>
         <p>{t("Dari:")}{" "}{email.fromName} &lt;{email.fromEmail}&gt;</p>
         <p>{t("Kepada:")}{" "}{email.to}</p>
         <p>{longTime(email.receivedAt)}</p>
         <pre style={{ whiteSpace: "pre-wrap" }}>{content?.text || email.preview}</pre>
       </div>
-      <h1 className="subject">{email.subject || t("(tanpa subjek)")}</h1>
+      <h1 className="subject">{content?.subject || email.subject || t("(tanpa subjek)")}</h1>
       {stack(earlier, t("Email sebelumnya dalam percakapan ini"))}
       <div className="sender">
         <Avatar name={email.fromName || email.fromEmail} size={40} />
@@ -92,6 +94,7 @@ export function Reader({ backend, email, thread, onSelect, onRead, onStar, onLoa
         </div>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
+      {content?.protection && <ProtectionNote backend={backend} emailId={email.id} value={content.protection} onSaved={() => setAgain((n) => n + 1)} />}
       <div className={`reader-actions ${more ? "open" : ""}`}>
         <button className="link" onClick={() => window.print()}><IconPrinter size={14} /> {" "}{t("Cetak")}</button>
         <button className="link" onClick={() => {

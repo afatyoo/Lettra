@@ -59,6 +59,9 @@ pub struct Outgoing {
     /// Balasan undangan (iCalendar METHOD:REPLY) yang dikirim sebagai isi email, akun IMAP.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub calendar: String,
+    /// Tanda tangan dan enkripsi (OpenPGP atau S/MIME).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protect: Option<crate::crypt::seal::Protect>,
 }
 
 /// Header tambahan: permintaan tanda baca dan prioritas.
@@ -304,6 +307,27 @@ pub async fn draft_destroy(s: &Session, id: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Susun email yang ditandatangani atau dienkripsi, unggah, lalu masukkan ke folder Draft.
+async fn import_protected(s: &Session, drafts: &str, identity: &Value, o: &Outgoing) -> Result<String, Error> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let email = identity["email"].as_str().unwrap_or_default();
+    let mut files = Vec::new();
+    for a in &o.attachments {
+        let data = match a.blob_id.as_deref().filter(|b| !b.is_empty()) {
+            Some(blob) => s.download(blob, &a.name, &a.mime).await?,
+            None => STANDARD.decode(&a.data).map_err(|_| Error::Rejected(format!("Lampiran rusak: {}", a.name)))?,
+        };
+        files.push((a.name.clone(), a.mime.clone(), data, a.cid.clone().filter(|c| !c.is_empty())));
+    }
+    let name = identity["name"].as_str().unwrap_or_default().trim().to_string();
+    let from = lettre::message::Mailbox::new(Some(name).filter(|n| !n.is_empty()), email.parse().map_err(|_| Error::Rejected(format!("Alamat tidak valid: {email}")))?);
+    let raw = crate::crypt::seal::apply_global(crate::smtp::build(from, o, &files)?.formatted(), o, email)?;
+    let blob = s.upload(raw, "message/rfc822").await?;
+    let r = s.call("Email/import", json!({ "emails": { "m": { "blobId": blob, "mailboxIds": { (drafts): true }, "keywords": { "$draft": true, "$seen": true } } } })).await?;
+    rejected(&r, "notCreated", "m")?;
+    r["created"]["m"]["id"].as_str().map(str::to_string).ok_or_else(|| Error::Rejected("Email gagal dibuat".into()))
+}
+
 async fn send(s: &Session, store: &Db, o: &Outgoing) -> Result<(), Error> {
     let (drafts, sent) = {
         let st = db(store);
@@ -334,8 +358,11 @@ async fn send(s: &Session, store: &Db, o: &Outgoing) -> Result<(), Error> {
         }
     }
 
+    let protected = o.protect.as_ref().is_some_and(|p| p.active());
     let email_id = match existing {
         Some(id) => id,
+        // Tanda tangan dihitung dari byte email, jadi emailnya disusun di sini, bukan oleh server.
+        None if protected => import_protected(s, &drafts, &identity, o).await?,
         None => {
             let attachments = upload_attachments(s, &o.attachments).await?;
             let mut email = json!({
@@ -371,12 +398,18 @@ async fn send(s: &Session, store: &Db, o: &Outgoing) -> Result<(), Error> {
         }
     };
 
+    let mut submission = json!({ "emailId": email_id, "identityId": identity_id });
+    if protected {
+        // Bcc tidak ada di header email yang disusun sendiri, jadi penerimanya disebut di sini.
+        let to = [parse_addresses(&o.to)?, parse_addresses(&o.cc)?, parse_addresses(&o.bcc)?].concat();
+        submission["envelope"] = json!({ "mailFrom": { "email": identity_email }, "rcptTo": to.iter().map(|a| json!({ "email": a["email"] })).collect::<Vec<_>>() });
+    }
     let mut done = json!({ "keywords/$draft": null });
     if let Some(sent) = &sent {
         done["mailboxIds"] = json!({ (sent.as_str()): true });
     }
     let r = s.call("EmailSubmission/set", json!({
-        "create": { "s": { "emailId": email_id, "identityId": identity_id } },
+        "create": { "s": submission },
         "onSuccessUpdateEmail": { "#s": done },
     })).await?;
     rejected(&r, "notCreated", "s")

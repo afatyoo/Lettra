@@ -21,7 +21,14 @@ export type Email = {
 };
 
 export type Attachment = { blobId: string; name: string; mime: string; size: number; cid?: string };
-export type Opened = { html: string; text: string; hasRemote: boolean; attachments: Attachment[]; messageId: string; receiptRequested?: boolean; unsubscribe?: { url: string; oneClick: boolean } | null; linkPairs?: { text: string; href: string }[]; invitations?: InvitationInfo[] };
+export type Opened = { html: string; text: string; hasRemote: boolean; attachments: Attachment[]; messageId: string; receiptRequested?: boolean; unsubscribe?: { url: string; oneClick: boolean } | null; linkPairs?: { text: string; href: string }[]; invitations?: InvitationInfo[]; protection?: Protection | null; /** Subjek asli yang ikut dienkripsi. */ subject?: string | null };
+export type CryptMethod = "pgp" | "smime";
+/** Kunci OpenPGP atau sertifikat S/MIME. `id` adalah sidik jarinya. */
+export type EmailKey = { id: string; kind: CryptMethod; name: string; emails: string[]; created: string; expires: string | null; issuer: string; mine: boolean; revoked: boolean; expired: boolean; canEncrypt: boolean; canSign: boolean };
+export type Protection = { method: CryptMethod; encrypted: boolean; opened: boolean; signature: "none" | "valid" | "unverified" | "unknownKey" | "mismatch" | "invalid"; signer: string; fingerprint: string; problem: string | null; /** Kunci pengirim yang belum disimpan. */ offer: EmailKey | null };
+export type Protect = { method: CryptMethod; sign: boolean; encrypt: boolean };
+/** Yang bisa dipakai untuk satu email. `missing`: penerima yang belum punya kunci. */
+export type CryptChoice = { method: CryptMethod; canSign: boolean; canEncrypt: boolean; missing: string[] };
 export type InvitationInfo = { blobId: string; uid: string; title: string; startLocal: string; timeZone: string | null; duration: string; allDay: boolean; location: string; organizer: string; method: string; myStatus: string | null; error: string | null };
 export type Participant = { id: string; name: string; email: string; role: "owner" | "attendee" | string; status: string };
 export type EventAlert = { id: string; offsetSeconds: number; absolute: string | null };
@@ -80,7 +87,7 @@ export type UnifiedPart = { account: string; folders: Folder[]; labels: LabelDef
 export type SavedSearch = { id: string; name: string; query: string };
 export type SearchFilter = { text: string; from?: string; to?: string; subject?: string; hasAttachment?: boolean; unread?: boolean; flagged?: boolean; before?: string; after?: string; folder?: string; label?: string; minSizeKb?: number };
 export type Identity = { id: string; name: string; email: string; textSignature: string };
-export type Outgoing = { to: string; cc: string; bcc: string; subject: string; html: string; text: string; inReplyTo: string | null; attachments: Upload[]; identityId?: string | null; holdSeconds?: number; /** Kirim terjadwal: waktu mutlak (ISO, UTC), menggantikan `holdSeconds`. */ sendAt?: string | null; requestReceipt?: boolean; priority?: string; replyTo?: string };
+export type Outgoing = { to: string; cc: string; bcc: string; subject: string; html: string; text: string; inReplyTo: string | null; attachments: Upload[]; identityId?: string | null; holdSeconds?: number; /** Kirim terjadwal: waktu mutlak (ISO, UTC), menggantikan `holdSeconds`. */ sendAt?: string | null; requestReceipt?: boolean; priority?: string; replyTo?: string; protect?: Protect | null };
 export type Status = { offline: boolean; needLogin: boolean; message: string | null };
 export type Action = "flag" | "seen" | "move" | "destroy";
 export type AccountInfo = { email: string; server: string };
@@ -208,6 +215,14 @@ export interface Backend extends TasksApi, NotesApi {
   openNotificationSettings(): Promise<void>;
   /** Izin notifikasi dari macOS; null bila tidak bisa diketahui. `ask` menampilkan pertanyaan izin kalau belum pernah dijawab. */
   notificationPermission(ask: boolean): Promise<NotificationPermission | null>;
+  cryptKeys?(): Promise<EmailKey[]>;
+  cryptGenerate?(name: string, email: string): Promise<EmailKey>;
+  cryptImport?(dataBase64: string, password: string): Promise<EmailKey[]>;
+  cryptDelete?(id: string): Promise<void>;
+  /** Simpan ke Unduhan: bagian publik, atau cadangan lengkap kalau `password` diisi. */
+  cryptExport?(id: string, password: string | null): Promise<string>;
+  cryptSaveSender?(emailId: string, id: string): Promise<EmailKey>;
+  cryptCheck?(identityId: string | null, to: string): Promise<CryptChoice[]>;
 }
 
 export function liveBackend(account: string, server?: string): Backend {
@@ -221,7 +236,15 @@ export function liveBackend(account: string, server?: string): Backend {
       const offs = [listen("changed", onChange), listen<Status>("status", (e) => onStatus({ ...e.payload, message: e.payload.message ? translateRust(e.payload.message) : null }))];
       return () => offs.forEach((p) => p.then((off) => off()));
     },
-    open: (id, allowRemote) => invoke("open_email", { account, id, allowRemote }),
+    open: (id, allowRemote) => invoke<Opened>("open_email", { account, id, allowRemote })
+      .then((o) => (o.protection?.problem ? { ...o, protection: { ...o.protection, problem: translateRust(o.protection.problem) } } : o)),
+    cryptKeys: () => invoke("crypt_keys"),
+    cryptGenerate: (name, email) => invoke("crypt_generate", { name, email }),
+    cryptImport: (dataBase64, password) => invoke("crypt_import", { dataBase64, password }),
+    cryptDelete: (id) => invoke("crypt_delete", { id }),
+    cryptExport: (id, password) => invoke("crypt_export", { id, password }),
+    cryptSaveSender: (emailId, id) => invoke("crypt_save_sender", { account, emailId, id }),
+    cryptCheck: (identityId, to) => invoke("crypt_check", { account, identityId, to }),
     action: (kind, id, value, mailbox) => invoke("action", { account, kind, id, value, mailbox }),
     send: (message) => invoke("send_email", { account, message }),
     outbox: (id, retry) => invoke("outbox_action", { account, id, retry }),
@@ -411,6 +434,8 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     if (demoLabels.some((l) => l.id !== slug && l.name.toLowerCase() === name.trim().toLowerCase())) throw t("Label ini sudah ada");
   };
   let demoSaved: SavedSearch[] = [];
+  const demoKey = (name: string, email: string, mine: boolean, seed: string): EmailKey => ({ id: seed.repeat(10).slice(0, 40), kind: "pgp", name, emails: [email], created: "2026-11-02T03:00:00Z", expires: null, issuer: "", mine, revoked: false, expired: false, canEncrypt: true, canSign: true });
+  let demoKeys: EmailKey[] = [demoKey("Uji Lettra", account, true, "7A3F09C1"), demoKey("Budi Santoso", "budi@contoh.test", false, "E51B8D20")];
   let demoRules: Rule[] = [
     { id: "r1", name: "Dari bos", enabled: true, matchAll: true, conditions: [{ field: "from", op: "contains", value: "bos@contoh.test" }], actions: [{ kind: "flag" }], stop: false },
   ];
@@ -535,6 +560,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
         html: m.html, text: m.html.replace(/<\/p>|<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "").trim() || m.preview, hasRemote: false, messageId: demoMessageId(id),
         attachments: m.attachments.map((a) => ({ blobId: a.name, name: a.name, mime: "", size: parseInt(a.size, 10) * 1024 })),
         invitations: m.attachments.filter((a) => a.name.toLowerCase().endsWith(".ics")).map((a) => demoInvitation(a.name)),
+        ...(id === "m1" ? { protection: { method: "pgp" as const, encrypted: false, opened: false, signature: "valid" as const, signer: "Budi Santoso <budi@contoh.test>", fingerprint: demoKeys.find((k) => !k.mine)?.id ?? "", problem: null, offer: null } } : {}),
       };
     },
     async action(kind, id, value, mailbox) {
@@ -861,6 +887,20 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     subscribeAccounts() { return () => {}; },
     async version() { return "contoh"; },
     async notificationPermission() { return null; },
+    async cryptKeys() { return demoKeys; },
+    async cryptGenerate(name, email) {
+      const key = demoKey(name, email, true, Math.random().toString(16).slice(2, 10).toUpperCase().padEnd(8, "0"));
+      demoKeys = [...demoKeys, key];
+      return key;
+    },
+    async cryptImport() { throw t("Mode contoh: tidak ada berkas."); },
+    async cryptDelete(id) { demoKeys = demoKeys.filter((k) => k.id !== id); },
+    async cryptExport() { throw t("Mode contoh: tidak ada berkas."); },
+    async cryptCheck(_identityId, to) {
+      const own = demoKeys.some((k) => k.mine);
+      const list = to.split(/[,;]/).map((a) => (/<([^>]+)>/.exec(a)?.[1] ?? a).trim().toLowerCase()).filter((a) => /.@./.test(a));
+      return [{ method: "pgp", canSign: own, canEncrypt: own, missing: list.filter((a) => !demoKeys.some((k) => k.emails.includes(a))) }];
+    },
     async openNotificationSettings() { throw t("Hanya tersedia di aplikasi Lettra."); },
   };
 }

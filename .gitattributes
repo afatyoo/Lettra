@@ -1,0 +1,2 @@
+# Data uji harus tetap byte demi byte.
+src-tauri/src/crypt/testdata/* -text

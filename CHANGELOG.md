@@ -7,6 +7,7 @@ Full notes and installers for each version are on the [releases page](https://gi
 ### New
 
 * Linux: `.deb`, `.rpm` and `.AppImage` packages, with tray icon, notifications, `mailto:` links and passwords in GNOME Keyring or KWallet.
+* Email encryption and signatures with OpenPGP and S/MIME: create, import and back up keys in Settings, encrypt or sign while writing, and see who signed an email while reading.
 * Snooze an email until a chosen time, schedule an email to send later, and save reply templates per account.
 * Command palette (Cmd+Shift+P, or Ctrl+Shift+P on Windows), also while the cursor is inside an email.
 * Combined inbox for all accounts, and a summary of today's mail, events and tasks.
@@ -26,6 +27,7 @@ Full notes and installers for each version are on the [releases page](https://gi
 
 ### Fixed
 
+* Bcc recipients now receive the email when it is sent from an Exchange account.
 * Sending no longer waits for a sync, and snoozed mail returns on time while Lettra is open.
 * macOS asks for notification permission, and Settings shows when it is off.
 * Blank rows in the mail list on macOS, and links that did not open in the built app.

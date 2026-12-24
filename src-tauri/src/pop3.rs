@@ -141,8 +141,8 @@ async fn flush(p: &mut Pop3Session, store: &Db, uidl: &HashMap<String, u32>) -> 
 pub async fn send_queued(store: &Db, conf: &MailConf, password: &str, email: &str, op: &crate::store::Op) -> Result<(), Error> {
     let o: crate::ops::Outgoing = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
     let files = crate::smtp::local_files(&o)?;
-    if let Some(message) = crate::smtp::deliver_queued(store, conf, password, email, op, &o, &files).await? {
-        save_sent(store, email, &message.formatted());
+    if let Some(raw) = crate::smtp::deliver_queued(store, conf, password, email, op, &o, &files).await? {
+        save_sent(store, email, &raw);
     }
     Ok(())
 }

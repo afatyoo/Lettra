@@ -161,6 +161,18 @@ export function pushDraft(backend: Backend, id: string, payload: Omit<DraftPaylo
   });
 }
 
+/** Buang salinan di server saja, misalnya karena emailnya sekarang akan dienkripsi. Draft di komputer ini tetap ada. */
+export function dropServerCopy(backend: Backend, id: string): Promise<void> {
+  const key = base(backend.account, id);
+  return enqueue(key, async () => {
+    const server = serverIdOf(backend.account, id);
+    if (!server) return;
+    await backend.discardDraft(server);
+    serverIds.delete(key);
+    localStorage.removeItem(`${key}|server`);
+  });
+}
+
 /** Buang satu draft, di sini dan di server. Mengembalikan isinya supaya bisa diurungkan. */
 export function dropDraft(backend: Backend, id: string): Draft | null {
   const { account } = backend;

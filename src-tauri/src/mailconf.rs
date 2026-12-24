@@ -823,11 +823,7 @@ async fn pinned_login(s: &ServerConf, password: &str) -> Result<lettre::transpor
     Ok(c)
 }
 
-/// Kirim satu email lewat SMTP: lettre biasa, atau koneksi ber-pin.
-pub async fn smtp_send(s: &ServerConf, password: &str, message: &lettre::Message) -> Result<(), SmtpFail> {
-    smtp_send_raw(s, password, message.envelope(), &message.formatted()).await
-}
-
+/// Kirim satu email mentah lewat SMTP: lettre biasa, atau koneksi ber-pin.
 pub async fn smtp_send_raw(s: &ServerConf, password: &str, envelope: &lettre::address::Envelope, raw: &[u8]) -> Result<(), SmtpFail> {
     use lettre::AsyncTransport;
     if s.pinned_cert.is_some() {

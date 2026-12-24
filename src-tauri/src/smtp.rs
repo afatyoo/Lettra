@@ -139,10 +139,11 @@ pub fn send_error(e: crate::mailconf::SmtpFail) -> Error {
 }
 
 /// Susun lalu kirim lewat SMTP. Mengembalikan email yang terkirim (untuk disalin ke Terkirim).
-pub async fn deliver(store: &Db, conf: &MailConf, password: &str, email: &str, o: &Outgoing, files: &[(String, String, Vec<u8>, Option<String>)]) -> Result<Message, Error> {
+pub async fn deliver(store: &Db, conf: &MailConf, password: &str, email: &str, o: &Outgoing, files: &[(String, String, Vec<u8>, Option<String>)]) -> Result<Vec<u8>, Error> {
     let message = build(sender(store, email)?, o, files)?;
-    crate::mailconf::smtp_send(&conf.smtp, password, &message).await.map_err(send_error)?;
-    Ok(message)
+    let raw = crate::crypt::seal::apply_global(message.formatted(), o, email)?;
+    crate::mailconf::smtp_send_raw(&conf.smtp, password, message.envelope(), &raw).await.map_err(send_error)?;
+    Ok(raw)
 }
 
 /// Lampiran yang ikut di antrean (base64). Akun POP3 tidak bisa mengambil lampiran dari server.
@@ -161,7 +162,7 @@ pub fn local_files(o: &Outgoing) -> Result<Vec<(String, String, Vec<u8>, Option<
 }
 
 /// `deliver` untuk email dari antrean. `None`: emailnya sudah dibuang pengguna.
-pub async fn deliver_queued(store: &Db, conf: &MailConf, password: &str, email: &str, op: &Op, o: &Outgoing, files: &[(String, String, Vec<u8>, Option<String>)]) -> Result<Option<Message>, Error> {
+pub async fn deliver_queued(store: &Db, conf: &MailConf, password: &str, email: &str, op: &Op, o: &Outgoing, files: &[(String, String, Vec<u8>, Option<String>)]) -> Result<Option<Vec<u8>>, Error> {
     if crate::outbox::is_scheduled(op) {
         // Server yang tidak terjangkau dikenali sebelum email dicatat sedang dikirim, jadi tetap dicoba lagi sendiri.
         crate::mailconf::test_smtp(&conf.smtp, password).await.map_err(|m| if m.starts_with("Login SMTP ditolak") { Error::Rejected(m) } else { Error::Offline(m) })?;
@@ -185,10 +186,10 @@ pub async fn send_queued(s: &mut ImapSession, store: &Db, conf: &MailConf, passw
         }
     }
     let files = files(s, &o).await?;
-    let Some(message) = deliver_queued(store, conf, password, &email, op, &o, &files).await? else { return Ok(()) };
+    let Some(raw) = deliver_queued(store, conf, password, &email, op, &o, &files).await? else { return Ok(()) };
     // Gagal menyimpan salinan tidak membatalkan email yang sudah terkirim.
     if let Some(sent) = sent {
-        let _ = append(s, &sent, "(\\Seen)", &message.formatted()).await;
+        let _ = append(s, &sent, "(\\Seen)", &raw).await;
     }
     Ok(())
 }

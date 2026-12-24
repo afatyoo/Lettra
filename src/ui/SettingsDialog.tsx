@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { IconBell, IconDatabase, IconFileImport, IconFilter, IconInfoCircle, IconPencil, IconPlane, IconPlus, IconTrash, IconSend, IconSettings, IconShieldLock, IconTemplate, IconUser, IconX } from "@tabler/icons-react";
+import { IconBell, IconDatabase, IconFileImport, IconFilter, IconInfoCircle, IconLock, IconPencil, IconPlane, IconPlus, IconTrash, IconSend, IconSettings, IconShieldLock, IconTemplate, IconUser, IconX } from "@tabler/icons-react";
 import type { AccountInfo, AccountSummary, Backend, Capabilities, Folder, Identity, LabelDef, QuotaInfo, Rule, SieveState, Vacation } from "../data/backend";
 import { PstImport } from "./PstImport";
 import { DEFAULT_HOLD } from "./Composer";
@@ -11,11 +11,12 @@ import { TemplateSettings } from "./TemplateSettings";
 import { checkForUpdate, inDesktopApp, type AvailableUpdate } from "../updater";
 import { getLang, setLang, t, useLang, type Lang } from "../i18n";
 
+import { KeySettings } from "./KeySettings";
 import { DavSettings } from "./DavSettings";
 import { NotificationStatus } from "./NotificationStatus";
 
 export type SettingsSection = Section;
-type Section = "aturan" | "impor" | "penyimpanan" | "umum" | "akun" | "tanda-tangan" | "template" | "mengirim" | "libur" | "privasi" | "notifikasi" | "tentang";
+type Section = "aturan" | "impor" | "penyimpanan" | "umum" | "akun" | "tanda-tangan" | "template" | "mengirim" | "libur" | "privasi" | "enkripsi" | "notifikasi" | "tentang";
 
 const SECTIONS: { id: Section; label: string; icon: typeof IconUser }[] = [
   { id: "umum", label: "Umum", icon: IconSettings },
@@ -27,6 +28,7 @@ const SECTIONS: { id: Section; label: string; icon: typeof IconUser }[] = [
   { id: "penyimpanan", label: "Penyimpanan", icon: IconDatabase },
   { id: "impor", label: "Impor", icon: IconFileImport },
   { id: "privasi", label: "Privasi", icon: IconShieldLock },
+  { id: "enkripsi", label: "Enkripsi", icon: IconLock },
   { id: "libur", label: "Balasan otomatis", icon: IconPlane },
   { id: "notifikasi", label: "Notifikasi", icon: IconBell },
   { id: "tentang", label: "Tentang", icon: IconInfoCircle },
@@ -685,6 +687,8 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
               {error && <p className="error" role="alert">{error}</p>}
             </section>
           )}
+
+          {section === "enkripsi" && <KeySettings backend={backend} />}
 
           {section === "libur" && (
             <section role="tabpanel" aria-label={t("Balasan otomatis")}>

@@ -3,6 +3,7 @@ import { IconChevronDown, IconPaperclip } from "@tabler/icons-react";
 import { MailFrame } from "../MailFrame";
 import type { Backend, Email, Opened } from "../data/backend";
 import { t } from "../i18n";
+import { ProtectionNote } from "./Protection";
 import { Avatar } from "./Avatar";
 import { longTime, shortTime } from "./format";
 import { assessLink } from "./linkSafety";
@@ -37,6 +38,7 @@ export function ThreadItem({ backend, email, onOpen, onRead }: { backend: Backen
       {expanded && (
         <div className="thread-body">
           {error && <p className="error" role="alert">{error}</p>}
+          {content?.protection && <ProtectionNote backend={backend} emailId={email.id} value={content.protection} onSaved={() => { backend.open(email.id, remote).then(setContent).catch((e) => setError(String(e))); }} />}
           {content?.hasRemote && !remote && <p className="note">{t("Gambar dari luar diblokir.")}{" "}<button className="link" onClick={() => setRemote(true)}>{t("Tampilkan gambar")}</button></p>}
           {risky && (
             <div className="confirm-row">
