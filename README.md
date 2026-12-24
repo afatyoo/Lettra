@@ -27,7 +27,8 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 * Server discovery via SRV records
 * Local SQLite cache, incremental sync, push over EventSource, desktop notifications, tray icon
 * Read, search (including advanced search), attachments, inline `cid:` images, conversations within a folder
-* Compose, reply and forward with formatting, attachments and drafts
+* Compose, reply and forward with formatting, attachments, several drafts at once and reply templates
+* Scheduled send: pick a date and time; Lettra sends the email itself, so it has to be open (an email that is overdue goes out on the next start)
 * Star, labels, mark as read or unread, archive, spam, move, delete
 * Folders: create, rename, delete, mark all as read, empty Trash and Junk
 * Filter rules and block sender on every account type: on the server through JMAP Sieve or ManageSieve (IMAP), otherwise run by Lettra while it is open

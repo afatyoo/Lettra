@@ -30,6 +30,7 @@ pub mod labels;
 pub mod lang;
 pub mod notes;
 pub mod ops;
+mod outbox;
 pub mod pim_folder;
 pub mod pim_sync;
 #[cfg(test)]
@@ -108,6 +109,7 @@ pub fn run() {
             commands::action,
             commands::send_email,
             commands::outbox_action,
+            commands::outbox_send_now,
             commands::load_older,
             commands::folder_opened,
             commands::thread_emails,

@@ -25,7 +25,7 @@ export type Opened = { html: string; text: string; hasRemote: boolean; attachmen
 export type InvitationInfo = { blobId: string; uid: string; title: string; startLocal: string; timeZone: string | null; duration: string; allDay: boolean; location: string; organizer: string; method: string; myStatus: string | null; myParticipantId: string | null; alreadyInCalendar: boolean; eventId: string | null; error: string | null };
 export type Participant = { id: string; name: string; email: string; role: "owner" | "attendee" | string; status: string };
 export type EventAlert = { id: string; offsetSeconds: number; absolute: string | null };
-export type Pending = { id: number; to: string; subject: string; error: string | null; kind?: "email" | "kontak" | "acara" | string; /** Terisi di kotak masuk gabungan. */ account?: string };
+export type Pending = { id: number; to: string; subject: string; error: string | null; kind?: "email" | "kontak" | "acara" | string; /** Waktu kirim (UTC) email terjadwal. */ sendAt?: string | null; /** Terisi di kotak masuk gabungan. */ account?: string };
 export type View = { mailbox: string | null; starred?: boolean; label?: string; /** Kotak masuk semua akun. */ unified?: boolean };
 export type Snapshot = { folders: Folder[]; emails: Email[]; outbox: Pending[]; addresses: string[] };
 export type Upload = { name: string; mime: string; data: string; blobId?: string; cid?: string };
@@ -75,7 +75,7 @@ export type SavedSearch = { id: string; name: string; query: string };
 export type Unsubscribe = { url: string; oneClick: boolean };
 export type SearchFilter = { text: string; from?: string; to?: string; subject?: string; hasAttachment?: boolean; unread?: boolean; flagged?: boolean; before?: string; after?: string; folder?: string; label?: string; minSizeKb?: number };
 export type Identity = { id: string; name: string; email: string; replyTo: string; textSignature: string };
-export type Outgoing = { to: string; cc: string; bcc: string; subject: string; html: string; text: string; inReplyTo: string | null; attachments: Upload[]; identityId?: string | null; holdSeconds?: number; requestReceipt?: boolean; priority?: string; replyTo?: string };
+export type Outgoing = { to: string; cc: string; bcc: string; subject: string; html: string; text: string; inReplyTo: string | null; attachments: Upload[]; identityId?: string | null; holdSeconds?: number; /** Kirim terjadwal: waktu mutlak (ISO, UTC), menggantikan `holdSeconds`. */ sendAt?: string | null; requestReceipt?: boolean; priority?: string; replyTo?: string };
 export type Status = { offline: boolean; needLogin: boolean; message: string | null };
 export type Action = "flag" | "seen" | "move" | "destroy";
 export type AccountInfo = { email: string; server: string };
@@ -93,6 +93,8 @@ export interface Backend extends TasksApi, NotesApi {
   /** Masuk Kotak Keluar dan ditahan selama `holdSeconds`. Mengembalikan id di Kotak Keluar. */
   send(message: Outgoing): Promise<number>;
   outbox(id: number, retry: boolean): Promise<void>;
+  /** Kirim email terjadwal tanpa menunggu waktunya. */
+  sendNow(id: number): Promise<void>;
   loadOlder(mailbox: string): Promise<number>;
   thread(threadId: string): Promise<Email[]>;
   saveDraft(draft: DraftPayload): Promise<string>;
@@ -206,6 +208,7 @@ export function liveBackend(account: string, server?: string): Backend {
     action: (kind, id, value, mailbox) => invoke("action", { account, kind, id, value, mailbox }),
     send: (message) => invoke("send_email", { account, message }),
     outbox: (id, retry) => invoke("outbox_action", { account, id, retry }),
+    sendNow: (id) => invoke("outbox_send_now", { account, id }),
     loadOlder: (mailbox) => invoke("load_older", { account, mailbox }),
     thread: (threadId) => invoke("thread_emails", { account, threadId }),
     saveDraft: (draft) => invoke("save_draft", { account, draft }),
@@ -476,7 +479,7 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
           .filter((m) => (v.starred ? m.flagged : v.label ? m.labels?.includes(v.label) : m.mailboxIds.includes(mailbox)))
           .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt))
           .slice(0, limit ?? 500),
-        outbox: outbox.map((o) => ({ id: o.id, to: o.message.to, subject: o.message.subject, kind: "email", error: o.stopped ? "Pengiriman dibatalkan" : Date.now() < o.until ? null : t(NOT_SENT) })),
+        outbox: outbox.map((o) => ({ id: o.id, to: o.message.to, subject: o.message.subject, kind: "email", sendAt: o.message.sendAt, error: o.stopped ? "Pengiriman dibatalkan" : Date.now() < o.until ? null : t(NOT_SENT) })),
         addresses: [...new Set(emails.map((m) => m.fromEmail))],
       };
     },
@@ -495,16 +498,22 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
       changed();
     },
     async send(message) {
-      const wait = (message.holdSeconds ?? 0) * 1000;
+      const wait = message.sendAt ? Date.parse(message.sendAt) - Date.now() : (message.holdSeconds ?? 0) * 1000;
+      if (message.sendAt && wait <= 0) throw t("Waktu kirim sudah lewat. Pilih waktu lain.");
       if (!wait) throw t(NOT_SENT);
       const id = Date.now();
       outbox.push({ id, message, until: Date.now() + wait, stopped: false });
       changed();
-      setTimeout(() => changed(), wait);
+      // setTimeout hanya mengenal 32 bit; jeda yang lebih panjang malah langsung jalan.
+      if (wait < 2 ** 31) setTimeout(() => changed(), wait);
       return id;
     },
     async outbox(id, retry) {
       if (!retry) outbox = outbox.filter((o) => o.id !== id);
+      changed();
+    },
+    async sendNow(id) {
+      outbox = outbox.map((o) => (o.id === id ? { ...o, message: { ...o.message, sendAt: null }, until: 0 } : o));
       changed();
     },
     async loadOlder() { return 0; },

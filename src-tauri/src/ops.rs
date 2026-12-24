@@ -46,6 +46,9 @@ pub struct Outgoing {
     /// Tunda kirim dalam detik: 0, 10, 20, 30, atau 60.
     #[serde(default)]
     pub hold_seconds: u32,
+    /// Kirim terjadwal: waktu mutlak dalam UTC, menggantikan `hold_seconds`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_at: Option<String>,
     #[serde(default)]
     pub request_receipt: bool,
     /// "normal", "high", atau "low".
@@ -394,8 +397,14 @@ pub fn ready(st: &Store) -> Result<Vec<Op>, String> {
     Ok(st.ops()?.into_iter().filter(|o| o.kind != "send" || (o.error.is_none() && held_for(o).is_none())).collect())
 }
 
-/// Masukkan email ke antrean, ditahan dulu selama `hold_seconds`. Mengembalikan id antreannya.
+/// Masukkan email ke antrean, ditahan dulu selama `hold_seconds` atau sampai `send_at`. Mengembalikan id antreannya.
 pub fn queue_send(st: &Store, account: &str, mut message: Outgoing) -> Result<i64, String> {
+    let hold = chrono::Utc::now() + chrono::Duration::seconds(message.hold_seconds as i64);
+    let stamp = |at: chrono::DateTime<chrono::Utc>| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    message.send_at = match message.send_at.as_deref().filter(|t| !t.is_empty()) {
+        Some(text) => Some(stamp(crate::outbox::send_time(text, chrono::Utc::now())?)),
+        None => None,
+    };
     let domain = account.split('@').nth(1).unwrap_or("lettra.local");
     message.message_id = format!("{}@{domain}", crate::auth::pkce::random_token());
     let original = std::mem::take(&mut message.html);
@@ -404,9 +413,10 @@ pub fn queue_send(st: &Store, account: &str, mut message: Outgoing) -> Result<i6
     payload["account"] = json!(account);
     // Penanda tanda tangan hilang saat dibersihkan, padahal dipakai kalau email dibuka lagi.
     payload["draftHtml"] = json!(original);
-    if message.hold_seconds > 0 {
-        let at = chrono::Utc::now() + chrono::Duration::seconds(message.hold_seconds as i64);
-        payload["sendAfter"] = json!(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    if let Some(at) = &message.send_at {
+        payload["sendAfter"] = json!(at);
+    } else if message.hold_seconds > 0 {
+        payload["sendAfter"] = json!(stamp(hold));
     }
     st.push_op("send", &payload)
 }

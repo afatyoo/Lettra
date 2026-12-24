@@ -1169,7 +1169,38 @@ pub async fn send_queued(ews: &Ews, store: &crate::sync::Db, op: &crate::store::
     let email = op.payload["account"].as_str().unwrap_or_default().to_string();
     let files = files(ews, &o).await?;
     let message = crate::smtp::build(crate::smtp::sender(store, &email)?, &o, &files)?;
-    create_mime(ews, &message.formatted(), "", true).await.map(|_| ())
+    if crate::outbox::is_scheduled(op) && already_sent(ews, store, &o.message_id).await? {
+        return Ok(());
+    }
+    if !crate::outbox::begin(store, op)? {
+        return Ok(());
+    }
+    let result = create_mime(ews, &message.formatted(), "", true).await;
+    crate::outbox::end(store, op, &result)?;
+    result.map(|_| ())
+}
+
+/// Email dengan Message-ID ini sudah ada di Terkirim. Exchange menyimpannya di sana bersamaan dengan pengiriman.
+async fn already_sent(ews: &Ews, store: &crate::sync::Db, message_id: &str) -> Result<bool, Error> {
+    let Some(sent) = db(store).mailbox_by_role("sent")?.map(|m| m.id) else { return Ok(false) };
+    let body = format!(
+        r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="message:InternetMessageId"/></t:AdditionalProperties></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="10" Offset="0" BasePoint="Beginning"/>{}<m:ParentFolderIds><t:FolderId Id="{}"/></m:ParentFolderIds></m:FindItem>"#,
+        crate::find_mail::ews_restriction(message_id),
+        esc(&sent)
+    );
+    match ews.tree(&body).await {
+        Ok(root) => Ok(has_message_id(&root, message_id)),
+        // Pencarian yang ditolak tidak boleh menahan pengiriman.
+        Err(Error::Rejected(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Server bisa saja mengabaikan pembatas pencarian, jadi Message-ID diperiksa lagi.
+fn has_message_id(root: &Node, message_id: &str) -> bool {
+    let mut items = Vec::new();
+    root.find_all("Message", &mut items);
+    items.iter().any(|n| crate::find_mail::normalize(&n.text_of("InternetMessageId")) == crate::find_mail::normalize(message_id))
 }
 
 /// Simpan draft di folder Draft, ganti yang lama. Mengembalikan id item baru.
@@ -1316,6 +1347,14 @@ pub async fn refresh(store: &crate::sync::Db, conf: &MailConf, password: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn email_terkirim_dikenali_dari_message_id() {
+        let found = |id: &str| has_message_id(&parse_tree(&format!(r#"<r xmlns:t="t"><t:Message><t:InternetMessageId>{id}</t:InternetMessageId></t:Message></r>"#)), "a@x.test");
+        assert!(found("&lt;a@x.test&gt;"));
+        assert!(!found("&lt;lain@x.test&gt;"), "server yang mengabaikan pembatas tidak dianggap sudah mengirim");
+        assert!(!found(""));
+    }
 
     #[test]
     fn kuota_dari_folder_akar() {

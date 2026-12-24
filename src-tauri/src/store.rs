@@ -612,6 +612,18 @@ impl Store {
         Ok(out)
     }
 
+    /// Email terjadwal yang menunggu waktunya (id, waktu kirim), tanpa memuat isi dan lampirannya.
+    pub fn scheduled_sends(&self) -> Result<Vec<(i64, chrono::DateTime<chrono::Utc>)>> {
+        let mut stmt = self.db.prepare("SELECT id, json_extract(payload, '$.sendAt') FROM ops WHERE kind='send' AND error IS NULL AND json_extract(payload, '$.sendAt') IS NOT NULL").map_err(e)?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).map_err(e)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, at) = row.map_err(e)?;
+            out.push((id, chrono::DateTime::parse_from_rfc3339(&at).map_err(e)?.to_utc()));
+        }
+        Ok(out)
+    }
+
     pub fn set_op_error(&self, id: i64, error: &str) -> Result<()> {
         self.db.execute("UPDATE ops SET error=?2 WHERE id=?1", params![id, error]).map_err(e)?;
         Ok(())

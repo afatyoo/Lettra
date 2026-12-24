@@ -142,6 +142,9 @@ pub struct Pending {
     error: Option<String>,
     /// "email", "kontak", atau "acara".
     kind: String,
+    /// Waktu kirim (UTC) email terjadwal.
+    #[serde(rename = "sendAt")]
+    send_at: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -364,10 +367,10 @@ fn kick(app: &AppHandle, a: Arc<Active>) {
     tauri::async_runtime::spawn(async move { refresh(&app, &a).await });
 }
 
-/// Refresh lagi saat waktu tunda kirim habis.
+/// Refresh lagi saat waktu tunda kirim habis. Email terjadwal diurus `outbox_loop`.
 fn wake_held(app: &AppHandle, a: &Arc<Active>) {
     let ops = a.db.lock().unwrap_or_else(|p| p.into_inner()).ops().unwrap_or_default();
-    for wait in ops.iter().filter(|o| o.kind == "send" && o.error.is_none()).filter_map(ops::held_for) {
+    for wait in ops.iter().filter(|o| o.kind == "send" && o.error.is_none() && !crate::outbox::is_scheduled(o)).filter_map(ops::held_for) {
         let (app, a) = (app.clone(), a.clone());
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(wait + Duration::from_millis(100)).await;
@@ -422,6 +425,21 @@ async fn timer_loop(app: AppHandle, a: Arc<Active>) {
     }
 }
 
+/// Kirim email terjadwal saat waktunya tiba, juga yang waktunya lewat selama aplikasi tertutup.
+async fn outbox_loop(app: AppHandle, a: Arc<Active>) {
+    let mut watch = crate::outbox::Watch::default();
+    loop {
+        let list = a.db.lock().unwrap_or_else(|p| p.into_inner()).scheduled_sends().unwrap_or_default();
+        let (go, wait) = watch.check(&list, chrono::Utc::now());
+        if go {
+            // Task terpisah: akun yang dimuat ulang tidak memutus email yang sedang dikirim.
+            let (app, a) = (app.clone(), a.clone());
+            let _ = tauri::async_runtime::spawn(async move { refresh(&app, &a).await }).await;
+        }
+        tokio::time::sleep(wait).await;
+    }
+}
+
 /// Hentikan sync dan push satu akun, lalu lepas dari daftar di memori.
 fn stop_account(state: &AppState, email: &str) {
     if let Some(list) = lock(&state.tasks).remove(email) {
@@ -443,6 +461,7 @@ fn start_account(app: &AppHandle, state: &AppState, a: Arc<Active>) {
     let tasks = vec![
         tauri::async_runtime::spawn(timer_loop(app.clone(), a.clone())),
         tauri::async_runtime::spawn(reminder_loop(app.clone(), a.clone())),
+        tauri::async_runtime::spawn(outbox_loop(app.clone(), a.clone())),
         tauri::async_runtime::spawn(push_loop(app.clone(), a)),
     ];
     lock(&state.tasks).insert(email, tasks);
@@ -669,7 +688,8 @@ fn outbox_row(o: crate::store::Op) -> Option<Pending> {
         "event_delete" => ("acara", String::new(), "Hapus acara".to_string()),
         _ => return None,
     };
-    Some(Pending { id: o.id, to, subject, error: o.error.clone(), kind: kind.into() })
+    let send_at = o.payload["sendAt"].as_str().map(str::to_string);
+    Some(Pending { id: o.id, to, subject, error: o.error.clone(), kind: kind.into(), send_at })
 }
 
 /// Kotak masuk satu akun di dalam kotak masuk gabungan.
@@ -861,6 +881,16 @@ pub fn outbox_action(app: AppHandle, state: State<'_, AppState>, account: Option
             db.delete_op(id)?;
         }
     }
+    let _ = app.emit("changed", ());
+    kick(&app, a);
+    Ok(())
+}
+
+/// Kirim email terjadwal sekarang, tanpa menunggu waktunya.
+#[tauri::command]
+pub fn outbox_send_now(app: AppHandle, state: State<'_, AppState>, account: Option<String>, id: i64) -> Result<(), String> {
+    let a = owner(&state, account)?;
+    crate::outbox::send_now(&a.db.lock().unwrap_or_else(|p| p.into_inner()), id)?;
     let _ = app.emit("changed", ());
     kick(&app, a);
     Ok(())

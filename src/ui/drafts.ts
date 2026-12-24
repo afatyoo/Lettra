@@ -22,6 +22,6 @@ export function draftFromOutgoing(m: Outgoing): Draft {
   return {
     to: m.to, cc: m.cc, bcc: m.bcc, subject: m.subject, html, inReplyTo: m.inReplyTo,
     files: m.attachments.filter((a) => !a.cid),
-    identityId: m.identityId, holdSeconds: m.holdSeconds, requestReceipt: m.requestReceipt, priority: m.priority, replyTo: m.replyTo,
+    identityId: m.identityId, holdSeconds: m.holdSeconds, ...(m.sendAt ? { sendAt: m.sendAt } : {}), requestReceipt: m.requestReceipt, priority: m.priority, replyTo: m.replyTo,
   };
 }

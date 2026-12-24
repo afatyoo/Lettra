@@ -160,6 +160,20 @@ pub fn local_files(o: &Outgoing) -> Result<Vec<(String, String, Vec<u8>, Option<
         .collect()
 }
 
+/// `deliver` untuk email dari antrean. `None`: emailnya sudah dibuang pengguna.
+pub async fn deliver_queued(store: &Db, conf: &MailConf, password: &str, email: &str, op: &Op, o: &Outgoing, files: &[(String, String, Vec<u8>, Option<String>)]) -> Result<Option<Message>, Error> {
+    if crate::outbox::is_scheduled(op) {
+        // Server yang tidak terjangkau dikenali sebelum email dicatat sedang dikirim, jadi tetap dicoba lagi sendiri.
+        crate::mailconf::test_smtp(&conf.smtp, password).await.map_err(|m| if m.starts_with("Login SMTP ditolak") { Error::Rejected(m) } else { Error::Offline(m) })?;
+    }
+    if !crate::outbox::begin(store, op)? {
+        return Ok(None);
+    }
+    let result = deliver(store, conf, password, email, o, files).await;
+    crate::outbox::end(store, op, &result)?;
+    result.map(Some)
+}
+
 /// Kirim satu email dari antrean.
 pub async fn send_queued(s: &mut ImapSession, store: &Db, conf: &MailConf, password: &str, op: &Op) -> Result<(), Error> {
     let o: Outgoing = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
@@ -171,7 +185,7 @@ pub async fn send_queued(s: &mut ImapSession, store: &Db, conf: &MailConf, passw
         }
     }
     let files = files(s, &o).await?;
-    let message = deliver(store, conf, password, &email, &o, &files).await?;
+    let Some(message) = deliver_queued(store, conf, password, &email, op, &o, &files).await? else { return Ok(()) };
     // Gagal menyimpan salinan tidak membatalkan email yang sudah terkirim.
     if let Some(sent) = sent {
         let _ = append(s, &sent, "(\\Seen)", &message.formatted()).await;

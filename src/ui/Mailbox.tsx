@@ -4,7 +4,7 @@ import {
   IconAdjustmentsHorizontal, IconCheck, IconChecks, IconPaperclip, IconPencil, IconPlus, IconRefresh, IconSearch, IconSend, IconSettings, IconStar, IconTrash, IconX,
   IconArrowLeft, IconSquareCheck, IconNotes,
 } from "@tabler/icons-react";
-import type { AccountInfo, Backend, Capabilities, Email, LabelDef, Opened, SavedSearch, Snapshot, Status, UnifiedPart, View } from "../data/backend";
+import type { AccountInfo, Backend, Capabilities, Email, LabelDef, Opened, Pending, SavedSearch, Snapshot, Status, UnifiedPart, View } from "../data/backend";
 import { joinId, mergeInbox, routed, splitId, tagEmails, tagPart } from "../data/unified";
 import { Composer, emptyDraft, escapeHtml, type Draft } from "./Composer";
 import { Avatar, Reader } from "./Reader";
@@ -27,6 +27,7 @@ import { readableTextColor } from "./labels";
 import { draftFromMailto, draftFromOutgoing } from "./drafts";
 import { dropDraft, loadDraft, newDraftId, saveDraft, type DraftInfo } from "./draftStore";
 import { LocalDrafts } from "./LocalDrafts";
+import { scheduleLabel } from "./schedule";
 import { planOpenEmail } from "./openEmail";
 import { SettingsDialog, type SettingsSection } from "./SettingsDialog";
 import { CommandPalette } from "./CommandPalette";
@@ -535,13 +536,13 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   }
   const dropHeld = (id: number, account?: string) => setHeld((old) => old.filter((h) => h.id !== id || h.account !== account));
   const mailer = (account?: string) => (account && account !== backend.account ? backend.forAccount!(account) : backend);
-  /** Hentikan pengiriman, lalu buka lagi emailnya di jendela tulis. */
-  async function reopenSend(id: number, from?: string) {
+  /** Hentikan pengiriman, lalu buka lagi emailnya di jendela tulis. `replace`: walau jendela tulis sedang dipakai. */
+  async function reopenSend(id: number, from?: string, replace = false) {
     const account = from === backend.account ? undefined : from;
     dropHeld(id, account);
     try {
       const message = await mailer(account).undoSend(id);
-      if (draftRef.current) {
+      if (draftRef.current && !replace) {
         setToast({ text: t("Email tidak dikirim. Tutup dulu jendela tulis, lalu pilih Ubah di Kotak Keluar.") });
         return;
       }
@@ -739,6 +740,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   );
   const title = query ? t("Hasil pencarian") : view.starred ? t("Berbintang") : view.label ? labelDefs.find((l) => l.id === view.label)?.name : view.unified ? t("Semua kotak masuk") : current ? folderName(current) : t("Kotak Masuk");
   const outboxCount = data.outbox.length;
+  /** Email terjadwal yang waktunya belum tiba. */
+  const waiting = (o: Pending) => !o.error && !!o.sendAt && Date.parse(o.sendAt) > Date.now();
 
   // Penanda rel mengikuti tombol yang aktif. Kalender dan Kontak bisa muncul belakangan dan menggeser yang di bawahnya.
   useLayoutEffect(() => {
@@ -887,9 +890,10 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
               {data.outbox.map((o) => (
                 <div key={`${o.account ?? ""}${o.id}`}>
                   <span title={o.to}>{o.kind === "kontak" ? t("Kontak: ") : o.kind === "acara" ? t("Acara: ") : ""}{(o.kind && o.kind !== "email" ? translateRust(o.subject) : o.subject) || (o.kind && o.kind !== "email" ? t("(tanpa nama)") : t("(tanpa subjek)"))}</span>
-                  <small>{o.error ? translateRust(o.error) : t("Menunggu dikirim")}</small>
+                  <small>{o.error ? translateRust(o.error) : waiting(o) ? t("Terjadwal {time}. Lettra harus terbuka.", { time: scheduleLabel(o.sendAt!) }) : t("Menunggu dikirim")}</small>
+                  {waiting(o) && <button className="link" onClick={() => mailer(o.account).sendNow(o.id).catch(fail)}>{t("Kirim sekarang")}</button>}
                   {o.error && <button className="link" onClick={() => mailer(o.account).outbox(o.id, true).catch(fail)}>{t("Coba lagi")}</button>}
-                  {o.error && o.kind === "email" && <button className="link" onClick={() => void reopenSend(o.id, o.account)}>{t("Ubah")}</button>}
+                  {(o.error || waiting(o)) && o.kind === "email" && <button className="link" onClick={() => void reopenSend(o.id, o.account, true)}>{t("Ubah")}</button>}
                   <button className="link" onClick={() => { dropHeld(o.id, ownerOf(joinId(o.account ?? backend.account, ""))); mailer(o.account).outbox(o.id, false).catch(fail); }}>{t("Buang")}</button>
                 </div>
               ))}
@@ -900,7 +904,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
           )}
           {status.message && <p className="status" role="status">{status.offline ? t("Offline. ") : ""}{status.message}</p>}
           <button className="nav-item" title={t("Keluar")} onClick={logout}>
-            <IconLogout size={17} /> <span>{confirm === "logout" ? t("Yakin? Cache dihapus") : status.needLogin ? t("Masuk lagi") : t("Keluar")}</span>
+            <IconLogout size={17} /> <span>{confirm === "logout" ? (outboxCount > 0 ? t("Yakin? Kotak Keluar ikut dihapus") : t("Yakin? Cache dihapus")) : status.needLogin ? t("Masuk lagi") : t("Keluar")}</span>
           </button>
         </div>
       </aside>
@@ -1253,7 +1257,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
           )}
         </div>
       )}
-      {draft && <Composer key={draft.id} draft={draft} backend={mailer(draft.account)} library={draft.account && draftLib ? draftLib : sigLib} addresses={data.addresses} onClose={() => setDraft((now) => (now?.id === draft.id ? null : now))} onHeld={(id, subject, until) => setHeld((old) => [...old, { id, subject, until, account: draft.account }])} />}
+      {draft && <Composer key={draft.id} draft={draft} backend={mailer(draft.account)} library={draft.account && draftLib ? draftLib : sigLib} addresses={data.addresses} onClose={() => setDraft((now) => (now?.id === draft.id ? null : now))} onHeld={(id, subject, until) => setHeld((old) => [...old, { id, subject, until, account: draft.account }])}
+        onScheduled={(id, at) => setToast({ text: t("Email dijadwalkan {time}.", { time: scheduleLabel(at) }), undo: () => { setToast(null); void reopenSend(id, draft.account, true); } })} />}
     </div>
   );
 }

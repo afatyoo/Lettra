@@ -1,16 +1,18 @@
 import { EMPTY_LIBRARY, signatureBlock, signatureFor, type SignatureLibrary } from "./signatures";
 import { useEffect, useRef, useState } from "react";
-import { IconBold, IconDots, IconItalic, IconLink, IconList, IconMaximize, IconMinus, IconPaperclip, IconSend, IconTemplate, IconTrash, IconX } from "@tabler/icons-react";
+import { IconBold, IconClock, IconDots, IconItalic, IconLink, IconList, IconMaximize, IconMinus, IconPaperclip, IconSend, IconTemplate, IconTrash, IconX } from "@tabler/icons-react";
 import type { Backend, Identity, Outgoing, Upload } from "../data/backend";
 import { extractCidImages, fileSizeLabel, mentionsAttachment } from "./composeHelpers";
 import { dropDraft, newDraftId, pushDraft, saveDraft, serverIdOf, type SaveResult } from "./draftStore";
+import { scheduleLabel } from "./schedule";
+import { ScheduleMenu } from "./ScheduleMenu";
 import { TemplateMenu } from "./TemplateMenu";
 import { insertTemplate, templateBody } from "./templates";
 import { t } from "../i18n";
 
 export type Draft = { to: string; cc: string; bcc?: string; subject: string; html: string; inReplyTo: string | null; files?: Upload[]; /** Akun pengirim bila bukan akun yang sedang dipilih. */ account?: string;
   /** Kunci draft lokal. */ id?: string; /** Sudah ada di daftar draft lokal. */ saved?: boolean; /** Lampiran yang dulu tidak muat disimpan. */ missingFiles?: string[] }
-  & Partial<Pick<Outgoing, "identityId" | "holdSeconds" | "requestReceipt" | "priority" | "replyTo">>;
+  & Partial<Pick<Outgoing, "identityId" | "holdSeconds" | "sendAt" | "requestReceipt" | "priority" | "replyTo">>;
 
 export const emptyDraft: Draft = { to: "", cc: "", subject: "", html: "", inReplyTo: null };
 
@@ -61,7 +63,7 @@ function Recipients({ id, label, value, onChange, addresses, autoFocus, extra }:
   );
 }
 
-export function Composer({ draft, backend, addresses, onClose, onHeld, library = EMPTY_LIBRARY }: { draft: Draft; backend: Backend; addresses: string[]; onClose: () => void; onHeld?: (id: number, subject: string, until: number) => void; library?: SignatureLibrary }) {
+export function Composer({ draft, backend, addresses, onClose, onHeld, onScheduled, library = EMPTY_LIBRARY }: { draft: Draft; backend: Backend; addresses: string[]; onClose: () => void; onHeld?: (id: number, subject: string, until: number) => void; onScheduled?: (id: number, at: string) => void; library?: SignatureLibrary }) {
   const signatures = library.list;
   const kind: "new" | "reply" = draft.inReplyTo || /^fwd?:/i.test(draft.subject) ? "reply" : "new";
   const [to, setTo] = useState(draft.to);
@@ -76,7 +78,8 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
   const [min, setMin] = useState(false);
   const [big, setBig] = useState(false);
   const [link, setLink] = useState<string | null>(null);
-  const [panel, setPanel] = useState<"template" | null>(null);
+  const [panel, setPanel] = useState<"template" | "schedule" | null>(null);
+  const [sendAt, setSendAt] = useState<string | null>(draft.sendAt ?? null);
   const [identities, setIdentities] = useState<Identity[]>([]);
   const [fromId, setFromId] = useState<string>(draft.identityId ?? "");
   const [hold, setHold] = useState(draft.holdSeconds ?? DEFAULT_HOLD);
@@ -101,13 +104,14 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
   const done = useRef(false);
 
   const edited = () => typed.current || to !== draft.to || cc !== draft.cc || bcc !== (draft.bcc ?? "") || subject !== draft.subject
-    || files !== firstFiles || replyTo !== (draft.replyTo ?? "") || receipt !== !!draft.requestReceipt || priority !== (draft.priority || "normal");
+    || files !== firstFiles || replyTo !== (draft.replyTo ?? "") || receipt !== !!draft.requestReceipt || priority !== (draft.priority || "normal")
+    || sendAt !== (draft.sendAt ?? null);
   /** Jendela yang belum diisi apa pun tidak meninggalkan draft kosong. */
   const save = () => {
     if (done.current || (!draft.saved && !edited())) return;
     setStored(saveDraft(backend.account, draftId, {
       to, cc, bcc, subject, html: body.current, inReplyTo: draft.inReplyTo, files,
-      identityId: fromId || null, requestReceipt: receipt, priority, replyTo, holdSeconds: holdPicked.current ? hold : undefined,
+      identityId: fromId || null, sendAt, requestReceipt: receipt, priority, replyTo, holdSeconds: holdPicked.current ? hold : undefined,
     }));
   };
   const holdPicked = useRef(draft.holdSeconds !== undefined);
@@ -136,7 +140,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
       if (draft.to) editor.current.focus();
     }
   }, [draft]);
-  useEffect(() => { save(); }, [to, cc, bcc, subject, files, fromId, receipt, priority, replyTo, hold]);
+  useEffect(() => { save(); }, [to, cc, bcc, subject, files, fromId, receipt, priority, replyTo, hold, sendAt]);
 
   useEffect(() => {
     backend.identities().then((list) => {
@@ -172,7 +176,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
 
   /** Letak kursor sebelum panel mengambil fokus. */
   const cursor = useRef<Range | null>(null);
-  function togglePanel(next: "template") {
+  function togglePanel(next: "template" | "schedule") {
     const s = window.getSelection();
     if (s && s.rangeCount && editor.current?.contains(s.anchorNode)) cursor.current = s.getRangeAt(0).cloneRange();
     setPanel(panel === next ? null : next);
@@ -212,6 +216,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
 
   async function send() {
     if (busy) return;
+    if (sendAt && Date.parse(sendAt) <= Date.now()) { setError(t("Waktu kirim sudah lewat. Pilih waktu lain.")); setPanel("schedule"); return; }
     if (!askAttachment && files.length === 0 && images.length === 0 && mentionsAttachment(editor.current?.innerText ?? "")) {
       setAskAttachment(true);
       return;
@@ -236,11 +241,13 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
         ],
         identityId: fromId || null,
         holdSeconds: hold,
+        sendAt,
         requestReceipt: receipt,
         priority,
         replyTo,
       });
-      if (hold > 0) onHeld?.(id, subject, until);
+      if (sendAt) onScheduled?.(id, sendAt);
+      else if (hold > 0) onHeld?.(id, subject, until);
       discard();
     } catch (e) {
       setError(String(e));
@@ -303,6 +310,12 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
       {panel === "template" && (
         <TemplateMenu backend={backend} onInsert={putTemplate} currentBody={() => templateBody(editor.current!)} onClose={() => setPanel(null)} />
       )}
+      {panel === "schedule" && <ScheduleMenu value={sendAt} onPick={(at) => { setSendAt(at); setError(""); setPanel(null); }} onClose={() => setPanel(null)} />}
+      {sendAt && (
+        <div className="composer-confirm" role="status">
+          <span>{t("Dikirim {time}. Lettra yang mengirimnya, jadi Lettra harus terbuka saat itu. Kalau tertutup, email dikirim begitu Lettra dibuka lagi.", { time: scheduleLabel(sendAt) })}</span>
+        </div>
+      )}
       {(showOpts || identities.length > 1 || signatures.length > 1 || images.length > 0) && <div className="composer-options">
         {identities.length > 1 && (
           <label className="opt">{t("Dari")}
@@ -358,7 +371,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
       {stored === "memory" && <p className="error composer-error" role="alert">{t("Penyimpanan penuh, jadi draft ini belum tersimpan di komputer. Kirim emailnya atau buang draft lain sebelum menutup Lettra.")}</p>}
       {error && <p className="error composer-error" role="alert">{error}</p>}
       <div className="composer-foot">
-        <button className="send" onClick={send} disabled={busy}>{t("Kirim")}{" "}<IconSend size={15} /></button>
+        <button className="send" onClick={send} disabled={busy}>{sendAt ? t("Jadwalkan") : t("Kirim")}{" "}<IconSend size={15} /></button>
         <button className="icon-btn" aria-label={t("Tebal")} onMouseDown={(e) => e.preventDefault()} onClick={() => format("bold")}><IconBold size={17} /></button>
         <button className="icon-btn" aria-label={t("Miring")} onMouseDown={(e) => e.preventDefault()} onClick={() => format("italic")}><IconItalic size={17} /></button>
         <button className="icon-btn" aria-label={t("Daftar")} onMouseDown={(e) => e.preventDefault()} onClick={() => format("insertUnorderedList")}><IconList size={17} /></button>
@@ -370,6 +383,8 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, library =
         <label className="icon-btn" aria-label={t("Lampirkan berkas")} title={t("Lampirkan berkas")}>
           <IconPaperclip size={17} /><input type="file" multiple hidden onChange={(e) => { attach(e.target.files); e.target.value = ""; }} />
         </label>
+        <button className={`icon-btn ${panel === "schedule" || sendAt ? "on" : ""}`} aria-label={t("Jadwalkan kirim")} title={t("Jadwalkan kirim")} aria-expanded={panel === "schedule"}
+          onClick={() => togglePanel("schedule")}><IconClock size={17} /></button>
         <button className={`icon-btn ${panel === "template" ? "on" : ""}`} aria-label={t("Template")} title={t("Template")} aria-expanded={panel === "template"}
           onMouseDown={(e) => e.preventDefault()} onClick={() => togglePanel("template")}><IconTemplate size={17} /></button>
         <button className={`icon-btn ${showOpts ? "on" : ""}`} aria-label={t("Opsi kirim")} title={t("Opsi kirim")} aria-expanded={showOpts} onClick={() => setShowOpts(!showOpts)}><IconDots size={17} /></button>
