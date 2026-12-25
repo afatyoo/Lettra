@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Jalankan tes ke server sungguhan (pim_live_tests.rs) di Stalwart sekali pakai.
 # Server dibuat kosong, disiapkan lewat API, lalu dibuang lagi. Data dan server uji lain tidak tersentuh.
+# LETTRA_LIVE_SHARDS=3 membagi tesnya ke tiga server yang jalan bersamaan. Tes yang jalan tetap sama.
 # Butuh docker, python3, openssl. Argumen diteruskan ke cargo test, boleh beberapa nama: dev/live-tests.sh pim_live_imap _ews
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -18,6 +19,34 @@ export LETTRA_LIVE_HTTP_PORT="$HTTP" LETTRA_LIVE_IMAPS_PORT="$IMAPS" LETTRA_LIVE
 
 # Kompilasi dulu, supaya batas waktu di bawah hanya menghitung tesnya.
 cargo test --manifest-path src-tauri/Cargo.toml --lib --no-run
+
+SHARDS="${LETTRA_LIVE_SHARDS:-1}"
+if [ "$SHARDS" -gt 1 ]; then
+  [ $# -gt 0 ] || set -- pim_live
+  names="$(cargo test --quiet --manifest-path src-tauri/Cargo.toml --lib -- "$@" --ignored --list | sed -n 's/: test$//p')"
+  total="$(printf '%s\n' "$names" | grep -c . || true)"
+  [ "$total" -gt 0 ] || { echo "Tidak ada tes yang cocok" >&2; exit 1; }
+  [ "$SHARDS" -le "$total" ] || SHARDS="$total"
+  logs="$(mktemp -d)"
+  pids=()
+  for i in $(seq 0 $((SHARDS - 1))); do
+    part="$(printf '%s\n' "$names" | awk -v n="$SHARDS" -v i="$i" 'NR % n == i')"
+    p=$((i * 100))
+    # shellcheck disable=SC2086 # nama tes Rust tidak berisi spasi
+    LETTRA_LIVE_SHARDS=1 LETTRA_LIVE_HTTP_PORT=$((HTTP + p)) LETTRA_LIVE_IMAPS_PORT=$((IMAPS + p)) LETTRA_LIVE_SMTPS_PORT=$((SMTPS + p)) \
+      LETTRA_LIVE_POP3S_PORT=$((POP3S + p)) LETTRA_LIVE_SIEVE_PORT=$((SIEVE + p)) \
+      dev/live-tests.sh --exact $part 2>&1 | tee "$logs/$i" | sed "s/^/[$((i + 1))] /" &
+    pids+=($!)
+  done
+  failed=0
+  for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+  # Dihitung ulang: pembagian yang salah tidak boleh membuat tes terlewat tanpa ketahuan.
+  passed="$(cat "$logs"/* | sed -n 's/.*test result: ok\. \([0-9]*\) passed.*/\1/p' | awk '{ n += $1 } END { print n + 0 }')"
+  rm -rf "$logs"
+  echo "Lulus $passed dari $total tes di $SHARDS server"
+  [ "$failed" -eq 0 ] && [ "$passed" -eq "$total" ]
+  exit
+fi
 
 finish() {
   code=$?
