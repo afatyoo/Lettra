@@ -9,7 +9,7 @@ const KATA_LAMPIRAN = [
 function tanpaKutipan(text: string): string {
   const blok = text.split(/<blockquote[\s>]/i)[0];
   const baris = blok.split(/\r?\n/);
-  const mulai = baris.findIndex((line) => /^Pada .+ menulis:/.test(line.trim()));
+  const mulai = baris.findIndex((line) => /^(Pada .+ menulis|On .+ wrote):/.test(line.trim()));
   return (mulai === -1 ? baris : baris.slice(0, mulai)).join("\n");
 }
 

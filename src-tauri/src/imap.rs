@@ -234,6 +234,7 @@ fn pending_ids(ops: &[Op]) -> HashSet<String> {
 async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: bool) -> Result<(Vec<Email>, u64, u64), Error> {
     let mbox = s.examine(folder).await.map_err(imap_err)?;
     let modseq_key = format!("imap.modseq.{folder}");
+    let top_key = format!("imap.top.{folder}");
     let since: Option<u64> = if condstore { db(store).meta(&modseq_key)?.and_then(|v| v.parse().ok()) } else { None };
     let uv = mbox.uid_validity.unwrap_or(0);
     let uv_key = format!("imap.uv.{folder}");
@@ -245,6 +246,7 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: b
             let old: Vec<String> = st.emails_in(folder, 1_000_000)?.into_iter().map(|m| m.id).collect();
             st.delete_emails(&old)?;
             st.set_meta(&uv_key, &uv.to_string())?;
+            st.set_meta(&top_key, "")?;
         }
         (st.emails_in(folder, 1_000_000)?, pending_ids(&st.ops()?), found_ids(&st, folder)?)
     };
@@ -329,8 +331,18 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: b
     if let Some(m) = mbox.highest_modseq.filter(|_| condstore) {
         db(store).set_meta(&modseq_key, &m.to_string())?;
     }
-    // Saat pertama sync semua email "baru"; jangan dianggap email masuk untuk notifikasi.
-    Ok((if max_known == 0 { Vec::new() } else { fresh }, unread, total))
+    // UID tertinggi yang pernah ada di folder ini. Tanpa catatan ini, folder yang dikosongkan
+    // pengguna tidak bisa dibedakan dari folder yang belum pernah disinkron.
+    let seen: Option<u32> = db(store).meta(&top_key)?.and_then(|v| v.parse().ok());
+    let top = on_server.iter().copied().max().unwrap_or(0).max(mbox.uid_next.unwrap_or(0).saturating_sub(1));
+    db(store).set_meta(&top_key, &top.max(seen.unwrap_or(0)).to_string())?;
+    let fresh = match (max_known, seen) {
+        // Saat pertama sync semua email "baru"; jangan dianggap email masuk untuk notifikasi.
+        (0, None) => Vec::new(),
+        (0, Some(seen)) => fresh.into_iter().filter(|m| parse_id(&m.id).is_some_and(|(_, uid, _)| uid > seen)).collect(),
+        _ => fresh,
+    };
+    Ok((fresh, unread, total))
 }
 
 /// Sinkron folder dan email. Email baru (untuk notifikasi) dikembalikan.

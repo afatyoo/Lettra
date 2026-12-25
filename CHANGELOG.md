@@ -34,6 +34,8 @@ Full notes and installers for each version are on the [releases page](https://gi
 
 ### Fixed
 
+* IMAP: the first email that arrives in an empty inbox now shows a notification and goes through your rules. Before, Lettra treated it as part of the first sync.
+* Replies in English no longer warn about a missing attachment because of a word in the quoted email.
 * Bcc recipients now receive the email when it is sent from an Exchange account.
 * Sending no longer waits for a sync, and snoozed mail returns on time while Lettra is open.
 * macOS asks for notification permission, and Settings shows when it is off.

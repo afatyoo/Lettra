@@ -560,6 +560,17 @@ async fn folder_berubah() {
     sync().await;
     assert_eq!(subjects(), [row(2, true)]);
 
+    // Folder dikosongkan: email berikutnya tetap email baru, bukan sinkron pertama.
+    let id = a.db.lock().unwrap().emails_in(&folder, 100).unwrap()[0].id.clone();
+    let op = Op { id: 0, kind: "destroy".into(), payload: serde_json::json!({ "id": id, "value": true }), error: None };
+    crate::imap::execute(&mut o, &caps, &op).await.unwrap();
+    assert!(sync().await.is_empty());
+    assert!(subjects().is_empty());
+    o.append(&folder, None, None, mail(3)).await.unwrap();
+    let fresh = sync().await;
+    assert_eq!(fresh.iter().map(|m| m.subject.as_str()).collect::<Vec<_>>(), ["Email 3"]);
+    assert!(sync().await.is_empty(), "tidak diberitahukan dua kali");
+
     // Folder dihapus di server: email lokalnya ikut hilang.
     crate::imap::folder_op(&mut o, &other.db, "delete", &folder, "").await.unwrap();
     // Carbonio memutus koneksi yang sedang membuka folder itu; percobaan berikutnya harus pulih sendiri.
