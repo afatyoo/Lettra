@@ -9,9 +9,11 @@
 //! `{"kind":"discard"}`.
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use crate::vacation::Vacation;
 use serde::{Deserialize, Serialize};
 
 const HEADER_MARK: &str = "# lettra:rules:v1";
+const VACATION_MARK: &str = "# lettra:vacation:v1";
 const MAX_RULES: usize = 50;
 const MAX_NAME: usize = 60;
 const MAX_VALUE: usize = 200;
@@ -77,7 +79,8 @@ pub fn validate_rules(rules: &[Rule], folder_names: &[String]) -> Result<(), Str
         if rule.conditions.is_empty() {
             return Err(format!("Aturan {nama} belum punya syarat"));
         }
-        if rule.actions.is_empty() {
+        // Aturan mati boleh kosong: tindakannya ikut hilang bersama label yang dihapus.
+        if rule.actions.is_empty() && rule.enabled {
             return Err(format!("Aturan {nama} belum punya tindakan"));
         }
         if ids.contains(&rule.id.as_str()) {
@@ -158,10 +161,12 @@ fn tes(kondisi: &Condition) -> String {
 
 fn header_tes(field: &str, op: &str, value: &str, ke_cc: bool) -> String {
     let nama = if ke_cc { "[\"to\",\"cc\"]".to_string() } else { format!("\"{field}\"") };
+    // Alamat dibandingkan tanpa nama tampilannya: header lengkapnya "Budi <budi@x>" tidak pernah sama dengan "budi@x".
+    let bagian = if field == "subject" { "header" } else { "address" };
     match op {
-        "is" => format!("header :is {nama} {}", kutip(value)),
-        "startsWith" => format!("header :matches {nama} {}", kutip(&format!("{}*", cocok(value)))),
-        "endsWith" => format!("header :matches {nama} {}", kutip(&format!("*{}", cocok(value)))),
+        "is" => format!("{bagian} :is {nama} {}", kutip(value.trim())),
+        "startsWith" => format!("{bagian} :matches {nama} {}", kutip(&format!("{}*", cocok(value)))),
+        "endsWith" => format!("{bagian} :matches {nama} {}", kutip(&format!("*{}", cocok(value)))),
         _ => format!("header :contains {nama} {}", kutip(value)),
     }
 }
@@ -176,12 +181,51 @@ fn aksi(aksi: &Action) -> String {
     }
 }
 
+fn uji(rule: &Rule) -> Option<String> {
+    let syarat: Vec<String> = rule.conditions.iter().map(tes).collect();
+    match syarat.len() {
+        0 => None,
+        1 => syarat.into_iter().next(),
+        _ => Some(format!("{}({})", if rule.match_all { "allof" } else { "anyof" }, syarat.join(", "))),
+    }
+}
+
+/// Batas tanggal balasan cuti, dalam UTC seperti isian di layar.
+fn dates(v: &Vacation) -> Vec<String> {
+    [("ge", &v.from_date), ("le", &v.to_date)]
+        .into_iter()
+        .filter_map(|(op, d)| d.as_deref().and_then(|d| d.get(..10)).map(|d| format!("currentdate :zone \"+0000\" :value \"{op}\" \"date\" {}", kutip(d))))
+        .collect()
+}
+
+/// Balasan cuti ditulis sebelum aturan supaya `stop` tidak melewatinya, tetapi pengirim yang diblokir
+/// atau emailnya dibuang tidak dibalas.
+fn vacation_part(v: &Vacation, rules: &[Rule]) -> String {
+    let dibuang: Vec<String> = rules.iter().filter(|r| r.enabled && (r.id.starts_with("blokir-") || r.actions.contains(&Action::Discard))).filter_map(uji).collect();
+    let mut syarat = dates(v);
+    syarat.extend(dibuang.into_iter().map(|u| format!("not {u}")));
+    let subjek = if v.subject.trim().is_empty() { String::new() } else { format!(" :subject {}", kutip(v.subject.trim())) };
+    let balas = format!("vacation :days 1{subjek} {};", kutip(&v.text_body));
+    if syarat.is_empty() { format!("{balas}\n") } else { format!("if allof({}) {{\n  {balas}\n}}\n", syarat.join(", ")) }
+}
+
 /// Skrip Sieve yang deterministik dari daftar aturan.
+#[cfg(test)]
 pub fn generate(rules: &[Rule]) -> String {
+    generate_with(rules, rules, None)
+}
+
+/// Sama, dengan balasan cuti. `rules` disimpan di header, `run` yang dijalankan (nama folder bisa berupa jalur server).
+pub fn generate_with(rules: &[Rule], run: &[Rule], vacation: Option<&Vacation>) -> String {
     let json = serde_json::to_vec(rules).unwrap_or_default();
+    let rules = run;
     let mut out = String::new();
     out.push_str("# Dibuat oleh Lettra. Jangan ubah manual, aturan disimpan di bawah.\n");
     out.push_str(&format!("{HEADER_MARK} {}\n", STANDARD.encode(json)));
+    if let Some(v) = vacation {
+        out.push_str(&format!("{VACATION_MARK} {}\n", STANDARD.encode(serde_json::to_vec(v).unwrap_or_default())));
+    }
+    let vacation = vacation.filter(|v| v.enabled);
 
     let mut perlu_fileinto = false;
     let mut perlu_flags = false;
@@ -201,21 +245,25 @@ pub fn generate(rules: &[Rule]) -> String {
     if perlu_flags {
         butuh.push("imap4flags");
     }
+    if let Some(v) = vacation {
+        butuh.push("vacation");
+        if !dates(v).is_empty() {
+            butuh.extend(["date", "relational"]);
+        }
+    }
     if !butuh.is_empty() {
         out.push_str(&format!("require [{}];\n", butuh.iter().map(|b| format!("\"{b}\"")).collect::<Vec<_>>().join(", ")));
     }
 
+    if let Some(v) = vacation {
+        out.push_str(&vacation_part(v, rules));
+    }
+
     for rule in rules.iter().filter(|r| r.enabled) {
-        let syarat: Vec<String> = rule.conditions.iter().map(tes).collect();
-        let uji = match syarat.len() {
-            0 => continue,
-            1 => syarat[0].clone(),
-            _ => {
-                let nama = if rule.match_all { "allof" } else { "anyof" };
-                format!("{nama}({})", syarat.join(", "))
-            }
-        };
-        let tindakan: Vec<String> = rule.actions.iter().map(aksi).collect();
+        let Some(uji) = uji(rule) else { continue };
+        // Tanda hanya ikut ke folder tujuan kalau dipasang sebelum fileinto.
+        let (pindah, tanda): (Vec<_>, Vec<_>) = rule.actions.iter().partition(|a| matches!(a, Action::MoveTo { .. } | Action::Discard));
+        let tindakan: Vec<String> = tanda.into_iter().chain(pindah).map(aksi).collect();
         out.push_str(&format!("if {uji} {{\n"));
         for baris in tindakan {
             out.push_str(&format!("  {baris}\n"));
@@ -226,6 +274,12 @@ pub fn generate(rules: &[Rule]) -> String {
         out.push_str("}\n");
     }
     out
+}
+
+/// Balasan cuti yang disimpan di header skrip.
+pub fn parse_vacation(script: &str) -> Option<Vacation> {
+    let data = script.lines().take(4).find_map(|l| l.strip_prefix(VACATION_MARK))?;
+    serde_json::from_slice(&STANDARD.decode(data.trim()).ok()?).ok()
 }
 
 /// Baca aturan dari header skrip. `None` kalau skrip dibuat di tempat lain.
@@ -317,6 +371,33 @@ mod tests {
         // oleh Stalwart (SieveScript/validate), sedangkan bentuk tanpa escape kutip ditolak.
         assert!(skrip.contains("\"a\\\\*b\\\\?c\\\\\\\\d\\\\\\\"e*\""), "{skrip}");
         assert!(skrip.contains("\"*z\""));
+    }
+
+    #[test]
+    fn alamat_dibandingkan_tanpa_nama() {
+        let skrip = generate(&[block_rule("budi@x.test", None)]);
+        assert!(skrip.contains("if address :is \"from\" \"budi@x.test\" {"), "{skrip}");
+        let subjek = generate(&[rule(vec![Condition::Subject { op: "is".into(), value: "x".into() }], vec![Action::Flag])]);
+        assert!(subjek.contains("header :is \"subject\" \"x\""));
+    }
+
+    #[test]
+    fn balasan_cuti_ikut_di_skrip() {
+        let v = Vacation { enabled: true, from_date: Some("2026-12-24T00:00:00Z".into()), to_date: None, subject: "Cuti".into(), text_body: "Halo \"kamu\"".into() };
+        let rules = [block_rule("a@b.test", Some("Junk"))];
+        let skrip = generate_with(&rules, &rules, Some(&v));
+        assert_eq!(parse_vacation(&skrip), Some(v.clone()));
+        assert_eq!(parse_header(&skrip).as_deref(), Some(&rules[..]));
+        assert!(skrip.contains("require [\"fileinto\", \"vacation\", \"date\", \"relational\"];"));
+        assert!(skrip.contains("if allof(currentdate :zone \"+0000\" :value \"ge\" \"date\" \"2026-12-24\", not address :is \"from\" \"a@b.test\") {\n  vacation :days 1 :subject \"Cuti\" \"Halo \\\"kamu\\\"\";"), "{skrip}");
+        let mati = generate_with(&rules, &rules, Some(&Vacation { enabled: false, ..v }));
+        assert!(!mati.contains("vacation :days") && parse_vacation(&mati).is_some());
+    }
+
+    #[test]
+    fn tanda_ditulis_sebelum_pindah() {
+        let skrip = generate(&[rule(vec![kondisi_from("is", "x")], vec![Action::MoveTo { folder: "Kerja".into() }, Action::Flag])]);
+        assert!(skrip.contains("addflag \"\\\\Flagged\";\n  fileinto \"Kerja\";"), "{skrip}");
     }
 
     #[test]

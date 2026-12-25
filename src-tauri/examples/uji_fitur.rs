@@ -1,9 +1,9 @@
 //! Uji ujung ke ujung fitur fase A sampai F ke Stalwart lokal.
 //! Pakai TEST_USER dan TEST_PASSWORD dari dev/secrets.local (Basic auth, khusus akun uji).
-//! Jalankan: set -a; . dev/secrets.local; set +a; cargo run --example uji_fitur
+//! Jalankan: set -a; . ../dev/secrets.local; set +a; cargo run --example uji_fitur
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{Duration, Utc};
-use lettra_lib::{bulk, calendar, contacts, identity, jmap::Session, ops, recurrence, search, store::Store, sync};
+use lettra_lib::{bulk, calendar, contacts, identity, jmap::Session, ops, outbox, recurrence, search, store::Store, sync};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
@@ -244,33 +244,34 @@ async fn main() {
     let judul = format!("Tertunda {}", Utc::now().timestamp());
     let out = ops::Outgoing {
         to: user.clone(), subject: judul.clone(), html: "<p>tunda</p>".into(), text: "tunda".into(),
-        message_id: format!("tunda-{}@lettra.test", Utc::now().timestamp_nanos_opt().unwrap_or_default()),
         hold_seconds: 60, request_receipt: true, priority: "high".into(), reply_to: "balas@contoh.test".into(),
         ..Default::default()
     };
-    db.lock().unwrap().push_op("send", &serde_json::to_value(&out).unwrap()).unwrap();
-    let r = ops::flush(&s, &db).await;
-    h.cek("kirim dengan tunda 60 detik diproses", r.as_ref().map(|p| p.is_empty()).unwrap_or(false), format!("{r:?}"));
-    let held = db.lock().unwrap().meta("lastHeldSubmission").unwrap();
-    h.cek("rekaman pengiriman tertunda disimpan", held.is_some(), "kosong");
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-    let masuk = s.call("Email/query", json!({ "filter": { "operator": "AND", "conditions": [{ "inMailbox": inbox }, { "subject": judul }] } })).await.unwrap();
-    h.cek("email BELUM masuk ke inbox selama ditahan", masuk["ids"].as_array().map(|a| a.is_empty()).unwrap_or(false), &masuk["ids"]);
-    let undo = ops::undo_held(&s, &db).await;
+    let id = ops::queue_send(&db.lock().unwrap(), &user, out).unwrap();
+    let (done, stopped) = { let (s, db) = (&s, &db); outbox::run_due(db, |op| async move { ops::execute(s, db, &op).await }).await };
+    h.cek("kirim dengan tunda 60 detik diproses", stopped.is_none() && done.iter().all(|o| o.error.is_none()), format!("{stopped:?}"));
+    let di_server = || async { s.call("Email/query", json!({ "filter": { "subject": judul } })).await.unwrap()["ids"].clone() };
+    let ids = di_server().await;
+    h.cek("email belum sampai ke server selama ditahan", ids == json!([]), &ids);
+    let undo = ops::cancel_send(&db.lock().unwrap(), id);
     h.cek("urungkan kirim berhasil", undo.is_ok(), format!("{undo:?}"));
-    if let Ok(eid) = &undo {
-        let e = email_json(&s, eid, json!(["mailboxIds", "keywords", "subject", "header:Disposition-Notification-To:asText", "header:X-Priority:asText", "replyTo"])).await;
-        let drafts = db.lock().unwrap().mailbox_by_role("drafts").unwrap().unwrap().id;
-        let sent = db.lock().unwrap().mailbox_by_role("sent").unwrap().unwrap().id;
-        h.cek("email kembali ke Draft dan keluar dari Terkirim", e["mailboxIds"][&drafts] == json!(true) && e["mailboxIds"][&sent].is_null(), &e["mailboxIds"]);
-        h.cek("kembali berstatus $draft", e["keywords"]["$draft"] == json!(true), &e["keywords"]);
+    db.lock().unwrap().delete_op(id).unwrap();
+    // Dikirim lagi dari isi yang dikembalikan: opsinya tetap lengkap.
+    let mut lagi: ops::Outgoing = serde_json::from_value(undo.unwrap()).unwrap();
+    lagi.hold_seconds = 0;
+    ops::queue_send(&db.lock().unwrap(), &user, lagi).unwrap();
+    let (done, stopped) = { let (s, db) = (&s, &db); outbox::run_due(db, |op| async move { ops::execute(s, db, &op).await }).await };
+    h.cek("kirim ulang setelah diurungkan", stopped.is_none() && done.iter().all(|o| o.error.is_none()), format!("{stopped:?}"));
+    let ids = di_server().await;
+    if let Some(eid) = ids[0].as_str() {
+        let e = email_json(&s, eid, json!(["header:Disposition-Notification-To:asText", "header:X-Priority:asText", "replyTo"])).await;
         h.cek("header tanda baca dan prioritas terpasang", e["header:Disposition-Notification-To:asText"].is_string() && e["header:X-Priority:asText"].as_str().map(|v| v.trim() == "1").unwrap_or(false), &e);
         h.cek("Reply-To terpasang", e["replyTo"][0]["email"] == json!("balas@contoh.test"), &e["replyTo"]);
-        let _ = s.call("Email/set", json!({ "destroy": [eid] })).await;
+    } else {
+        h.cek("email terkirim ada di server", false, &ids);
     }
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    let masuk = s.call("Email/query", json!({ "filter": { "subject": judul } })).await.unwrap();
-    h.cek("tidak ada salinan terkirim setelah dibatalkan", masuk["ids"].as_array().map(|a| a.is_empty()).unwrap_or(false), &masuk["ids"]);
+    let _ = s.call("Email/set", json!({ "destroy": di_server().await })).await;
 
     println!("== Tanda baca (MDN)");
     let judul_mdn = format!("Minta tanda baca {}", Utc::now().timestamp());
@@ -280,8 +281,8 @@ async fn main() {
         request_receipt: true, ..Default::default()
     };
     db.lock().unwrap().push_op("send", &serde_json::to_value(&out).unwrap()).unwrap();
-    let r = ops::flush(&s, &db).await;
-    h.cek("email dengan permintaan tanda baca terkirim", r.as_ref().map(|p| p.is_empty()).unwrap_or(false), format!("{r:?}"));
+    let (done, stopped) = { let (s, db) = (&s, &db); outbox::run_due(db, |op| async move { ops::execute(s, db, &op).await }).await };
+    h.cek("email dengan permintaan tanda baca terkirim", stopped.is_none() && done.iter().all(|o| o.error.is_none()), format!("{stopped:?}"));
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     let _ = sync::run(&s, &db).await;
     let diterima = db.lock().unwrap().emails_in(&inbox, 100).unwrap().into_iter().find(|m| m.subject == judul_mdn);

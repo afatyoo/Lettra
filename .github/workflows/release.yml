@@ -13,7 +13,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Tag harus sama dengan versi di konfigurasi
         run: |
           conf=$(node -p "require('./src-tauri/tauri.conf.json').version")
@@ -34,15 +34,24 @@ jobs:
           # MSI (WiX) menolak versi pre-release seperti 0.1.0-beta.1, jadi Windows hanya NSIS.
           - os: windows-latest
             args: --bundles nsis
+          # Ubuntu 22.04 supaya paketnya juga jalan di distro dengan glibc lama.
+          - os: ubuntu-22.04
+            args: --bundles deb,rpm,appimage
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Pustaka sistem Linux
+        if: startsWith(matrix.os, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev libssl-dev rpm
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with: { version: 10 }
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with: { node-version: 22, cache: pnpm }
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
@@ -58,7 +67,7 @@ jobs:
           ID_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           TEAM: ${{ secrets.APPLE_TEAM_ID }}
         run: bash dev/macos-signing.sh
-      - uses: tauri-apps/tauri-action@v1
+      - uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Kunci untuk menandatangani paket pembaruan otomatis (lihat docs/releasing.md).
@@ -67,9 +76,10 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: Lettra ${{ github.ref_name }}
-          releaseBody: Unsigned build. See docs/server-setup.md to prepare a server.
+          releaseBody: See CHANGELOG.md for what is new.
           releaseDraft: true
-          prerelease: true
+          # Versi dengan tanda hubung (0.2.0-beta.1) adalah pre-release, 0.1.0 rilis penuh.
+          prerelease: ${{ contains(github.ref_name, '-') }}
           args: ${{ matrix.args }}
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true

@@ -59,7 +59,13 @@ pub fn parse(text: &str, href: &str, book: &str) -> Option<Contact> {
             "ORG" => c.organization = fields(p.value).into_iter().find(|s| !s.is_empty()).unwrap_or_default(),
             "UID" => c.uid = bare_uid(&value),
             "KIND" | "X-ADDRESSBOOKSERVER-KIND" if value.eq_ignore_ascii_case("group") => c.kind = "group".into(),
-            "MEMBER" | "X-ADDRESSBOOKSERVER-MEMBER" => c.members.push(bare_uid(&value)),
+            // Carbonio menulis anggota yang sama berulang kali.
+            "MEMBER" | "X-ADDRESSBOOKSERVER-MEMBER" => {
+                let uid = bare_uid(&value);
+                if !c.members.contains(&uid) {
+                    c.members.push(uid);
+                }
+            }
             _ => {}
         }
     }
@@ -435,7 +441,7 @@ mod tests {
 
     #[test]
     fn grup_dan_nama_pengganti() {
-        let g = parse("BEGIN:VCARD\r\nFN:Tim\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:k-1\r\nEND:VCARD", "h", "b").unwrap();
+        let g = parse("BEGIN:VCARD\r\nFN:Tim\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:k-1\r\n \r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:k-1\r\nEND:VCARD", "h", "b").unwrap();
         assert_eq!((g.kind.as_str(), g.members), ("group", vec!["k-1".to_string()]));
         assert_eq!(parse("BEGIN:VCARD\nN:Santoso;Budi;;;\nEND:VCARD", "h", "b").unwrap().name, "Budi Santoso");
         assert_eq!(parse("BEGIN:VCARD\nEMAIL:a@b.test\nEND:VCARD", "h", "b").unwrap().name, "a@b.test");

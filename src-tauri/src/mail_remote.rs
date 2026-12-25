@@ -22,10 +22,11 @@ pub async fn folder_ids(s: &Session, filter: Value) -> Result<Vec<String>, Strin
     Ok(out)
 }
 
-/// Tandai semua email belum dibaca di satu folder. Mengembalikan jumlah yang diterima server.
-pub async fn mark_folder_read(s: &Session, mailbox: &str) -> Result<u32, String> {
+/// Tandai semua email belum dibaca di satu folder, kecuali `skip`. Mengembalikan jumlah yang diterima server.
+pub async fn mark_folder_read(s: &Session, mailbox: &str, skip: &std::collections::HashSet<String>) -> Result<u32, String> {
     let filter = json!({ "operator": "AND", "conditions": [{ "inMailbox": mailbox }, { "notKeyword": "$seen" }] });
-    let ids = folder_ids(s, filter).await?;
+    let mut ids = folder_ids(s, filter).await?;
+    ids.retain(|id| !skip.contains(id));
     let mut total = 0u32;
     for chunk in bulk::chunk_ids(&ids, bulk::CHUNK) {
         let mut update = serde_json::Map::new();

@@ -1,4 +1,6 @@
-import { render } from "@testing-library/react";
+/// <reference types="node" />
+import { readFileSync } from "node:fs";
+import { act, render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { LINK_SCRIPT_BODY, MailFrame, buildDoc, canDarken } from "./MailFrame";
 
@@ -11,6 +13,9 @@ describe("MailFrame", () => {
     const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(LINK_SCRIPT_BODY));
     const hash = btoa(String.fromCharCode(...new Uint8Array(digest)));
     expect(script).toBe(`script-src 'sha256-${hash}'`);
+    // Iframe srcdoc mewarisi CSP aplikasi: tanpa hash yang sama di sana, tautan dan tinggi isi email mati di hasil build.
+    const app = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8")).app.security.csp as string;
+    expect(app).toContain(`script-src 'self' 'sha256-${hash}'`);
   });
 
   it("skrip yang diselipkan dalam isi email tidak sama dengan skrip yang dipercaya", () => {
@@ -39,11 +44,27 @@ describe("MailFrame", () => {
     window.dispatchEvent(new MessageEvent("message", { data: { lettra: "link", href: "javascript:alert(1)" }, source: frame.contentWindow }));
     expect(open).toHaveBeenCalledTimes(1);
   });
+
+  it("iframe baru terlihat setelah isinya melapor, juga saat pindah email", () => {
+    const { container, rerender } = render(<MailFrame html="<p>satu</p>" allowRemote={false} />);
+    const frame = container.querySelector("iframe")!;
+    const report = () => act(() => { window.dispatchEvent(new MessageEvent("message", { data: { lettra: "height", height: 120 }, source: frame.contentWindow })); });
+    expect(frame.style.visibility).toBe("hidden");
+    report();
+    expect(frame.style.visibility).toBe("");
+    expect(frame.style.height).toBe("120px");
+    rerender(<MailFrame html="<p>dua</p>" allowRemote={false} />);
+    expect(frame.style.visibility).toBe("hidden");
+    report();
+    expect(frame.style.visibility).toBe("");
+  });
 });
 
 describe("email gelap", () => {
   it("teks biasa boleh digelapkan, HTML berwarna tidak", () => {
     expect(canDarken("<p>Halo,<br>apa kabar <b>Budi</b></p>")).toBe(true);
+    expect(canDarken('<div style="white-space:pre-wrap;font-family:system-ui">Teks biasa</div>')).toBe(true);
+    expect(canDarken('<div style="white-space:pre-wrap;font-family:system-ui"><p style="color:red">x</p></div>')).toBe(false);
     expect(canDarken('<p style="color:red">Promo</p>')).toBe(false);
     expect(canDarken("<table bgcolor=#fff><tr><td>x</td></tr></table>")).toBe(false);
   });

@@ -29,7 +29,9 @@ export async function shrinkImage(file: Blob, maxWidth = LOGO_MAX_WIDTH): Promis
   }
 }
 
-export function SignatureEditor({ value, onChange }: { value: string; onChange: (html: string, text: string) => void }) {
+export function SignatureEditor({ value, onChange, label = t("Isi tanda tangan berformat"), toolbarLabel = t("Format tanda tangan") }: {
+  value: string; onChange: (html: string, text: string) => void; label?: string; toolbarLabel?: string;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const [link, setLink] = useState<string | null>(null);
   const saved = useRef<Range | null>(null);
@@ -59,7 +61,7 @@ export function SignatureEditor({ value, onChange }: { value: string; onChange: 
 
   return (
     <div className="sig-rich">
-      <div className="sig-rich-bar" role="toolbar" aria-label={t("Format tanda tangan")}>
+      <div className="sig-rich-bar" role="toolbar" aria-label={toolbarLabel}>
         <button type="button" className="icon-btn" aria-label={t("Tebal")} onMouseDown={noBlur} onClick={() => cmd("bold")}><IconBold size={16} /></button>
         <button type="button" className="icon-btn" aria-label={t("Miring")} onMouseDown={noBlur} onClick={() => cmd("italic")}><IconItalic size={16} /></button>
         <button type="button" className="icon-btn" aria-label={t("Garis bawah")} onMouseDown={noBlur} onClick={() => cmd("underline")}><IconUnderline size={16} /></button>
@@ -99,7 +101,7 @@ export function SignatureEditor({ value, onChange }: { value: string; onChange: 
         </form>
       )}
       <div ref={box} className="sig-rich-box" contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true"
-        aria-label={t("Isi tanda tangan berformat")} onInput={emit}
+        aria-label={label} onInput={emit}
         onPaste={(e) => {
           // Tempelan dari web atau Word dibersihkan dulu supaya tidak membawa skrip atau gaya liar.
           const html = e.clipboardData.getData("text/html");

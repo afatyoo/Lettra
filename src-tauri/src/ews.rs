@@ -1,11 +1,13 @@
 //! Exchange Web Services (EWS): klien SOAP kecil di atas reqwest, Autodiscover, dan tes login.
 //! Target: Exchange on-premise (2010 SP2 sampai Subscription Edition) dan server yang kompatibel
 //! seperti Stalwart. Login Basic (username dan password).
+use crate::mime::Wrap;
 use crate::jmap::Error;
 use crate::mailconf::{MailConf, Protocol, Security, ServerConf};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -524,8 +526,9 @@ pub(crate) const ITEM_PROPS: &str = concat!(
     r#"<t:FieldURI FieldURI="item:ConversationId"/><t:FieldURI FieldURI="message:From"/>"#,
     r#"<t:FieldURI FieldURI="message:ToRecipients"/><t:FieldURI FieldURI="message:CcRecipients"/>"#,
     r#"<t:FieldURI FieldURI="message:ReplyTo"/><t:FieldURI FieldURI="message:IsRead"/>"#,
-    r#"<t:FieldURI FieldURI="message:InternetMessageId"/>"#,
-    r#"<t:ExtendedFieldURI PropertyTag="0x1090" PropertyType="Integer"/>"#
+    r#"<t:FieldURI FieldURI="message:InternetMessageId"/><t:FieldURI FieldURI="item:ItemClass"/>"#,
+    r#"<t:ExtendedFieldURI PropertyTag="0x1090" PropertyType="Integer"/>"#,
+    r#"<t:ExtendedFieldURI DistinguishedPropertySetId="InternetHeaders" PropertyName="Content-Type" PropertyType="String"/>"#
 );
 
 fn mailboxes_of(n: Option<&Node>) -> Vec<(String, String)> {
@@ -546,12 +549,84 @@ fn join(list: &[(String, String)]) -> String {
         .join(", ")
 }
 
+fn content_type(n: &Node) -> String {
+    n.all("ExtendedProperty").find(|e| e.find("ExtendedFieldURI").and_then(|f| f.attr("PropertyName")).is_some_and(|p| p.eq_ignore_ascii_case("Content-Type"))).map(|e| e.text_of("Value")).unwrap_or_default()
+}
+
+/// Perlindungan email dari header aslinya, atau dari kelas itemnya (S/MIME) bila headernya tidak disimpan Exchange.
+fn wrap_of_item(n: &Node) -> Wrap {
+    match (crate::mime::wrap_of(&content_type(n)), n.text_of("ItemClass").to_ascii_lowercase().as_str()) {
+        (Wrap::None, "ipm.note.smime.multipartsigned") => Wrap::Signed,
+        (Wrap::None, "ipm.note.smime") => Wrap::Encrypted,
+        (w, _) => w,
+    }
+}
+
+/// Email yang tampak berlampiran padahal bisa jadi hanya tanda tangan atau isi terenkripsi: lihat daftar lampirannya.
+/// Kegagalan di sini tidak menggagalkan sinkron; paling jauh ikon lampirannya berlebih.
+async fn check_seals(ews: &Ews, unsure: &[String], list: &mut [crate::store::Email]) {
+    for ids in unsure.chunks(50) {
+        let Ok(items) = get_items(ews, ids, r#"<t:FieldURI FieldURI="item:Attachments"/>"#).await else { return };
+        for (id, item) in ids.iter().zip(items) {
+            let Some(files) = item.find("Attachments") else { continue };
+            let wrap = seals_of(files);
+            // Seluruh emailnya ada di dalam satu lampiran: hanya isinya yang tahu ada lampiran atau tidak.
+            let inside = match packed_size(files) {
+                Some(size) if size > PACKED_MAX => true,
+                Some(_) => raw(ews, id).await.map_or(true, |mime| crate::mime::raw_has_attachment(&mime)),
+                None => false,
+            };
+            if let Some(m) = list.iter_mut().find(|m| &m.id == id).filter(|_| wrap != Wrap::None) {
+                m.has_attachment = inside;
+                m.encrypted = wrap == Wrap::Encrypted;
+            }
+        }
+    }
+}
+
+/// Di atas ini email bertanda tangan dianggap berlampiran tanpa mengunduhnya, supaya sinkron tidak berat.
+const PACKED_MAX: u64 = 256 * 1024;
+
+/// Exchange (juga Stalwart sejak 1.3) menyajikan email bertanda tangan S/MIME sebagai satu lampiran
+/// `multipart/signed` berisi seluruh email. Hasilnya ukuran lampiran itu.
+fn packed_size(attachments: &Node) -> Option<u64> {
+    match attachments.children.as_slice() {
+        [f] if f.text_of("ContentType").to_ascii_lowercase().starts_with("multipart/signed") => Some(f.text_of("Size").parse().unwrap_or(0)),
+        _ => None,
+    }
+}
+
+/// `None`: ada lampiran sungguhan. Selain itu, semua lampirannya milik tanda tangan atau enkripsi.
+fn seals_of(attachments: &Node) -> Wrap {
+    let files: Vec<(String, String)> = attachments.children.iter().map(|f| (f.text_of("ContentType").to_ascii_lowercase(), f.text_of("Name").to_ascii_lowercase())).collect();
+    if files.iter().any(|(mime, _)| mime == "application/pgp-encrypted") {
+        return Wrap::Encrypted;
+    }
+    match files.as_slice() {
+        [(mime, _)] if ["application/pkcs7-mime", "application/x-pkcs7-mime"].contains(&mime.split(';').next().unwrap_or_default()) => {
+            if mime.contains("signed-data") { Wrap::SignedInside } else { Wrap::Encrypted }
+        }
+        [] => Wrap::None,
+        _ if files.iter().all(|(mime, name)| crate::mime::is_seal_part(mime) || name.ends_with(".p7s") || name == "smime.p7m" || name == "signature.asc") => Wrap::Signed,
+        _ => Wrap::None,
+    }
+}
+
+/// Id email berlampiran yang perlu diperiksa: bertanda tangan, atau servernya tidak memberi header Content-Type.
+fn unsure_ids<'a>(items: impl Iterator<Item = &'a Node>) -> Vec<String> {
+    items
+        .filter(|i| i.text_of("HasAttachments") == "true" && (wrap_of_item(i) == Wrap::Signed || content_type(i).is_empty() && wrap_of_item(i) == Wrap::None))
+        .filter_map(|i| i.child("ItemId")?.attr("Id").map(str::to_string))
+        .collect()
+}
+
 /// Email dari elemen `Message` EWS.
 pub fn email_of(n: &Node, folder: &str) -> Option<crate::store::Email> {
     let id = n.child("ItemId")?.attr("Id")?.to_string();
     let read = n.text_of("IsRead") == "true";
     // PidTagFlagStatus: 2 = ditandai.
     let flagged = n.all("ExtendedProperty").any(|e| e.text_of("Value") == "2");
+    let wrap = wrap_of_item(n);
     let mut keywords = Vec::new();
     if read {
         keywords.push("$seen".to_string());
@@ -584,7 +659,8 @@ pub fn email_of(n: &Node, folder: &str) -> Option<crate::store::Email> {
         received_at: received,
         unread: !read,
         flagged,
-        has_attachment: n.text_of("HasAttachments") == "true",
+        has_attachment: n.text_of("HasAttachments") == "true" && !matches!(wrap, Wrap::Encrypted | Wrap::SignedInside),
+        encrypted: wrap == Wrap::Encrypted,
         size: n.text_of("Size").parse().unwrap_or(0),
         mailbox_ids: vec![folder.to_string()],
         keywords,
@@ -599,8 +675,11 @@ const PAGE_SIZE: usize = 200;
 pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Result<(Vec<crate::store::Email>, bool), Error> {
     let key = format!("ews.sync.{folder}");
     let mut state = db(store).meta(&key)?;
-    let first = state.is_none();
-    let pending: std::collections::HashSet<String> = db(store).ops()?.iter().filter_map(|o| o.payload["id"].as_str().map(str::to_string)).collect();
+    let more_key = format!("ews.more.{folder}");
+    // Unduhan awal bisa butuh beberapa putaran; isinya email lama, bukan email masuk.
+    let first = state.is_none() || db(store).meta(&more_key)?.is_some();
+    let found = found_ids(&db(store), folder)?;
+    let pending: HashSet<String> = db(store).ops()?.iter().filter_map(|o| o.payload["id"].as_str().map(str::to_string)).collect();
     let mut fresh = Vec::new();
     let mut more = false;
     for _ in 0..PAGES {
@@ -638,9 +717,19 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
                 }
             }
         }
+        let unsure = unsure_ids(changes.iter().flat_map(|c| &c.children).flat_map(|ch| &ch.children));
+        check_seals(ews, &unsure, &mut upserts).await;
         {
             let mut st = db(store);
-            let mut changed = upserts.clone();
+            for m in upserts.iter_mut() {
+                let old = st.email(&m.id)?;
+                if m.unread && (old.is_none() || found.contains(&m.id)) {
+                    fresh.push(m.clone());
+                }
+                // Label Lettra tidak dikenal Exchange.
+                m.keywords.extend(old.into_iter().flat_map(|o| o.keywords).filter(|k| k.starts_with("$label-") || k == crate::receipt::SENT));
+            }
+            let mut changed = upserts;
             for (id, read) in reads {
                 if pending.contains(&id) {
                     continue;
@@ -657,7 +746,6 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
             st.upsert_emails(&changed)?;
             st.delete_emails(&deletes)?;
         }
-        fresh.extend(upserts.into_iter().filter(|m| m.unread));
         let new_state = root.find("SyncState").map(|n| n.text.trim().to_string()).filter(|s| !s.is_empty());
         if let Some(ns) = &new_state {
             db(store).set_meta(&key, ns)?;
@@ -669,6 +757,14 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
             break;
         }
         more = true;
+    }
+    if more {
+        db(store).set_meta(&more_key, "1")?;
+    } else {
+        db(store).remove_meta(&more_key)?;
+    }
+    if !more && !found.is_empty() {
+        settle_found(ews, store, folder, &found).await?;
     }
     // Sync pertama bukan "email masuk" untuk notifikasi.
     Ok((if first { Vec::new() } else { fresh }, more))
@@ -686,20 +782,15 @@ pub async fn sync(ews: &Ews, store: &crate::sync::Db) -> Result<(Vec<crate::stor
     for b in &boxes {
         // Folder tak berubah (jumlah sama) dilewati, kecuali sync-nya belum tuntas.
         let prev = old.iter().find(|o| o.id == b.id);
-        let unfinished = db(store).meta(&format!("ews.more.{}", b.id))?.is_some();
+        // Email hasil pencarian yang belum dipastikan juga membuat folder tetap diperiksa.
+        let unfinished = db(store).meta(&format!("ews.more.{}", b.id))?.is_some() || !found_ids(&db(store), &b.id)?.is_empty();
         if !unfinished && prev.map(|p| p.total == b.total && p.unread == b.unread).unwrap_or(false) && db(store).meta(&format!("ews.sync.{}", b.id))?.is_some() {
             continue;
         }
         match sync_folder(ews, store, &b.id).await {
             Ok((new, m)) => {
                 fresh.extend(new);
-                let k = format!("ews.more.{}", b.id);
-                if m {
-                    db(store).set_meta(&k, "1")?;
-                    more = true;
-                } else {
-                    db(store).remove_meta(&k)?;
-                }
+                more |= m;
             }
             Err(Error::Rejected(_)) => {}
             Err(e) => return Err(e),
@@ -710,9 +801,267 @@ pub async fn sync(ews: &Ews, store: &crate::sync::Db) -> Result<(Vec<crate::stor
     for o in old.iter().filter(|o| !ids.contains(o.id.as_str())) {
         let gone: Vec<String> = st.emails_in(&o.id, 1_000_000)?.into_iter().map(|m| m.id).collect();
         st.delete_emails(&gone)?;
+        st.remove_meta(&found_key(&o.id))?;
     }
     st.replace_mailboxes(&boxes)?;
     Ok((fresh, more))
+}
+
+// ---------- pencarian ----------
+
+/// Email yang diambil per folder dan seluruhnya dalam satu pencarian.
+const FOUND_PER_FOLDER: usize = 100;
+const FOUND_MAX: usize = 300;
+/// Folder per FindItem. Exchange membatasi jumlah hasil semua folder dalam satu permintaan (bawaan 1000).
+const FIND_FOLDERS: usize = 5;
+
+/// Restriction dan QueryString untuk filter pencarian (folder dipilih terpisah). None: tidak bisa dinyatakan ke server.
+/// `plain`: untuk server yang menolak isi email dan properti MAPI di Restriction (Stalwart). Kata bebasnya lewat
+/// QueryString; Exchange sendiri tidak menerima keduanya sekaligus.
+pub fn search_query(f: &crate::search::SearchFilter, plain: bool) -> Option<(String, String)> {
+    let uri = |v: &str| format!(r#"<t:FieldURI FieldURI="{v}"/>"#);
+    let tag = |v: &str| format!(r#"<t:ExtendedFieldURI PropertyTag="{v}" PropertyType="String"/>"#);
+    let contains = |field: &String, v: &str| format!(r#"<t:Contains ContainmentMode="Substring" ContainmentComparison="IgnoreCase">{field}<t:Constant Value="{}"/></t:Contains>"#, esc(v));
+    let any = |fields: &[String], v: &str| format!("<t:Or>{}</t:Or>", fields.iter().map(|x| contains(x, v)).collect::<String>());
+    let compare = |op: &str, field: &str, v: &str| format!(r#"<t:{op}>{field}<t:FieldURIOrConstant><t:Constant Value="{v}"/></t:FieldURIOrConstant></t:{op}>"#);
+    let clean = |v: &str| v.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_string();
+    let field = |v: &Option<String>| v.as_deref().map(clean).filter(|v| !v.is_empty());
+
+    let mut from = vec![uri("message:From")];
+    let to = if plain {
+        vec![uri("message:ToRecipients"), uri("message:CcRecipients")]
+    } else {
+        // Nama dan alamat SMTP pengirim: `From` milik pengguna internal bisa berisi alamat Exchange lama.
+        from.extend([tag("0x0042"), tag("0x5D02")]);
+        // Exchange tidak bisa mencari di daftar penerima. DisplayTo dan DisplayCc berisi nama penerima,
+        // atau alamatnya bila tanpa nama.
+        vec![tag("0x0E04"), tag("0x0E03")]
+    };
+    let mut all = Vec::new();
+    let mut query = Vec::new();
+    let text = clean(&f.text);
+    for w in text.split_whitespace().take(10) {
+        if !plain {
+            let fields: Vec<String> = [uri("item:Subject"), uri("item:Body")].into_iter().chain(from.iter().cloned()).chain(to.iter().cloned()).collect();
+            all.push(any(&fields, w));
+        } else if w.chars().all(char::is_alphanumeric) {
+            // Huruf kecil, supaya AND, OR, dan NOT dibaca sebagai kata biasa.
+            query.push(w.to_lowercase());
+        } else if w.chars().any(char::is_alphanumeric) {
+            query.push(format!("\"{}\"", w.replace('"', " ").trim()));
+        }
+    }
+    if plain && !text.is_empty() && query.is_empty() {
+        return None;
+    }
+    all.extend(field(&f.from).map(|v| any(&from, &v)));
+    all.extend(field(&f.to).map(|v| any(&to, &v)));
+    all.extend(field(&f.subject).map(|v| contains(&uri("item:Subject"), &v)));
+    if f.has_attachment {
+        all.push(compare("IsEqualTo", &uri("item:HasAttachments"), "true"));
+    }
+    if f.unread {
+        all.push(compare("IsEqualTo", &uri("message:IsRead"), "false"));
+    }
+    if f.flagged {
+        all.push(compare("IsEqualTo", r#"<t:ExtendedFieldURI PropertyTag="0x1090" PropertyType="Integer"/>"#, "2"));
+    }
+    for (op, day) in [("IsGreaterThanOrEqualTo", &f.after), ("IsLessThan", &f.before)] {
+        if let Some(d) = field(day) {
+            let d = chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok()?;
+            all.push(compare(op, &uri("item:DateTimeReceived"), &format!("{}T00:00:00Z", d.format("%Y-%m-%d"))));
+        }
+    }
+    // Label Lettra hanya ada di komputer ini.
+    if field(&f.label).is_some() {
+        return None;
+    }
+    if let Some(kb) = f.min_size_kb.filter(|kb| *kb > 0) {
+        all.push(compare("IsGreaterThanOrEqualTo", &uri("item:Size"), &kb.saturating_mul(1024).min(i32::MAX as u64).to_string()));
+    }
+    let restriction = match all.len() {
+        0 if query.is_empty() => return None,
+        0 => String::new(),
+        1 => format!("<m:Restriction>{}</m:Restriction>", all[0]),
+        _ => format!("<m:Restriction><t:And>{}</t:And></m:Restriction>", all.concat()),
+    };
+    let query = if query.is_empty() { String::new() } else { format!("<m:QueryString>{}</m:QueryString>", esc(&query.join(" "))) };
+    Some((restriction, query))
+}
+
+fn search_body((restriction, query): &(String, String), folders: &[String]) -> String {
+    let parents: String = folders.iter().map(|f| format!(r#"<t:FolderId Id="{}"/>"#, esc(f))).collect();
+    format!(
+        r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="item:DateTimeReceived"/></t:AdditionalProperties></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="{FOUND_PER_FOLDER}" Offset="0" BasePoint="Beginning"/>{restriction}<m:SortOrder><t:FieldOrder Order="Descending"><t:FieldURI FieldURI="item:DateTimeReceived"/></t:FieldOrder></m:SortOrder><m:ParentFolderIds>{parents}</m:ParentFolderIds>{query}</m:FindItem>"#
+    )
+}
+
+/// Satu hasil FindItem: waktu diterima, folder, id item.
+type Hit = (String, String, String);
+
+/// Hasil FindItem tiap folder, berurutan sesuai permintaan. Folder yang ditolak: (kode, pesan).
+fn search_hits(root: &Node, folders: &[String]) -> Vec<Result<Vec<Hit>, (String, String)>> {
+    let mut msgs = Vec::new();
+    root.find_all("FindItemResponseMessage", &mut msgs);
+    msgs.iter()
+        .zip(folders)
+        .map(|(m, folder)| {
+            if m.attr("ResponseClass") != Some("Success") {
+                return Err((m.text_of("ResponseCode"), m.text_of("MessageText")));
+            }
+            let items = m.find("Items").map(|i| i.children.as_slice()).unwrap_or_default();
+            Ok(items.iter().filter_map(|i| Some((i.text_of("DateTimeReceived"), folder.clone(), i.child("ItemId")?.attr("Id")?.to_string()))).collect())
+        })
+        .collect()
+}
+
+/// GetItem untuk beberapa email. Satu pesan respons per id, berurutan.
+async fn get_items(ews: &Ews, ids: &[String], props: &str) -> Result<Vec<Node>, Error> {
+    let body = format!(r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{props}</t:AdditionalProperties></m:ItemShape><m:ItemIds>{}</m:ItemIds></m:GetItem>"#, item_ids(ids));
+    let root = parse_tree(&ews.call(&body).await?);
+    let mut msgs = Vec::new();
+    root.find_all("GetItemResponseMessage", &mut msgs);
+    if msgs.len() != ids.len() {
+        return Err(Error::Rejected("Jawaban Exchange tidak lengkap".into()));
+    }
+    Ok(msgs.into_iter().cloned().collect())
+}
+
+/// Cari di server, termasuk isi email dan email yang belum ada di cache.
+/// `stale` diperiksa di antara permintaan: pencarian yang sudah diganti kata lain berhenti.
+pub async fn search(ews: &Ews, store: &crate::sync::Db, f: &crate::search::SearchFilter, stale: impl Fn() -> bool) -> Result<Vec<crate::store::Email>, Error> {
+    let Some(mut query) = search_query(f, false) else { return Ok(Vec::new()) };
+    let order = crate::find_mail::search_folders(&db(store), f)?;
+    let (mut hits, mut searched, mut refused, mut plain) = (Vec::new(), 0, None, false);
+    for chunk in order.chunks(FIND_FOLDERS) {
+        let answers = loop {
+            if stale() {
+                return Ok(Vec::new());
+            }
+            let answers = match ews.call(&search_body(&query, chunk)).await {
+                Ok(xml) => search_hits(&parse_tree(&xml), chunk),
+                Err(Error::Rejected(m)) => {
+                    refused = Some(m);
+                    break Vec::new();
+                }
+                Err(e) => return Err(e),
+            };
+            let unsupported = answers.iter().any(|a| matches!(a, Err((code, _)) if code == "ErrorUnsupportedPathForQuery"));
+            match search_query(f, true) {
+                Some(q) if unsupported && !plain => (query, plain) = (q, true),
+                _ => break answers,
+            }
+        };
+        for a in answers {
+            match a {
+                Ok(list) => {
+                    searched += 1;
+                    hits.extend(list);
+                }
+                Err((code, m)) => refused = Some(format!("Exchange menolak: {}", if m.is_empty() { code } else { m })),
+            }
+        }
+    }
+    if let (0, Some(m)) = (searched, refused) {
+        return Err(Error::Rejected(m));
+    }
+    let (mut found, missing) = {
+        let st = db(store);
+        // Email yang sudah dihapus di sini tapi antreannya belum terkirim tidak dimunculkan lagi.
+        let pending: HashSet<String> = st.ops()?.iter().filter_map(|o| o.payload["id"].as_str().map(str::to_string)).collect();
+        hits.sort_by(|a, b| b.0.cmp(&a.0));
+        let (mut found, mut missing) = (Vec::new(), Vec::new());
+        for (_, folder, id) in hits {
+            if found.len() + missing.len() == FOUND_MAX {
+                break;
+            }
+            match st.email(&id)? {
+                Some(m) => found.push(m),
+                None if pending.contains(&id) => {}
+                None => missing.push((folder, id)),
+            }
+        }
+        (found, missing)
+    };
+    for chunk in missing.chunks(FOUND_PER_FOLDER) {
+        if stale() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = chunk.iter().map(|(_, id)| id.clone()).collect();
+        // Email yang baru saja hilang dari server menjawab Error dan dilewati.
+        let items = get_items(ews, &ids, ITEM_PROPS).await?;
+        let mut list: Vec<_> = items.iter().zip(chunk).filter_map(|(m, (folder, _))| m.child("Items")?.children.iter().find_map(|i| email_of(i, folder))).collect();
+        let unsure = unsure_ids(items.iter().filter_map(|m| m.child("Items")).flat_map(|i| &i.children));
+        check_seals(ews, &unsure, &mut list).await;
+        cache_found(store, &list)?;
+        found.extend(list);
+    }
+    found.sort_by(|a, b| b.received_at.cmp(&a.received_at));
+    Ok(found)
+}
+
+fn found_key(folder: &str) -> String {
+    format!("ews.found.{folder}")
+}
+
+/// Id email yang masuk cache lewat pencarian dan belum dipastikan oleh sinkron.
+fn found_ids(st: &crate::store::Store, folder: &str) -> Result<HashSet<String>, Error> {
+    Ok(st.meta(&found_key(folder))?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+}
+
+/// Simpan email hasil pencarian yang belum ada di cache. Id-nya dicatat: SyncFolderItems tidak mengabarkan
+/// penghapusan email yang belum pernah ia sebut, jadi email itu bisa tertinggal di cache selamanya.
+pub(crate) fn cache_found(store: &crate::sync::Db, list: &[crate::store::Email]) -> Result<(), Error> {
+    let mut st = db(store);
+    for m in list {
+        // Sinkron bisa lebih dulu menyimpannya, lengkap dengan label lokal.
+        let (None, Some(folder)) = (st.email(&m.id)?, m.mailbox_ids.first()) else { continue };
+        let mut ids = found_ids(&st, folder)?;
+        ids.insert(m.id.clone());
+        st.set_meta(&found_key(folder), &serde_json::to_string(&ids).unwrap_or_default())?;
+        st.upsert_emails(std::slice::from_ref(m))?;
+    }
+    Ok(())
+}
+
+/// Setelah sinkron folder tuntas, periksa email yang ditemukan sebelum sinkron itu dimulai. Yang masih ada
+/// sudah tercakup SyncState, jadi penghapusannya kelak dikabarkan; yang hilang dibuang dari cache.
+async fn settle_found(ews: &Ews, store: &crate::sync::Db, folder: &str, found: &HashSet<String>) -> Result<(), Error> {
+    let ids: Vec<String> = found.iter().cloned().collect();
+    let mut unsure = HashSet::new();
+    for chunk in ids.chunks(FOUND_PER_FOLDER) {
+        // Pemeriksaan yang gagal diulang di putaran berikutnya, tanpa menggagalkan sinkronnya.
+        let Ok(items) = get_items(ews, chunk, r#"<t:FieldURI FieldURI="item:ParentFolderId"/>"#).await else {
+            unsure.extend(chunk.iter().cloned());
+            continue;
+        };
+        let mut st = db(store);
+        let boxes = st.mailboxes()?;
+        let mut gone = Vec::new();
+        for (m, id) in items.iter().zip(chunk) {
+            if m.attr("ResponseClass") == Some("Success") {
+                let parent = m.find("ParentFolderId").and_then(|p| p.attr("Id")).unwrap_or(folder);
+                let moved = parent != folder && boxes.iter().any(|b| b.id == parent);
+                if moved && st.email(id)?.is_some_and(|e| e.mailbox_ids.iter().any(|b| b == folder)) {
+                    gone.push(id.clone());
+                }
+            } else if m.text_of("ResponseCode") == "ErrorItemNotFound" {
+                gone.push(id.clone());
+            } else {
+                unsure.insert(id.clone());
+            }
+        }
+        st.delete_emails(&gone)?;
+    }
+    let st = db(store);
+    // Pencarian yang berjalan selama sinkron bisa menambah catatan baru.
+    let keep: HashSet<String> = found_ids(&st, folder)?.into_iter().filter(|id| !found.contains(id) || unsure.contains(id)).collect();
+    if keep.is_empty() {
+        st.remove_meta(&found_key(folder))?;
+    } else {
+        st.set_meta(&found_key(folder), &serde_json::to_string(&keep).unwrap_or_default())?;
+    }
+    Ok(())
 }
 
 /// Email mentah (MIME) dari Exchange.
@@ -849,8 +1198,14 @@ async fn files(ews: &Ews, o: &crate::ops::Outgoing) -> Result<Vec<(String, Strin
     Ok(out)
 }
 
+/// Bcc tidak ada di header MIME, jadi Exchange harus diberi tahu terpisah.
+fn bcc_xml(bcc: &str) -> Result<String, Error> {
+    let list: String = crate::ops::parse_addresses(bcc)?.iter().filter_map(|a| a["email"].as_str().map(|e| format!("<t:Mailbox><t:EmailAddress>{}</t:EmailAddress></t:Mailbox>", esc(e)))).collect();
+    Ok(if list.is_empty() { list } else { format!("<t:BccRecipients>{list}</t:BccRecipients>") })
+}
+
 /// Buat item dari MIME. `send` = kirim dan simpan salinan di Terkirim; selain itu simpan saja.
-async fn create_mime(ews: &Ews, raw: &[u8], folder: &str, send: bool) -> Result<Option<String>, Error> {
+async fn create_mime(ews: &Ews, raw: &[u8], bcc: &str, folder: &str, send: bool) -> Result<Option<String>, Error> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let (disp, saved) = if send {
         ("SendAndSaveCopy", r#"<m:SavedItemFolderId><t:DistinguishedFolderId Id="sentitems"/></m:SavedItemFolderId>"#.to_string())
@@ -858,12 +1213,41 @@ async fn create_mime(ews: &Ews, raw: &[u8], folder: &str, send: bool) -> Result<
         ("SaveOnly", format!(r#"<m:SavedItemFolderId><t:FolderId Id="{}"/></m:SavedItemFolderId>"#, esc(folder)))
     };
     let extra = if send { "" } else { r#"<t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0x0E07" PropertyType="Integer"/><t:Value>9</t:Value></t:ExtendedProperty>"# };
+    let bcc = bcc_xml(bcc)?;
     let body = format!(
-        r#"<m:CreateItem MessageDisposition="{disp}">{saved}<m:Items><t:Message><t:MimeContent CharacterSet="UTF-8">{}</t:MimeContent>{extra}</t:Message></m:Items></m:CreateItem>"#,
+        r#"<m:CreateItem MessageDisposition="{disp}">{saved}<m:Items><t:Message><t:MimeContent CharacterSet="UTF-8">{}</t:MimeContent>{extra}{bcc}</t:Message></m:Items></m:CreateItem>"#,
         STANDARD.encode(raw)
     );
     let root = ews.tree(&body).await?;
     Ok(root.find("ItemId").and_then(|n| n.attr("Id")).map(str::to_string))
+}
+
+pub async fn send_mime(ews: &Ews, raw: &[u8]) -> Result<(), Error> {
+    create_mime(ews, raw, "", "", true).await.map(|_| ())
+}
+
+/// Ukuran kotak surat dan batasnya. Kosong bila server tidak memberikannya.
+pub async fn quota(ews: &Ews) -> Result<Vec<crate::quota::QuotaInfo>, Error> {
+    let body = r#"<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:ExtendedFieldURI PropertyTag="0x0E08" PropertyType="Long"/><t:ExtendedFieldURI PropertyTag="0x666A" PropertyType="Integer"/><t:ExtendedFieldURI PropertyTag="0x666E" PropertyType="Integer"/></t:AdditionalProperties></m:FolderShape><m:FolderIds><t:DistinguishedFolderId Id="root"/></m:FolderIds></m:GetFolder>"#;
+    match ews.tree(body).await {
+        Ok(root) => Ok(quota_of(&root)),
+        Err(Error::Rejected(_)) => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn quota_of(root: &Node) -> Vec<crate::quota::QuotaInfo> {
+    let mut props = Vec::new();
+    root.find_all("ExtendedProperty", &mut props);
+    let value = |tag: u32| {
+        props.iter().find(|p| {
+            let t = p.child("ExtendedFieldURI").and_then(|u| u.attr("PropertyTag")).unwrap_or_default().to_ascii_lowercase();
+            u32::from_str_radix(t.trim_start_matches("0x"), 16) == Ok(tag)
+        }).and_then(|p| p.text_of("Value").parse::<u64>().ok())
+    };
+    // Batas dalam KB: berhenti menerima dan mengirim, atau hanya berhenti mengirim.
+    let limit = value(0x666A).or_else(|| value(0x666E)).filter(|n| *n > 0).map(|kb| kb * 1024);
+    value(0x0E08).map(|used| crate::quota::QuotaInfo { used, limit, name: "Penyimpanan".into() }).into_iter().collect()
 }
 
 /// Kirim satu email dari antrean lewat EWS.
@@ -871,8 +1255,39 @@ pub async fn send_queued(ews: &Ews, store: &crate::sync::Db, op: &crate::store::
     let o: crate::ops::Outgoing = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
     let email = op.payload["account"].as_str().unwrap_or_default().to_string();
     let files = files(ews, &o).await?;
-    let message = crate::smtp::build(crate::smtp::sender(store, &email)?, &o, &files)?;
-    create_mime(ews, &message.formatted(), "", true).await.map(|_| ())
+    let raw = crate::crypt::seal::apply_global(crate::smtp::build(crate::smtp::sender(store, &email)?, &o, &files)?.formatted(), &o, &email)?;
+    if crate::outbox::is_scheduled(op) && already_sent(ews, store, &o.message_id).await? {
+        return Ok(());
+    }
+    if !crate::outbox::begin(store, op)? {
+        return Ok(());
+    }
+    let result = create_mime(ews, &raw, &o.bcc, "", true).await;
+    crate::outbox::end(store, op, &result)?;
+    result.map(|_| ())
+}
+
+/// Email dengan Message-ID ini sudah ada di Terkirim. Exchange menyimpannya di sana bersamaan dengan pengiriman.
+async fn already_sent(ews: &Ews, store: &crate::sync::Db, message_id: &str) -> Result<bool, Error> {
+    let Some(sent) = db(store).mailbox_by_role("sent")?.map(|m| m.id) else { return Ok(false) };
+    let body = format!(
+        r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="message:InternetMessageId"/></t:AdditionalProperties></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="10" Offset="0" BasePoint="Beginning"/>{}<m:ParentFolderIds><t:FolderId Id="{}"/></m:ParentFolderIds></m:FindItem>"#,
+        crate::find_mail::ews_restriction(message_id),
+        esc(&sent)
+    );
+    match ews.tree(&body).await {
+        Ok(root) => Ok(has_message_id(&root, message_id)),
+        // Pencarian yang ditolak tidak boleh menahan pengiriman.
+        Err(Error::Rejected(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Server bisa saja mengabaikan pembatas pencarian, jadi Message-ID diperiksa lagi.
+fn has_message_id(root: &Node, message_id: &str) -> bool {
+    let mut items = Vec::new();
+    root.find_all("Message", &mut items);
+    items.iter().any(|n| crate::find_mail::normalize(&n.text_of("InternetMessageId")) == crate::find_mail::normalize(message_id))
 }
 
 /// Simpan draft di folder Draft, ganti yang lama. Mengembalikan id item baru.
@@ -884,7 +1299,7 @@ pub async fn save_draft(ews: &Ews, store: &crate::sync::Db, email: &str, o: &cra
         draft.to = email.to_string();
     }
     let message = crate::smtp::build(crate::smtp::sender(store, email)?, &draft, &files)?;
-    let id = create_mime(ews, &message.formatted(), &drafts, false).await?.ok_or_else(|| Error::Rejected("Draft gagal disimpan".into()))?;
+    let id = create_mime(ews, &message.formatted(), &o.bcc, &drafts, false).await?.ok_or_else(|| Error::Rejected("Draft gagal disimpan".into()))?;
     if let Some(old) = replace {
         delete_items(ews, &[old.to_string()]).await?;
         db(store).delete_emails(&[old.to_string()])?;
@@ -956,9 +1371,9 @@ pub async fn import_batch(ews: &Ews, folder: &str, list: &[crate::pst::PstMail])
     Ok((ok, first))
 }
 
-/// Kirim antrean aksi dan email keluar.
+/// Kirim antrean aksi.
 pub async fn flush(ews: &Ews, store: &crate::sync::Db) -> Result<Vec<String>, Error> {
-    let mut queued = db(store).ops()?;
+    let mut queued = crate::ops::ready(&db(store))?;
     if queued.is_empty() {
         return Ok(Vec::new());
     }
@@ -972,13 +1387,8 @@ pub async fn flush(ews: &Ews, store: &crate::sync::Db) -> Result<Vec<String>, Er
     queued.retain(|o| !stale.contains(&o.id));
     let mut problems = Vec::new();
     for op in queued {
-        if op.kind == "send" && (op.error.is_some() || !crate::imap::due(&op)) {
-            continue;
-        }
         let id = op.payload["id"].as_str().unwrap_or_default().to_string();
-        let result = if op.kind == "send" {
-            send_queued(ews, store, &op).await
-        } else if crate::ops::EMAIL_KINDS.contains(&op.kind.as_str()) {
+        let result = if crate::ops::EMAIL_KINDS.contains(&op.kind.as_str()) {
             execute(ews, store, &op).await
         } else if crate::ops::PIM_KINDS.contains(&op.kind.as_str()) {
             db(store).set_meta("ews.pim.dirty", "1")?;
@@ -989,13 +1399,8 @@ pub async fn flush(ews: &Ews, store: &crate::sync::Db) -> Result<Vec<String>, Er
         match result {
             Ok(()) => db(store).delete_op(op.id)?,
             Err(Error::Rejected(m)) => {
-                if op.kind == "send" {
-                    problems.push(m.clone());
-                    db(store).set_op_error(op.id, &m)?;
-                } else {
-                    problems.push(format!("Perubahan pada \"{}\" ditolak server: {m}", crate::ops::subject_of(store, &id)));
-                    db(store).delete_op(op.id)?;
-                }
+                problems.push(format!("Perubahan pada \"{}\" ditolak server: {m}", crate::ops::subject_of(store, &id)));
+                db(store).delete_op(op.id)?;
             }
             Err(other) => return Err(other),
         }
@@ -1022,6 +1427,30 @@ pub async fn refresh(store: &crate::sync::Db, conf: &MailConf, password: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bcc_disebut_terpisah_dari_mime() {
+        assert_eq!(bcc_xml(" ").unwrap(), "");
+        assert_eq!(bcc_xml("A & B <a@contoh.test>, b@contoh.test").unwrap(), "<t:BccRecipients><t:Mailbox><t:EmailAddress>a@contoh.test</t:EmailAddress></t:Mailbox><t:Mailbox><t:EmailAddress>b@contoh.test</t:EmailAddress></t:Mailbox></t:BccRecipients>");
+    }
+
+    #[test]
+    fn email_terkirim_dikenali_dari_message_id() {
+        let found = |id: &str| has_message_id(&parse_tree(&format!(r#"<r xmlns:t="t"><t:Message><t:InternetMessageId>{id}</t:InternetMessageId></t:Message></r>"#)), "a@x.test");
+        assert!(found("&lt;a@x.test&gt;"));
+        assert!(!found("&lt;lain@x.test&gt;"), "server yang mengabaikan pembatas tidak dianggap sudah mengirim");
+        assert!(!found(""));
+    }
+
+    #[test]
+    fn kuota_dari_folder_akar() {
+        let p = |tag: &str, v: &str| format!(r#"<t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="{tag}" PropertyType="Long"/><t:Value>{v}</t:Value></t:ExtendedProperty>"#);
+        let xml = |inner: String| parse_tree(&format!(r#"<r xmlns:t="t"><t:Folder>{inner}</t:Folder></r>"#));
+        let q = quota_of(&xml(p("0xe08", "5000") + &p("0x666a", "2048")));
+        assert_eq!((q[0].used, q[0].limit), (5000, Some(2048 * 1024)));
+        assert_eq!(quota_of(&xml(p("0xe08", "5000")))[0].limit, None);
+        assert!(quota_of(&xml(String::new())).is_empty());
+    }
 
     #[test]
     fn amplop_soap_dan_escape() {
@@ -1071,6 +1500,37 @@ mod tests {
     }
 
     #[test]
+    fn email_terenkripsi_dan_bertanda_tangan_dikenali() {
+        let one = |extra: &str| {
+            let n = parse_tree(&format!(r#"<t:Message xmlns:t="t"><t:ItemId Id="A"/><t:HasAttachments>true</t:HasAttachments>{extra}</t:Message>"#));
+            let n = if n.name == "Message" { n } else { n.find("Message").unwrap().clone() };
+            (email_of(&n, "F").map(|m| (m.encrypted, m.has_attachment, m.flagged)).unwrap(), unsure_ids(std::iter::once(&n)).len())
+        };
+        let header = |v: &str| format!(r#"<t:ExtendedProperty><t:ExtendedFieldURI DistinguishedPropertySetId="InternetHeaders" PropertyName="Content-Type" PropertyType="String"/><t:Value>{v}</t:Value></t:ExtendedProperty>"#);
+        assert_eq!(one(&header("multipart/encrypted; boundary=b")), ((true, false, false), 0));
+        assert_eq!(one(&header("multipart/signed; boundary=b")), ((false, true, false), 1));
+        assert_eq!(one("<t:ItemClass>IPM.Note.SMIME</t:ItemClass>"), ((true, false, false), 0));
+        assert_eq!(one("<t:ItemClass>IPM.Note.SMIME.MultipartSigned</t:ItemClass>"), ((false, true, false), 1));
+        assert_eq!(one("<t:ItemClass>IPM.Note</t:ItemClass>"), ((false, true, false), 1), "tanpa header: diperiksa");
+        assert_eq!(one(&header("multipart/mixed; boundary=b")), ((false, true, false), 0));
+        let files = |l: &[(&str, &str)]| {
+            let x: String = l.iter().map(|(n, c)| format!("<t:FileAttachment><t:Name>{n}</t:Name><t:ContentType>{c}</t:ContentType></t:FileAttachment>")).collect();
+            seals_of(parse_tree(&format!(r#"<r xmlns:t="t"><t:Attachments>{x}</t:Attachments></r>"#)).find("Attachments").unwrap())
+        };
+        assert_eq!(files(&[("signature.asc", "application/pgp-signature")]), Wrap::Signed);
+        assert_eq!(files(&[("a.pdf", "application/pdf"), ("signature.asc", "application/pgp-signature")]), Wrap::None);
+        assert_eq!(files(&[("", "application/pgp-encrypted"), ("encrypted.asc", "application/octet-stream")]), Wrap::Encrypted);
+        assert_eq!(files(&[("smime.p7m", "application/pkcs7-mime")]), Wrap::Encrypted);
+        assert_eq!(files(&[("kunci.asc", "application/pgp-keys")]), Wrap::None);
+        assert_eq!(files(&[("smime.p7m", "multipart/signed")]), Wrap::Signed);
+        let packed = |x: &str| packed_size(parse_tree(&format!(r#"<r xmlns:t="t"><t:Attachments>{x}</t:Attachments></r>"#)).find("Attachments").unwrap());
+        let one = r#"<t:FileAttachment><t:Name>smime.p7m</t:Name><t:ContentType>multipart/signed</t:ContentType><t:Size>3192</t:Size></t:FileAttachment>"#;
+        assert_eq!(packed(one), Some(3192));
+        assert_eq!(packed(&one.repeat(2)), None);
+        assert_eq!(packed(&one.replace("multipart/signed", "application/pkcs7-signature")), None);
+    }
+
+    #[test]
     fn pohon_xml_dan_email_dari_sync() {
         let xml = r#"<s:Envelope xmlns:s="s" xmlns:t="t" xmlns:m="m"><s:Body><m:SyncFolderItemsResponse><m:ResponseMessages><m:SyncFolderItemsResponseMessage ResponseClass="Success"><m:SyncState>ST1</m:SyncState><m:IncludesLastItemInRange>true</m:IncludesLastItemInRange><m:Changes><t:Create><t:Message><t:ItemId Id="AAA=" ChangeKey="CK"/><t:Subject>Halo &amp; apa kabar</t:Subject><t:DateTimeReceived>2026-12-10T03:04:05Z</t:DateTimeReceived><t:Size>1234</t:Size><t:HasAttachments>true</t:HasAttachments><t:From><t:Mailbox><t:Name>Budi</t:Name><t:EmailAddress>budi@contoh.test</t:EmailAddress></t:Mailbox></t:From><t:ToRecipients><t:Mailbox><t:EmailAddress>a@contoh.test</t:EmailAddress></t:Mailbox></t:ToRecipients><t:IsRead>false</t:IsRead><t:ExtendedProperty><t:ExtendedFieldURI PropertyTag="0x1090" PropertyType="Integer"/><t:Value>2</t:Value></t:ExtendedProperty></t:Message></t:Create><t:Delete><t:ItemId Id="BBB="/></t:Delete></m:Changes></m:SyncFolderItemsResponseMessage></m:ResponseMessages></m:SyncFolderItemsResponse></s:Body></s:Envelope>"#;
         let root = parse_tree(xml);
@@ -1086,6 +1546,60 @@ mod tests {
         assert_eq!(m.received_at, "2026-12-10T03:04:05Z");
         assert_eq!(m.mailbox_ids, vec!["F1".to_string()]);
         assert_eq!(ch.child("Delete").unwrap().child("ItemId").unwrap().attr("Id"), Some("BBB="));
+    }
+
+    #[test]
+    fn pembatas_pencarian() {
+        use crate::search::SearchFilter;
+        let q = |f: SearchFilter| search_query(&f, false);
+        let one = |xml: &str| Some((format!("<m:Restriction>{xml}</m:Restriction>"), String::new()));
+        let cmp = |op: &str, field: &str, v: &str| format!(r#"<t:{op}>{field}<t:FieldURIOrConstant><t:Constant Value="{v}"/></t:FieldURIOrConstant></t:{op}>"#);
+        let has = |field: &str, v: &str| format!(r#"<t:Contains ContainmentMode="Substring" ContainmentComparison="IgnoreCase">{field}<t:Constant Value="{v}"/></t:Contains>"#);
+        let uri = |v: &str| format!(r#"<t:FieldURI FieldURI="{v}"/>"#);
+        let tag = |v: &str| format!(r#"<t:ExtendedFieldURI PropertyTag="{v}" PropertyType="String"/>"#);
+        // Isian tidak bisa menyelipkan XML lain.
+        let f = SearchFilter { subject: Some("a\r\n\"/><b>&'".into()), ..Default::default() };
+        assert_eq!(q(f), one(&has(&uri("item:Subject"), "a  &quot;/&gt;&lt;b&gt;&amp;&apos;")));
+        let from = |v: &str| format!("{}{}{}", has(&uri("message:From"), v), has(&tag("0x0042"), v), has(&tag("0x5D02"), v));
+        let to = |v: &str| format!("{}{}", has(&tag("0x0E04"), v), has(&tag("0x0E03"), v));
+        assert_eq!(q(SearchFilter { from: Some("budi".into()), ..Default::default() }), one(&format!("<t:Or>{}</t:Or>", from("budi"))));
+        assert_eq!(q(SearchFilter { to: Some("ani".into()), ..Default::default() }), one(&format!("<t:Or>{}</t:Or>", to("ani"))));
+        // Tiap kata harus ada, di bagian mana pun.
+        let word = |v: &str| format!("<t:Or>{}{}{}{}</t:Or>", has(&uri("item:Subject"), v), has(&uri("item:Body"), v), from(v), to(v));
+        assert_eq!(q(SearchFilter { text: "rapat  <idé>".into(), ..Default::default() }), one(&format!("<t:And>{}{}</t:And>", word("rapat"), word("&lt;idé&gt;"))));
+        assert_eq!(q(SearchFilter { has_attachment: true, ..Default::default() }), one(&cmp("IsEqualTo", &uri("item:HasAttachments"), "true")));
+        assert_eq!(q(SearchFilter { unread: true, ..Default::default() }), one(&cmp("IsEqualTo", &uri("message:IsRead"), "false")));
+        assert_eq!(q(SearchFilter { flagged: true, ..Default::default() }), one(&cmp("IsEqualTo", r#"<t:ExtendedFieldURI PropertyTag="0x1090" PropertyType="Integer"/>"#, "2")));
+        assert_eq!(q(SearchFilter { after: Some("2026-11-01".into()), ..Default::default() }), one(&cmp("IsGreaterThanOrEqualTo", &uri("item:DateTimeReceived"), "2026-11-01T00:00:00Z")));
+        assert_eq!(q(SearchFilter { before: Some("2026-12-09".into()), ..Default::default() }), one(&cmp("IsLessThan", &uri("item:DateTimeReceived"), "2026-12-09T00:00:00Z")));
+        assert_eq!(q(SearchFilter { min_size_kb: Some(2), ..Default::default() }), one(&cmp("IsGreaterThanOrEqualTo", &uri("item:Size"), "2048")));
+        assert_eq!(q(SearchFilter::default()), None);
+        assert_eq!(q(SearchFilter { before: Some("besok\"/>".into()), ..Default::default() }), None);
+        assert_eq!(q(SearchFilter { text: "rapat".into(), label: Some("proyek".into()), ..Default::default() }), None);
+    }
+
+    #[test]
+    fn pencarian_untuk_server_tanpa_pembatas_isi() {
+        use crate::search::SearchFilter;
+        let q = |text: &str| search_query(&SearchFilter { text: text.into(), ..Default::default() }, true).map(|q| q.1);
+        assert_eq!(q("Rapat OR idé").as_deref(), Some("<m:QueryString>rapat or idé</m:QueryString>"));
+        assert_eq!(q(r#"subject:x a"b -c & <d>"#).as_deref(), Some("<m:QueryString>&quot;subject:x&quot; &quot;a b&quot; &quot;-c&quot; &quot;&lt;d&gt;&quot;</m:QueryString>"));
+        assert_eq!(q("( &"), None);
+        let (r, s) = search_query(&SearchFilter { text: "rapat".into(), from: Some("budi".into()), to: Some("ani".into()), ..Default::default() }, true).unwrap();
+        assert!(!r.contains("ExtendedFieldURI") && !r.contains("item:Body") && r.contains("message:From") && r.contains("message:CcRecipients"), "{r}");
+        assert_eq!(s, "<m:QueryString>rapat</m:QueryString>");
+    }
+
+    #[test]
+    fn hasil_pencarian_per_folder() {
+        let body = search_body(&("<r/>".into(), "<q/>".into()), &["F&1".into(), "F2".into()]);
+        // Urutan elemen ditentukan skema EWS.
+        let at = |v: &str| body.find(v).unwrap_or_else(|| panic!("{v}: {body}"));
+        assert!(at("<m:IndexedPageItemView") < at("<r/>") && at("<r/>") < at("<m:SortOrder>") && at("</m:SortOrder>") < at(r#"<t:FolderId Id="F&amp;1"/><t:FolderId Id="F2"/>"#) && at("</m:ParentFolderIds>") < at("<q/>"));
+        let xml = r#"<r><FindItemResponseMessage ResponseClass="Success"><RootFolder><Items><Message><ItemId Id="a"/><DateTimeReceived>2026-01-02T00:00:00Z</DateTimeReceived></Message><MeetingRequest><ItemId Id="b"/><DateTimeReceived>2026-01-01T00:00:00Z</DateTimeReceived></MeetingRequest></Items></RootFolder></FindItemResponseMessage><FindItemResponseMessage ResponseClass="Error"><MessageText>Tidak boleh</MessageText><ResponseCode>ErrorAccessDenied</ResponseCode></FindItemResponseMessage><FindItemResponseMessage ResponseClass="Success"><RootFolder><Items/></RootFolder></FindItemResponseMessage></r>"#;
+        let hits = search_hits(&parse_tree(xml), &["F1".into(), "F2".into(), "F3".into()]);
+        let hit = |at: &str, id: &str| (at.to_string(), "F1".to_string(), id.to_string());
+        assert_eq!(hits, [Ok(vec![hit("2026-01-02T00:00:00Z", "a"), hit("2026-01-01T00:00:00Z", "b")]), Err(("ErrorAccessDenied".into(), "Tidak boleh".into())), Ok(vec![])]);
     }
 
     #[test]

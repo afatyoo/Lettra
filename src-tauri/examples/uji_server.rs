@@ -2,7 +2,7 @@
 //! otomatis, dan penjaga berhenti berlangganan.
 //! Jalankan: set -a; . ../dev/secrets.local; set +a; cargo run --example uji_server
 use base64::{engine::general_purpose::STANDARD, Engine};
-use lettra_lib::{jmap::Session, mail_remote as m, ops, store::Store, sync, vacation::Vacation};
+use lettra_lib::{jmap::Session, mail_remote as m, ops, outbox, store::Store, sync, vacation::Vacation};
 use serde_json::json;
 use std::sync::Mutex;
 
@@ -20,7 +20,7 @@ async fn kirim(s: &Session, db: &Mutex<Store>, user: &str, judul: &str) {
         ..Default::default()
     };
     db.lock().unwrap().push_op("send", &serde_json::to_value(&out).unwrap()).unwrap();
-    ops::flush(s, db).await.expect("flush kirim");
+    assert!(outbox::run_due(db, |op| async move { ops::execute(s, db, &op).await }).await.1.is_none());
 }
 
 async fn ids_judul(s: &Session, judul: &str) -> Vec<String> {
@@ -68,11 +68,11 @@ async fn main() {
     let ids = ids_judul(&s, &judul).await;
     h.cek("dua email uji tiba (Inbox + salinan Terkirim = 4)", ids.len() == 4, ids.len());
     pindah(&s, &ids, &fid).await;
-    let n = m::mark_folder_read(&s, &fid).await;
+    let n = m::mark_folder_read(&s, &fid, &Default::default()).await;
     h.cek("jumlah yang ditandai = 2", n.as_ref().map(|x| *x == 2).unwrap_or(false), format!("{n:?}"));
     let belum = m::folder_ids(&s, json!({ "operator": "AND", "conditions": [{ "inMailbox": fid }, { "notKeyword": "$seen" }] })).await.unwrap();
     h.cek("tidak ada yang belum dibaca di folder itu", belum.is_empty(), belum.len());
-    let lagi = m::mark_folder_read(&s, &fid).await;
+    let lagi = m::mark_folder_read(&s, &fid, &Default::default()).await;
     h.cek("menandai ulang folder yang sudah dibaca = 0", lagi.as_ref().map(|x| *x == 0).unwrap_or(false), format!("{lagi:?}"));
 
     println!("== Hapus folder");

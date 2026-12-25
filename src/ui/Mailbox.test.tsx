@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { demoBackend } from "../data/backend";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { demoBackend, type AccountInfo, type Backend, type Email } from "../data/backend";
 import { Mailbox } from "./Mailbox";
 
 async function buka() {
@@ -40,6 +40,30 @@ describe("Mailbox, pintasan keyboard", () => {
     expect(await screen.findByRole("dialog", { name: "Email baru" })).toBeTruthy();
   });
 
+  it("notifikasi membuka emailnya, dan berpindah akun dulu bila perlu", async () => {
+    const backend = demoBackend();
+    type Buka = NonNullable<Backend["subscribeDesktop"]> extends (h: infer H) => unknown ? H : never;
+    let h: Buka | undefined;
+    backend.subscribeDesktop = (x) => { h = x; return () => {}; };
+    const pindah = vi.fn(async (email: string) => ({ email }) as AccountInfo);
+    backend.switchAccount = pindah;
+    const onAccount = vi.fn();
+    const { unmount } = render(<Mailbox backend={backend} onAccount={onAccount} />);
+    await screen.findByText("Penawaran proyek migrasi email");
+    const email = (await backend.searchAdvanced({ text: "penawaran" }))[0];
+    const target = { id: email.id, mailboxId: email.mailboxIds[0] };
+
+    h!.onOpenEmail({ account: "lain@contoh.id", ...target });
+    await waitFor(() => expect(onAccount).toHaveBeenCalledWith({ email: "lain@contoh.id" }));
+    expect(document.querySelector(".card.selected")).toBeNull();
+    unmount();
+
+    const lain = demoBackend();
+    Object.defineProperty(lain, "account", { value: "lain@contoh.id" });
+    render(<Mailbox backend={lain} onAccount={() => {}} />);
+    await waitFor(() => expect(document.querySelector(".card.selected")?.textContent).toContain("Penawaran proyek migrasi email"));
+  });
+
   it("mailto dari OS mengisi alamat, subjek, dan isi", async () => {
     const backend = demoBackend();
     const tangkap: { onMailto?: (d: { to: string; cc: string; bcc: string; subject: string; body: string }) => void } = {};
@@ -53,7 +77,53 @@ describe("Mailbox, pintasan keyboard", () => {
     tangkap.onMailto?.({ to: "a@b.test", cc: "", bcc: "", subject: "Halo", body: "baris satu\nbaris dua" });
     const dialog = await screen.findByRole("dialog", { name: "Email baru" });
     await waitFor(() => expect(dialog.querySelector(".editor")?.innerHTML).toContain("baris satu<br>baris dua"));
-    expect((screen.getByLabelText("Kepada") as HTMLInputElement).value).toBe("a@b.test");
+    expect(screen.getByRole("button", { name: "Hapus a@b.test" })).toBeTruthy();
+  });
+});
+
+describe("Mailbox, pencarian akun IMAP", () => {
+  async function cari(searchServer: () => Promise<Email[] | null>) {
+    const backend = demoBackend();
+    const caps = await backend.capabilities();
+    backend.capabilities = async () => ({ ...caps, calendarInvites: false });
+    backend.searchServer = vi.fn(searchServer);
+    render(<Mailbox backend={backend} onAccount={() => {}} />);
+    await screen.findByText("Penawaran proyek migrasi email");
+    const contoh = (await backend.searchAdvanced({ text: "penawaran" }))[0];
+    fireEvent.change(document.querySelector("#search")!, { target: { value: "penawaran" } });
+    return { backend, contoh };
+  }
+
+  it("menambahkan email lama dari server tanpa menggandakan yang sudah tampil", async () => {
+    let jawab: (list: Email[]) => void = () => {};
+    const { contoh, backend } = await cari(() => new Promise((ok) => { jawab = ok; }));
+    await screen.findByText("Mencari juga di server…");
+    await waitFor(() => expect(backend.searchServer).toHaveBeenCalledTimes(1));
+    jawab([contoh, { ...contoh, id: "lama", threadId: "lama", subject: "Arsip tahun 2020", receivedAt: "2020-01-01T00:00:00Z" }]);
+    await screen.findByText("Arsip tahun 2020");
+    expect(screen.queryByText("Mencari juga di server…")).toBeNull();
+    expect(document.querySelectorAll(".list-scroll .card")).toHaveLength(2);
+    // Di luar kolom daftar, baris ini menjadi sel grid baru dan menggeser seluruh tata letak.
+    expect(screen.getByRole("button", { name: "Simpan pencarian" }).closest(".list")).toBeTruthy();
+  });
+
+  it("server gagal: hasil dari komputer ini tetap tampil dengan penjelasan", async () => {
+    await cari(async () => { throw "Tidak tersambung"; });
+    await screen.findByText(/Pencarian di server gagal/);
+    expect(within(screen.getByLabelText("Daftar email")).getByText("Penawaran proyek migrasi email")).toBeTruthy();
+    expect(screen.queryByText("Mencari juga di server…")).toBeNull();
+  });
+});
+
+describe("Mailbox, pencarian akun Exchange, JMAP, dan POP3", () => {
+  it.each([["ews://mail.contoh.test:443", true], ["https://mail.contoh.test", false], ["pop://mail.contoh.test:995", false]])("%s: keterangan pencarian server tampil: %s", async (server, tampil) => {
+    const backend = { ...demoBackend(), server };
+    backend.searchServer = vi.fn(() => new Promise<Email[] | null>(() => {}));
+    render(<Mailbox backend={backend} onAccount={() => {}} />);
+    await screen.findByText("Penawaran proyek migrasi email");
+    fireEvent.change(document.querySelector("#search")!, { target: { value: "penawaran" } });
+    await waitFor(() => expect(backend.searchServer).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText("Mencari juga di server…") !== null).toBe(tampil);
   });
 });
 
@@ -75,5 +145,94 @@ describe("Mailbox, subfolder folder sistem", () => {
     expect(billing).toBeTruthy();
     expect(iBill).toBe(iInbox + 1);
     expect(iImpor).toBeGreaterThan(iBill);
+  });
+});
+
+describe("Mailbox, ubah dan hapus label", () => {
+  async function bukaLabel() {
+    const backend = demoBackend();
+    const contoh = (await backend.searchAdvanced({ text: "penawaran" }))[0];
+    await backend.labelApply([contoh.id], "proyek", true);
+    render(<Mailbox backend={backend} onAccount={() => {}} />);
+    await waitFor(() => expect(document.querySelector(".pill")?.textContent).toBe("Proyek"));
+    return backend;
+  }
+  async function bukaFormulir() {
+    fireEvent.click(await screen.findByRole("button", { name: "Menu label Proyek" }));
+    fireEvent.click(screen.getByText("Ubah nama dan warna"));
+    return screen.getByLabelText("Nama label") as HTMLInputElement;
+  }
+
+  it("nama dan warna baru langsung tampil di sidebar, daftar email, judul, dan filter", async () => {
+    const backend = await bukaLabel();
+    const rename = vi.spyOn(backend, "labelRename");
+    fireEvent.click(document.querySelector(".label-row .nav-item")!);
+    await waitFor(() => expect(document.querySelector(".label-row .active")).not.toBeNull());
+    const input = await bukaFormulir();
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: "Klien A" } });
+    fireEvent.click(screen.getByRole("button", { name: "Warna #2f9e6e" }));
+    fireEvent.keyDown(input, { key: "Enter" });
+    const menu = await screen.findByRole("button", { name: "Menu label Klien A" });
+    expect(document.activeElement).toBe(menu);
+    expect(rename).toHaveBeenCalledWith("proyek", "Klien A", "#2f9e6e");
+    expect(document.querySelector(".label-row .nav-item")?.textContent?.trim()).toBe("Klien A");
+    expect(screen.getByRole("heading", { name: "Klien A" })).toBeTruthy();
+    fireEvent.click(screen.getByTitle("Kotak Masuk"));
+    await waitFor(() => expect(document.querySelector(".pill")?.textContent).toBe("Klien A"));
+    expect((document.querySelector(".pill") as HTMLElement).style.background).toBe("rgb(47, 158, 110)");
+    fireEvent.change(document.querySelector("#search")!, { target: { value: "label:proyek" } });
+    expect(await screen.findByText("Label Klien A")).toBeTruthy();
+  });
+
+  it("nama kosong atau sudah dipakai: pesan tampil dan ketikan tetap ada, Escape membatalkan", async () => {
+    await bukaLabel();
+    const input = await bukaFormulir();
+    fireEvent.change(input, { target: { value: " " } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByRole("alert").textContent).toBe("Nama label harus diisi");
+    fireEvent.change(input, { target: { value: "penting" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Label ini sudah ada"));
+    expect(input.value).toBe("penting");
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByLabelText("Nama label")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Menu label Proyek" }));
+  });
+
+  it("hapus label minta konfirmasi, dan kegagalan tampil di barisnya", async () => {
+    const backend = await bukaLabel();
+    const hapus = vi.spyOn(backend, "labelDelete").mockRejectedValueOnce("Tidak tersambung");
+    fireEvent.click(screen.getByRole("button", { name: "Menu label Proyek" }));
+    fireEvent.click(screen.getByText("Hapus", { selector: ".label-row .link" }));
+    expect(hapus).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Ya, hapus" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Tidak tersambung"));
+    fireEvent.click(screen.getByRole("button", { name: "Ya, hapus" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Menu label Proyek" })).toBeNull());
+  });
+
+  it("menghapus label yang sedang dibuka kembali ke Kotak Masuk", async () => {
+    await bukaLabel();
+    fireEvent.click(document.querySelector(".label-row .nav-item")!);
+    fireEvent.click(screen.getByRole("button", { name: "Menu label Proyek" }));
+    fireEvent.click(screen.getByText("Hapus", { selector: ".label-row .link" }));
+    fireEvent.click(screen.getByRole("button", { name: "Ya, hapus" }));
+    await waitFor(() => expect(screen.getByTitle("Kotak Masuk").className).toContain("active"));
+  });
+});
+
+describe("Mailbox, jendela sempit", () => {
+  const lebar = (n: number) => { window.innerWidth = n; fireEvent(window, new Event("resize")); };
+  afterEach(() => { window.innerWidth = 1280; });
+
+  it("sidebar menciut sendiri, bisa dilebarkan, dan kembali saat jendela lebar", async () => {
+    await buka();
+    expect(screen.getByRole("button", { name: "Ciutkan sidebar" })).toBeTruthy();
+    lebar(900);
+    fireEvent.click(await screen.findByRole("button", { name: "Lebarkan sidebar" }));
+    expect(await screen.findByRole("button", { name: "Ciutkan sidebar" })).toBeTruthy();
+    lebar(1280);
+    await waitFor(() => expect(document.querySelector(".app.collapsed")).toBeNull());
   });
 });

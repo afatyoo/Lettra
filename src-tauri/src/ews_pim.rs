@@ -644,13 +644,7 @@ fn event_updates(input: &EventInput) -> Result<String, Error> {
         u.push_str(&zone_updates(windows_zone_for(input, machine_zone().as_deref())));
     }
     u.push_str(&recurrence);
-    // Antrean dari versi lama (None) tidak tahu apakah pengingatnya diubah.
-    if input.alert_changed == Some(true) {
-        u.push_str(&set_field("item:ReminderIsSet", &format!("<t:ReminderIsSet>{}</t:ReminderIsSet>", input.alert_minutes.is_some())));
-        if let Some(m) = input.alert_minutes {
-            u.push_str(&set_field("item:ReminderMinutesBeforeStart", &format!("<t:ReminderMinutesBeforeStart>{m}</t:ReminderMinutesBeforeStart>")));
-        }
-    }
+    u.push_str(&reminder_updates(input));
     u.push_str(&attendee_updates(input)?);
     Ok(u)
 }
@@ -662,6 +656,91 @@ fn send_mode(input: &EventInput) -> &'static str {
         crate::calendar::Notify::Changed => "SendToChangedAndSaveCopy",
         crate::calendar::Notify::None => "SendToNone",
     }
+}
+
+/// Induk seri, ditunjuk lewat salah satu kejadiannya.
+fn master_id(occurrence: &str) -> String {
+    format!(r#"<t:RecurringMasterItemId OccurrenceId="{}"/>"#, esc(occurrence))
+}
+
+/// Perubahan untuk induk seri. Hanya yang diubah yang ditulis: form dibuka dari satu kejadian, yang bisa punya
+/// judul dan tempat sendiri. Jam dan tanggal tidak pernah ikut, karena itu membuang semua pengecualian.
+fn series_updates(input: &EventInput) -> Result<String, Error> {
+    if input.description_changed && !input.description_loaded {
+        return Err(Error::Rejected("Deskripsi acara belum dimuat dari Exchange. Sinkronkan dulu, lalu ubah lagi".into()));
+    }
+    let mut u = String::new();
+    if input.title_changed {
+        u.push_str(&set_field("item:Subject", &format!("<t:Subject>{}</t:Subject>", esc(input.title.trim()))));
+    }
+    if input.description_changed {
+        u.push_str(&set_field("item:Body", &format!(r#"<t:Body BodyType="Text">{}</t:Body>"#, esc(input.description.trim()))));
+    }
+    if input.location_changed {
+        u.push_str(&set_field("calendar:Location", &format!("<t:Location>{}</t:Location>", esc(input.location.trim()))));
+    }
+    u.push_str(&reminder_updates(input));
+    Ok(u)
+}
+
+/// Pengingat, hanya bila diubah. Antrean dari versi lama (None) tidak mencatatnya.
+fn reminder_updates(input: &EventInput) -> String {
+    if input.alert_changed != Some(true) {
+        return String::new();
+    }
+    let mut u = set_field("item:ReminderIsSet", &format!("<t:ReminderIsSet>{}</t:ReminderIsSet>", input.alert_minutes.is_some()));
+    if let Some(m) = input.alert_minutes {
+        u.push_str(&set_field("item:ReminderMinutesBeforeStart", &format!("<t:ReminderMinutesBeforeStart>{m}</t:ReminderMinutesBeforeStart>")));
+    }
+    u
+}
+
+async fn save_series(ews: &Ews, id: &str, input: &EventInput) -> Result<(), Error> {
+    let u = series_updates(input)?;
+    if u.is_empty() {
+        return Ok(());
+    }
+    let tell = if input.tell_people && input.location_changed { "SendToAllAndSaveCopy" } else { "SendToNone" };
+    let body = format!(
+        r#"<m:UpdateItem ConflictResolution="AlwaysOverwrite" SendMeetingInvitationsOrCancellations="{tell}"><m:ItemChanges><t:ItemChange>{}<t:Updates>{u}</t:Updates></t:ItemChange></m:ItemChanges></m:UpdateItem>"#,
+        master_id(id)
+    );
+    ews.tree(&body).await.map(|_| ())
+}
+
+/// Kejadian lain dari seri yang sama di cache.
+fn siblings(st: &crate::store::Store, id: &str) -> Result<Vec<Event>, String> {
+    let Some(one) = st.event(id)? else { return Ok(Vec::new()) };
+    if one.uid.is_empty() || !one.series_part {
+        return Ok(vec![one]);
+    }
+    Ok(st.events()?.into_iter().filter(|e| e.series_part && e.uid == one.uid).collect())
+}
+
+/// Terapkan perubahan seluruh seri di cache.
+pub fn apply_series(st: &mut crate::store::Store, id: &str, p: &serde_json::Value) -> Result<(), String> {
+    let input: EventInput = serde_json::from_value(p.clone()).map_err(|e| e.to_string())?;
+    let mut list = siblings(st, id)?;
+    for e in &mut list {
+        if input.title_changed {
+            e.title = input.title.trim().to_string();
+        }
+        if input.location_changed {
+            e.location = input.location.trim().to_string();
+        }
+        if input.description_changed {
+            e.description = input.description.trim().to_string();
+        }
+        if input.alert_changed == Some(true) {
+            e.alerts = input.alert_minutes.map(|m| Alert { id: "r".into(), offset_seconds: -i64::from(m) * 60, absolute: None }).into_iter().collect();
+        }
+    }
+    st.upsert_events(&list)
+}
+
+pub fn hide_series(st: &mut crate::store::Store, id: &str) -> Result<(), String> {
+    let ids: Vec<String> = siblings(st, id)?.into_iter().map(|e| e.id).collect();
+    st.delete_events(&ids)
 }
 
 async fn save_event(ews: &Ews, input: &EventInput) -> Result<(), Error> {
@@ -686,6 +765,7 @@ async fn save_event(ews: &Ews, input: &EventInput) -> Result<(), Error> {
             }
             Ok(())
         }
+        Some(id) if input.whole_series => save_series(ews, id, input).await,
         Some(id) => {
             let u = event_updates(input)?;
             let changed = send_mode(input);
@@ -701,8 +781,12 @@ async fn save_event(ews: &Ews, input: &EventInput) -> Result<(), Error> {
 /// Hapus ke Deleted Items (bisa dipulihkan dari Outlook/webmail).
 /// `cancel` hanya untuk acara: siapa yang dikirimi pembatalan.
 async fn delete(ews: &Ews, id: &str, cancel: Option<&str>) -> Result<(), Error> {
+    erase(ews, &format!(r#"<t:ItemId Id="{}"/>"#, esc(id)), cancel).await
+}
+
+async fn erase(ews: &Ews, target: &str, cancel: Option<&str>) -> Result<(), Error> {
     let extra = cancel.map(|c| format!(r#" SendMeetingCancellations="{c}""#)).unwrap_or_default();
-    let body = format!(r#"<m:DeleteItem DeleteType="MoveToDeletedItems"{extra}><m:ItemIds><t:ItemId Id="{}"/></m:ItemIds></m:DeleteItem>"#, esc(id));
+    let body = format!(r#"<m:DeleteItem DeleteType="MoveToDeletedItems"{extra}><m:ItemIds>{target}</m:ItemIds></m:DeleteItem>"#);
     match ews.tree(&body).await {
         Ok(_) => Ok(()),
         Err(Error::Rejected(m)) if m.contains("ErrorItemNotFound") || m.to_ascii_lowercase().contains("not found") => Ok(()),
@@ -736,7 +820,11 @@ pub async fn execute(ews: &Ews, op: &crate::store::Op) -> Result<(), Error> {
         }
         "event_delete" => {
             let tell = op.payload["notify"].as_bool().unwrap_or(false);
-            delete(ews, id, Some(if tell { "SendToAllAndSaveCopy" } else { "SendToNone" })).await
+            let cancel = Some(if tell { "SendToAllAndSaveCopy" } else { "SendToNone" });
+            if op.payload["series"] == true {
+                return erase(ews, &master_id(id), cancel).await;
+            }
+            delete(ews, id, cancel).await
         },
         other => Err(Error::Rejected(format!("Aksi tidak dikenal: {other}"))),
     }

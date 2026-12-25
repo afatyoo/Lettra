@@ -27,10 +27,11 @@ export function groupLabel(iso: string): string {
   return t("Lebih lama");
 }
 
-export function shortTime(iso: string): string {
+/** `grouped`: tampil di bawah judul "Kemarin", jadi harinya tidak perlu diulang. */
+export function shortTime(iso: string, grouped = false): string {
   const d = new Date(iso);
   const diff = dayDiff(d);
-  if (diff === 0) return d.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+  if (diff === 0 || (grouped && diff === 1)) return d.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
   if (diff < 7) return d.toLocaleDateString(locale(), { weekday: "short", hour: "2-digit", minute: "2-digit" });
   return d.toLocaleDateString(locale(), { day: "numeric", month: "short" });
 }

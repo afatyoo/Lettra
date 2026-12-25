@@ -1,7 +1,7 @@
 //! Uji aturan Sieve dan kuota ke Stalwart lokal: simpan aturan, skrip aktif, email benar-benar terfilter.
-//! Jalankan: set -a; . dev/secrets.local; set +a; cargo run --example uji_sieve
+//! Jalankan: set -a; . ../dev/secrets.local; set +a; cargo run --example uji_sieve
 use base64::{engine::general_purpose::STANDARD, Engine};
-use lettra_lib::{jmap::Session, ops, quota, sieve, sieve_remote, store::Store, sync};
+use lettra_lib::{jmap::Session, ops, outbox, quota, sieve, sieve_remote, store::Store, sync};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
@@ -23,7 +23,15 @@ async fn kirim(s: &Session, db: &Mutex<Store>, user: &str, judul: &str) {
         ..Default::default()
     };
     db.lock().unwrap().push_op("send", &serde_json::to_value(&out).unwrap()).unwrap();
-    ops::flush(s, db).await.expect("flush kirim");
+    assert!(outbox::run_due(db, |op| async move { ops::execute(s, db, &op).await }).await.1.is_none());
+}
+
+async fn blokir(s: &Session, email: &str, folders: &[String], junk: &str) -> Result<(), String> {
+    let mut rules = sieve_remote::load(s).await?.rules;
+    if !sieve::sudah_diblokir(&rules, email) {
+        rules.push(sieve::block_rule(email, Some(junk)));
+    }
+    sieve_remote::save(s, &rules, folders, false).await
 }
 
 async fn cari(s: &Session, mailbox: &str, judul: &str) -> Vec<Value> {
@@ -80,11 +88,11 @@ async fn main() {
     h.cek("email BACAUJI tiba di Inbox sudah ditandai dibaca", terbaca.first().map(|m| m["keywords"]["$seen"] == json!(true)).unwrap_or(false), format!("{terbaca:?}"));
 
     println!("== Blokir pengirim");
-    let b = sieve_remote::block_sender(&s, "spam@contoh.test", &nama_folder, Some(&junk.name)).await;
+    let b = blokir(&s, "spam@contoh.test", &nama_folder, &junk.name).await;
     h.cek("blokir pengirim menambah satu aturan", b.is_ok(), format!("{b:?}"));
     let setelah = sieve_remote::load(&s).await.unwrap();
     h.cek("aturan blokir ada (3 aturan) dan menuju Junk", setelah.rules.len() == 3 && sieve::sudah_diblokir(&setelah.rules, "SPAM@contoh.test"), format!("{}", setelah.rules.len()));
-    let lagi = sieve_remote::block_sender(&s, "spam@contoh.test", &nama_folder, Some(&junk.name)).await;
+    let lagi = blokir(&s, "spam@contoh.test", &nama_folder, &junk.name).await;
     let sesudah = sieve_remote::load(&s).await.unwrap();
     h.cek("memblokir dua kali tidak menggandakan aturan", lagi.is_ok() && sesudah.rules.len() == 3, format!("{lagi:?} {}", sesudah.rules.len()));
 
@@ -110,8 +118,6 @@ async fn main() {
     let asing_id = asing["created"]["y"]["id"].as_str().unwrap_or_default().to_string();
     let st = sieve_remote::load(&s).await.unwrap();
     h.cek("skrip tanpa penanda Lettra: tidak bisa disunting dan tampil mentah", !st.editable && st.raw.as_deref().map(|r| r.contains("fileinto")).unwrap_or(false), format!("{st:?}"));
-    let blok = sieve_remote::block_sender(&s, "x@contoh.test", &nama_folder, None).await;
-    h.cek("blokir pengirim ditolak untuk skrip asing, isinya utuh", blok.is_err(), format!("{blok:?}"));
 
     println!("== Kuota");
     let q = s.call("Quota/get", json!({ "ids": null })).await;

@@ -26,7 +26,7 @@ Lettra memakai client publik (tanpa secret) dengan nilai berikut.
 | Jenis | Publik, tanpa client secret |
 | Grant | Authorization code dan refresh token |
 | Redirect URI | `http://127.0.0.1/callback` |
-| Scope | `mail` (`urn:ietf:params:oauth:scope:mail`) |
+| Scope | `mail` (`urn:ietf:params:oauth:scope:mail`), ditambah `contacts` dan `calendars` kalau server menyediakannya |
 
 Redirect memakai alamat loopback karena aplikasi membuka port acak di komputer pengguna untuk menerima hasil login. Stalwart mencocokkan port apa pun untuk alamat loopback, jadi cukup satu entri tanpa port.
 
@@ -41,6 +41,8 @@ stalwart-cli --url https://mail.contoh.co.id create OAuthClient --json '{
   "grantTypes": {"authorizationCode": true, "refreshToken": true}
 }'
 ```
+
+Lettra selalu meminta `mail`. Lettra juga meminta `urn:ietf:params:oauth:scope:contacts` dan `urn:ietf:params:oauth:scope:calendars` kalau server mencantumkannya di `scopes_supported`. Kalau begitu, izinkan juga dua scope itu untuk client ini. Tanpa itu, kontak dan kalender tidak muncul.
 
 ### Lewat WebUI
 
@@ -108,11 +110,12 @@ Hasil SRV tetap wajib HTTPS. Target `.` (layanan dinonaktifkan) diabaikan.
 | "Server tidak bisa dihubungi" | Hostname tidak terjangkau, atau sertifikat tidak dipercaya | Pasang sertifikat dari CA publik, periksa DNS |
 | Login berhasil tapi kotak masuk gagal | Scope `mail` tidak diberikan | Tambahkan scope di OAuth client |
 | Login berakhir setelah beberapa waktu | Refresh token kedaluwarsa atau dicabut | Masuk lagi. Atur masa berlaku refresh token di OIDC provider |
-| Email baru tidak muncul otomatis | Push (EventSource) diblokir proxy | Nonaktifkan buffering untuk `/jmap/eventsource`. Lettra tetap sinkron tiap 5 menit |
+| Kontak atau Kalender tidak ada | Server tidak menyediakan JMAP Contacts dan Calendars, atau scope itu tidak diberikan | Tambahkan scope `contacts` dan `calendars` di OAuth client, lalu keluar dan masuk lagi |
+| Email baru tidak muncul otomatis | Push (EventSource) diblokir proxy | Nonaktifkan buffering untuk `/jmap/eventsource`. Lettra tetap mencari email baru sekitar semenit sekali |
 | Lampiran atau email besar gagal | Batas ukuran di server atau reverse proxy | Naikkan batas unggah di reverse proxy |
 
 ## Catatan keamanan
 
-* Token tidak pernah masuk ke tampilan aplikasi. Refresh token disimpan di Keychain (macOS) atau Credential Manager (Windows).
+* Token tidak pernah masuk ke tampilan aplikasi. Refresh token disimpan di Keychain (macOS), Credential Manager (Windows), atau Secret Service (Linux).
 * Setiap perangkat meminta persetujuan sendiri. Pengguna bisa mencabut akses dari daftar OAuth grants di server.
 * Rotasi refresh token didukung: Lettra menyimpan token baru tiap kali menukar.

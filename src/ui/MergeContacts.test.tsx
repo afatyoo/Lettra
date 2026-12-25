@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { Backend, Contact } from "../data/backend";
 import { MergeContacts } from "./MergeContacts";
 
-const c = (id: string, name: string): Contact => ({ id, name, emails: [{ value: `${id}@x.test` }], phones: [], organization: "", addressBookId: "b" });
+const c = (id: string, name: string): Contact => ({ id, name, emails: [{ value: `${id}@x.test` }], phones: [], organization: "" });
 
 describe("MergeContacts", () => {
   it("memilih utama lalu gabung dua langkah", async () => {

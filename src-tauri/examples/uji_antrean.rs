@@ -1,5 +1,5 @@
 //! Uji antrean offline ke Stalwart lokal: peringkasan, email yang dihapus di server, pesan konflik.
-//! Jalankan: set -a; . dev/secrets.local; set +a; cargo run --example uji_antrean
+//! Jalankan: set -a; . ../dev/secrets.local; set +a; cargo run --example uji_antrean
 use base64::{engine::general_purpose::STANDARD, Engine};
 use lettra_lib::{jmap::Session, ops, store::Store, sync};
 use serde_json::{json, Value};

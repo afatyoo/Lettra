@@ -20,6 +20,12 @@ describe("mentionsAttachment", () => {
     expect(mentionsAttachment(teks)).toBe(false);
   });
 
+  it("mengabaikan baris kutipan bahasa Inggris", () => {
+    const quoted = "Thanks\n\nOn Friday, 25 December 2026, 12:09, Budi wrote:\n\nSee the attached file";
+    expect(mentionsAttachment(quoted)).toBe(false);
+    expect(mentionsAttachment(`Attached is mine. ${quoted}`)).toBe(true);
+  });
+
   it("mengabaikan isi blockquote", () => {
     expect(mentionsAttachment("Oke<blockquote>terlampir ya</blockquote>")).toBe(false);
   });

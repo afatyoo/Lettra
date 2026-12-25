@@ -27,6 +27,10 @@ describe("shortcutAction", () => {
     expect(shortcutAction("?", false)).toEqual({ kind: "shortcuts" });
   });
 
+  it("z menunda", () => {
+    expect(shortcutAction("z", false)).toEqual({ kind: "snooze" });
+  });
+
   it("g lalu i menuju kotak masuk, tombol lain diabaikan", () => {
     expect(shortcutAction("i", true)).toEqual({ kind: "inbox" });
     expect(shortcutAction("j", true)).toEqual({ kind: "none" });

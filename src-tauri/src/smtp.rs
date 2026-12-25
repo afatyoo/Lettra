@@ -21,8 +21,15 @@ fn mailboxes(list: &str) -> Result<Option<Mailboxes>, Error> {
     }
     let mut out = Mailboxes::new();
     for item in list.split([',', ';']).map(str::trim).filter(|s| !s.is_empty()) {
-        let m: Mailbox = item.parse().map_err(|_| Error::Rejected(format!("Alamat tidak valid: {item}")))?;
-        out.push(m);
+        let wrong = |_| Error::Rejected(format!("Alamat tidak valid: {item}"));
+        // Nama dipisah sendiri: nama seperti "Budi (IT) @ Kantor" ditolak pembaca header, padahal alamatnya benar.
+        out.push(match item.rsplit_once('<') {
+            Some((name, email)) => {
+                let name = name.trim().trim_matches('"').trim();
+                Mailbox::new(Some(name.to_string()).filter(|n| !n.is_empty()), email.trim().trim_end_matches('>').trim().parse().map_err(wrong)?)
+            }
+            None => Mailbox::new(None, item.parse().map_err(wrong)?),
+        });
     }
     Ok(Some(out))
 }
@@ -77,6 +84,12 @@ pub fn build(from: Mailbox, o: &Outgoing, files: &[(String, String, Vec<u8>, Opt
         "low" => b = b.raw_header(raw_header("X-Priority", "5".into())),
         _ => {}
     }
+    if !o.calendar.is_empty() {
+        // RFC 6047: jenis balasannya juga ditulis di Content-Type.
+        let reply = SinglePart::builder().header(content_type("text/calendar; method=REPLY; charset=UTF-8")).body(o.calendar.clone());
+        let body = MultiPart::alternative().singlepart(SinglePart::plain(o.text.clone())).singlepart(reply);
+        return b.multipart(body).map_err(|e| Error::Rejected(format!("Email gagal disusun: {e}")));
+    }
     let (inline, attached): (Vec<_>, Vec<_>) = files.iter().partition(|f| f.3.is_some());
     let mut html_part = MultiPart::related().singlepart(SinglePart::html(o.html.clone()));
     for (_, mime, data, cid) in &inline {
@@ -124,17 +137,20 @@ pub async fn append(s: &mut ImapSession, folder: &str, flags: &str, raw: &[u8]) 
     s.append(folder, Some(flags), None, raw).await.map_err(|e| Error::Rejected(e.to_string()))
 }
 
+pub fn send_error(e: crate::mailconf::SmtpFail) -> Error {
+    if e.permanent {
+        Error::Rejected(format!("Server SMTP menolak: {}", e.message))
+    } else {
+        Error::Offline(format!("SMTP: {}", e.message))
+    }
+}
+
 /// Susun lalu kirim lewat SMTP. Mengembalikan email yang terkirim (untuk disalin ke Terkirim).
-pub async fn deliver(store: &Db, conf: &MailConf, password: &str, email: &str, o: &Outgoing, files: &[(String, String, Vec<u8>, Option<String>)]) -> Result<Message, Error> {
+pub async fn deliver(store: &Db, conf: &MailConf, password: &str, email: &str, o: &Outgoing, files: &[(String, String, Vec<u8>, Option<String>)]) -> Result<Vec<u8>, Error> {
     let message = build(sender(store, email)?, o, files)?;
-    crate::mailconf::smtp_send(&conf.smtp, password, &message).await.map_err(|e| {
-        if e.permanent {
-            Error::Rejected(format!("Server SMTP menolak: {}", e.message))
-        } else {
-            Error::Offline(format!("SMTP: {}", e.message))
-        }
-    })?;
-    Ok(message)
+    let raw = crate::crypt::seal::apply_global(message.formatted(), o, email)?;
+    crate::mailconf::smtp_send_raw(&conf.smtp, password, message.envelope(), &raw).await.map_err(send_error)?;
+    Ok(raw)
 }
 
 /// Lampiran yang ikut di antrean (base64). Akun POP3 tidak bisa mengambil lampiran dari server.
@@ -152,6 +168,20 @@ pub fn local_files(o: &Outgoing) -> Result<Vec<(String, String, Vec<u8>, Option<
         .collect()
 }
 
+/// `deliver` untuk email dari antrean. `None`: emailnya sudah dibuang pengguna.
+pub async fn deliver_queued(store: &Db, conf: &MailConf, password: &str, email: &str, op: &Op, o: &Outgoing, files: &[(String, String, Vec<u8>, Option<String>)]) -> Result<Option<Vec<u8>>, Error> {
+    if crate::outbox::is_scheduled(op) {
+        // Server yang tidak terjangkau dikenali sebelum email dicatat sedang dikirim, jadi tetap dicoba lagi sendiri.
+        crate::mailconf::test_smtp(&conf.smtp, password).await.map_err(|m| if m.starts_with("Login SMTP ditolak") { Error::Rejected(m) } else { Error::Offline(m) })?;
+    }
+    if !crate::outbox::begin(store, op)? {
+        return Ok(None);
+    }
+    let result = deliver(store, conf, password, email, o, files).await;
+    crate::outbox::end(store, op, &result)?;
+    result.map(Some)
+}
+
 /// Kirim satu email dari antrean.
 pub async fn send_queued(s: &mut ImapSession, store: &Db, conf: &MailConf, password: &str, op: &Op) -> Result<(), Error> {
     let o: Outgoing = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
@@ -163,10 +193,10 @@ pub async fn send_queued(s: &mut ImapSession, store: &Db, conf: &MailConf, passw
         }
     }
     let files = files(s, &o).await?;
-    let message = deliver(store, conf, password, &email, &o, &files).await?;
+    let Some(raw) = deliver_queued(store, conf, password, &email, op, &o, &files).await? else { return Ok(()) };
     // Gagal menyimpan salinan tidak membatalkan email yang sudah terkirim.
     if let Some(sent) = sent {
-        let _ = append(s, &sent, "(\\Seen)", &message.formatted()).await;
+        let _ = append(s, &sent, "(\\Seen)", &raw).await;
     }
     Ok(())
 }
@@ -231,6 +261,19 @@ mod tests {
     }
 
     #[test]
+    fn nama_dengan_tanda_baca_tetap_diterima() {
+        let list = mailboxes("Budi (IT) @ Kantor <budi@contoh.test>; \"Tim. Uji\" <uji@contoh.test>, sari@contoh.test,").unwrap().unwrap();
+        let got: Vec<_> = list.iter().map(|m| (m.name.clone().unwrap_or_default(), m.email.to_string())).collect();
+        let want = [("Budi (IT) @ Kantor", "budi@contoh.test"), ("Tim. Uji", "uji@contoh.test"), ("", "sari@contoh.test")];
+        assert_eq!(got, want.map(|(n, e)| (n.to_string(), e.to_string())));
+        assert!(mailboxes("bukan-email").is_err() && mailboxes("Budi <budi@>").is_err());
+        let mail = Message::builder().from("a@contoh.test".parse().unwrap()).mailbox(lettre::message::header::To::from(list)).body(String::new()).unwrap();
+        let raw = mail.formatted();
+        let back = crate::mime::email_from(&raw, "x", "INBOX", "", 0, vec![]);
+        assert_eq!(back.to, "Budi (IT) @ Kantor <budi@contoh.test>, Tim. Uji <uji@contoh.test>, sari@contoh.test");
+    }
+
+    #[test]
     fn email_disusun_lengkap_dan_bcc_tidak_tampil() {
         let from = Mailbox::new(Some("Budi".into()), "budi@contoh.test".parse().unwrap());
         let files = vec![
@@ -262,5 +305,60 @@ mod tests {
         o.to.clear();
         o.bcc.clear();
         assert!(matches!(build(from, &o, &[]), Err(Error::Rejected(m)) if m == "Isi dulu penerimanya"));
+    }
+
+    /// Kirim lewat antrean ke server sungguhan, port 465 dan 587, lalu periksa kotak masuk penerima dan folder Terkirim.
+    /// LETTRA_LIVE_HOST, LETTRA_LIVE_USER, LETTRA_LIVE_GUEST, LETTRA_LIVE_PASS, dan LETTRA_LIVE_CERT (IMAP) serta LETTRA_LIVE_SMTP_CERT.
+    #[tokio::test]
+    #[ignore = "butuh server sungguhan"]
+    async fn live_kirim() {
+        use crate::account::{for_test, Account};
+        use crate::mailconf::{Protocol, Security, ServerConf};
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} belum diisi"));
+        let (me, guest) = (var("LETTRA_LIVE_USER"), var("LETTRA_LIVE_GUEST"));
+        let open = |dir: &std::path::Path, user: &str, port, security| {
+            let server = |port, security, cert: &str| ServerConf { host: var("LETTRA_LIVE_HOST"), port, security, username: user.into(), pinned_cert: std::env::var(cert).ok() };
+            let mail = MailConf { protocol: Protocol::Imap, incoming: server(993, Security::Tls, "LETTRA_LIVE_CERT"), smtp: server(port, security, "LETTRA_LIVE_SMTP_CERT"), pop_delete: false, ews_url: None };
+            for_test(dir, Account { email: user.into(), server: "https://localhost".parse().unwrap(), mail: Some(mail) }, &var("LETTRA_LIVE_PASS"))
+        };
+        for (port, security) in [(465, Security::Tls), (587, Security::Starttls)] {
+            let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let (a, b) = (open(d1.path(), &me, port, security.clone()), open(d2.path(), &guest, port, security.clone()));
+            let id = format!("kirim-{port}-{}@lettra.test", chrono::Utc::now().timestamp_millis());
+            let out = Outgoing { to: guest.clone(), bcc: me.clone(), subject: format!("Uji kirim é {id}"), html: "<p>Halo</p>".into(), text: "Halo".into(), message_id: id.clone(), attachments: vec![serde_json::from_value(serde_json::json!({ "name": "a.txt", "mime": "text/plain", "data": STANDARD.encode("isi lampiran") })).unwrap()], ..Default::default() };
+            let mut payload = serde_json::to_value(&out).unwrap();
+            payload["account"] = me.clone().into();
+            let mut s = a.imap().await.unwrap();
+            crate::imap::sync(&mut s, &a.db).await.unwrap();
+            // Diantrekan dua kali, seperti pengiriman yang diulang setelah jawabannya hilang.
+            for _ in 0..2 {
+                a.db.lock().unwrap().push_op("send", &payload).unwrap();
+                let (done, stopped) = crate::outbox::send_due(&a).await;
+                assert!(stopped.is_none() && done.len() == 1 && done[0].error.is_none());
+            }
+            let sent = a.db.lock().unwrap().mailbox_by_role("sent").unwrap().unwrap().id;
+            let count = async |s: &mut ImapSession, folder: &str| {
+                s.examine(folder).await.unwrap();
+                s.uid_search(format!("HEADER Message-ID {}", crate::imap::quote(&id))).await.unwrap().into_iter().collect::<Vec<_>>()
+            };
+            assert_eq!(count(&mut s, &sent).await.len(), 1, "salinan di Terkirim");
+            let mut g = b.imap().await.unwrap();
+            let mut got = Vec::new();
+            for _ in 0..40 {
+                got = count(&mut g, "INBOX").await;
+                if !got.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            assert_eq!(got.len(), 1, "sampai tepat satu kali");
+            crate::imap::sync(&mut g, &b.db).await.unwrap();
+            let mail = b.db.lock().unwrap().emails_in("INBOX", 50).unwrap().into_iter().find(|m| m.subject == out.subject).unwrap();
+            let raw = String::from_utf8_lossy(&crate::imap::raw(&mut g, &mail.id).await.unwrap()).to_string();
+            assert!(!raw.to_lowercase().contains("\nbcc:"), "BCC bocor");
+            assert!(mail.has_attachment && raw.contains("a.txt"));
+            println!("port {port}: terkirim dan sampai");
+        }
     }
 }

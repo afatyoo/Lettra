@@ -1,31 +1,42 @@
 import { useEffect, useRef, useState } from "react";
-import { IconBell, IconDatabase, IconFileImport, IconFilter, IconInfoCircle, IconPencil, IconPlane, IconPlus, IconTrash, IconSend, IconSettings, IconShieldLock, IconUser, IconX } from "@tabler/icons-react";
+import { IconBell, IconDatabase, IconFileImport, IconFilter, IconInfoCircle, IconLock, IconPencil, IconPlane, IconPlus, IconTrash, IconSend, IconSettings, IconShieldLock, IconTemplate, IconUser, IconX } from "@tabler/icons-react";
 import type { AccountInfo, AccountSummary, Backend, Capabilities, Folder, Identity, LabelDef, QuotaInfo, Rule, SieveState, Vacation } from "../data/backend";
 import { PstImport } from "./PstImport";
+import { DEFAULT_HOLD } from "./Composer";
 import { RuleEditor } from "./RuleEditor";
 import { formatBytes } from "./format";
 import { newSignatureId, parseLibrary, SIGNATURES_KEY, signatureText, type SignatureLibrary, type SignatureUse } from "./signatures";
 import { SignatureEditor } from "./SignatureEditor";
+import { TemplateSettings } from "./TemplateSettings";
 import { checkForUpdate, inDesktopApp, type AvailableUpdate } from "../updater";
 import { getLang, setLang, t, useLang, type Lang } from "../i18n";
 
+import { KeySettings } from "./KeySettings";
 import { DavSettings } from "./DavSettings";
+import { NotificationStatus } from "./NotificationStatus";
 
-type Section = "aturan" | "impor" | "penyimpanan" | "umum" | "akun" | "tanda-tangan" | "mengirim" | "libur" | "privasi" | "notifikasi" | "tentang";
+export type SettingsSection = Section;
+type Section = "aturan" | "impor" | "penyimpanan" | "umum" | "akun" | "tanda-tangan" | "template" | "mengirim" | "libur" | "privasi" | "enkripsi" | "notifikasi" | "tentang";
 
 const SECTIONS: { id: Section; label: string; icon: typeof IconUser }[] = [
   { id: "umum", label: "Umum", icon: IconSettings },
   { id: "akun", label: "Akun", icon: IconUser },
   { id: "tanda-tangan", label: "Tanda tangan", icon: IconPencil },
+  { id: "template", label: "Template", icon: IconTemplate },
   { id: "mengirim", label: "Mengirim", icon: IconSend },
   { id: "aturan", label: "Aturan", icon: IconFilter },
   { id: "penyimpanan", label: "Penyimpanan", icon: IconDatabase },
   { id: "impor", label: "Impor", icon: IconFileImport },
   { id: "privasi", label: "Privasi", icon: IconShieldLock },
+  { id: "enkripsi", label: "Enkripsi", icon: IconLock },
   { id: "libur", label: "Balasan otomatis", icon: IconPlane },
   { id: "notifikasi", label: "Notifikasi", icon: IconBell },
   { id: "tentang", label: "Tentang", icon: IconInfoCircle },
 ];
+
+/** Bagian Pengaturan yang berlaku untuk akun ini. */
+export const visibleSections = (caps: Capabilities | null) =>
+  SECTIONS.filter((s) => (s.id !== "libur" || caps?.vacation) && (s.id !== "aturan" || caps) && (s.id !== "penyimpanan" || caps?.quota !== false));
 
 const REPO = "https://github.com/afatyoo/Lettra";
 const SIGNATURE_MAX = 500;
@@ -52,6 +63,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState<string | null>(null);
+  const [unsent, setUnsent] = useState<{ total: number; scheduled: number } | null>(null);
   const [version, setVersion] = useState("");
   const [caps, setCaps] = useState<Capabilities | null>(null);
   const [libur, setLibur] = useState<Vacation | null>(null);
@@ -62,7 +74,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   const [identities, setIdentities] = useState<Identity[]>([]);
   const [identityId, setIdentityId] = useState("");
   const [identityName, setIdentityName] = useState("");
-  const [hold, setHold] = useState(0);
+  const [hold, setHold] = useState(DEFAULT_HOLD);
   const [trusted, setTrusted] = useState<string[]>([]);
   const [umum, setUmum] = useState<Record<string, string>>({});
   /** null: status di sistem belum terbaca. */
@@ -84,6 +96,12 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   useEffect(() => {
     if (section === "akun") muatAkun();
   }, [section, backend]);
+
+  function tanyaKeluar(email: string) {
+    setUnsent(null);
+    setConfirmLogout(email);
+    backend.unsent?.(email).then((n) => setUnsent(n.total > 0 ? n : null)).catch(() => {});
+  }
 
   function keluarkan(email: string) {
     setConfirmLogout(null);
@@ -118,6 +136,9 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
     const ambil = backend.settings;
     if (!ambil) return;
     ambil.call(backend).then((s) => {
+      // Pilihan yang sudah diklik pengguna tidak ditimpa jawaban yang datang belakangan.
+      setUmum((old) => ({ ...s, ...old }));
+      if (s?.holdSeconds) setHold(Number(s.holdSeconds));
       if (!s || !s[SIGNATURES_KEY]) return;
       const next = parseLibrary(s, t("Tanda tangan"));
       setLib(next);
@@ -288,7 +309,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
         <aside className="dialog-nav">
           <h2>{t("Pengaturan")}</h2>
           <div role="tablist" aria-orientation="vertical">
-            {SECTIONS.filter((s) => (s.id !== "libur" || caps?.vacation) && (s.id !== "aturan" || caps?.sieve)).map(({ id, label, icon: Icon }) => (
+            {visibleSections(caps).map(({ id, label, icon: Icon }) => (
               <button key={id} role="tab" aria-selected={section === id} className={`nav-item ${section === id ? "active" : ""}`}
                 onClick={() => { setSection(id); setError(""); setSaved(false); }}>
                 <Icon size={17} /> <span>{t(label)}</span>
@@ -376,11 +397,17 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                     {confirmLogout === a.email ? (
                       <div className="confirm-row">
                         <p className="note">{t("Keluar dari")}{" "}{a.email}{t("? Cache email akun ini di komputer ini dihapus, termasuk email yang belum terkirim.")}</p>
+                        {unsent && (
+                          <p className="error" role="alert">
+                            {t("{n} email di Kotak Keluar belum terkirim dan akan hilang.", { n: unsent.total })}
+                            {unsent.scheduled > 0 && <>{" "}{t("{n} di antaranya terjadwal dan tidak akan terkirim.", { n: unsent.scheduled })}</>}
+                          </p>
+                        )}
                         <button className="btn-danger" onClick={() => keluarkan(a.email)}>{t("Ya, keluar")}</button>
                         <button className="btn-line" onClick={() => setConfirmLogout(null)}>{t("Batal")}</button>
                       </div>
                     ) : (
-                      <button className="btn-line" aria-label={t("Keluar dari {email}", { email: a.email })} onClick={() => setConfirmLogout(a.email)}>{t("Keluar")}</button>
+                      <button className="btn-line" aria-label={t("Keluar dari {email}", { email: a.email })} onClick={() => tanyaKeluar(a.email)}>{t("Keluar")}</button>
                     )}
                   </div>
                 ))}
@@ -482,6 +509,8 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
             </section>
           )}
 
+          {section === "template" && <TemplateSettings backend={backend} />}
+
           {section === "mengirim" && (
             <section role="tabpanel" aria-label={t("Mengirim")}>
               <h3>{t("Mengirim")}</h3>
@@ -528,6 +557,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
               )}
               {sieve?.editable && (
                 <>
+                  {sieve.local && <p className="note">{t("Aturan ini disimpan di komputer ini dan hanya bekerja selama Lettra terbuka.")}{caps?.pimLocal && ` ${t("Email yang dibuang langsung dihapus, karena akun POP3 tidak punya folder Sampah.")}`}</p>}
                   {sieveRules.length === 0 && <p className="note">{t("Belum ada aturan.")}</p>}
                   {sieveRules.map((rule, index) => (
                     <div key={rule.id} className="rule-list-item">
@@ -540,7 +570,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                       </label>
                       <div className="rule-list-text">
                         <b>{rule.name}</b>
-                        <small>{rule.conditions.length} {" "}{t("syarat ·")}{" "}{rule.actions.length} {" "}{t("tindakan")}</small>
+                        <small>{t("Syarat: {n}", { n: rule.conditions.length })} · {t("Tindakan: {n}", { n: rule.actions.length })}</small>
                       </div>
                       <button className="icon-btn" aria-label={t("Naikkan {name}", { name: rule.name })} disabled={index === 0}
                         onClick={() => {
@@ -569,7 +599,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                   ))}
                   <div className="row">
                     <button className="btn-line inline" onClick={() => setEditing({
-                      id: `r${sieveRules.length + 1}`, name: "", enabled: true, matchAll: true, conditions: [], actions: [], stop: false,
+                      id: `r${Date.now().toString(36)}`, name: "", enabled: true, matchAll: true, conditions: [], actions: [], stop: false,
                     })}>{t("Tambah aturan")}</button>
                     <button className="btn-dark inline" disabled={!sieveDirty} onClick={async () => {
                       setSieveError("");
@@ -603,7 +633,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                 </>
               )}
               {editing && (
-                <RuleEditor rule={editing} folders={sieveFolders} labels={sieveLabels}
+                <RuleEditor canMove={!caps?.pimLocal} rule={editing} folders={sieveFolders} labels={sieveLabels}
                   onSave={(rule) => {
                     setSieveRules((old) => (old.some((r) => r.id === rule.id) ? old.map((r) => (r.id === rule.id ? rule : r)) : [...old, rule]));
                     setSieveDirty(true); setSieveSaved(false); setEditing(null);
@@ -618,7 +648,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
               <h3>{t("Penyimpanan")}</h3>
               {quotaError && <p className="error" role="alert">{quotaError}</p>}
               {!quotas && !quotaError && <p className="note">{t("Memuat…")}</p>}
-              {quotas && quotas.length === 0 && <p className="note">{t("Server tidak membatasi penyimpanan.")}</p>}
+              {quotas && quotas.length === 0 && <p className="note">{t("Server tidak melaporkan pemakaian penyimpanan.")}</p>}
               {quotas?.map((q) => {
                 const persen = q.limit ? Math.min(100, Math.round((q.used / q.limit) * 100)) : 0;
                 const warna = persen >= 95 ? "danger" : persen >= 80 ? "warn" : "ok";
@@ -657,6 +687,8 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
               {error && <p className="error" role="alert">{error}</p>}
             </section>
           )}
+
+          {section === "enkripsi" && <KeySettings backend={backend} />}
 
           {section === "libur" && (
             <section role="tabpanel" aria-label={t("Balasan otomatis")}>
@@ -710,6 +742,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
               <h3>{t("Notifikasi")}</h3>
               <p className="note">{t("Lettra menampilkan notifikasi untuk email baru di Kotak Masuk. Izin notifikasi diatur oleh sistem operasi, bukan oleh aplikasi ini.")}</p>
               {error && <p className="error" role="alert">{error}</p>}
+              <NotificationStatus backend={backend} />
               <button className="btn-line inline" disabled={!backend.live} aria-describedby={backend.live ? undefined : "notif-demo"}
                 onClick={() => backend.openNotificationSettings().catch((e) => setError(String(e)))}>
                 {t("Buka pengaturan notifikasi")}

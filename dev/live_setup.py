@@ -51,12 +51,16 @@ else:
     # Akun kedua menjadi peserta rapat, untuk memeriksa undangan yang benar-benar sampai.
     for email in (user, guest):
         call("x:Account/set", {"create": {"u": {
-            "@type": "User", "name": email.split("@")[0], "domainId": ids[0], "roles": {"@type": "User"},
+            "@type": "User", "name": email.split("@")[0], "domainId": ids[0], "roles": {"@type": "User"}, "quotas": {"maxDiskQuota": 50 * 1024 * 1024},
             "credentials": {"0": {"@type": "Password", "secret": password}}}}})
     # EWS mati secara bawaan dan baru dilayani setelah pengaturan dimuat ulang.
     call("x:Exchange/set", {"update": {"singleton": {"enable": True}}})
     # Semua tes memakai satu akun, jadi batas bawaan 1000 permintaan per menit cepat habis.
     call("x:Http/set", {"update": {"singleton": {"rateLimitAuthenticated": {"count": 100000, "period": 60000}}}})
+    call("x:Imap/set", {"update": {"singleton": {"rateLimit": {"count": 100000, "period": 60000}}}})
+    # Batas bawaan 25 kiriman per jam per penerima habis di tengah rangkaian tes.
+    limits = [t["id"] for t in call("x:MtaInboundThrottle/get", {"ids": None})["list"]]
+    call("x:MtaInboundThrottle/set", {"update": {i: {"enable": False} for i in limits}})
     call("x:Action/set", {"create": {"r": {"@type": "ReloadSettings"}}})
     for email in (user, guest):
         wait(email, lambda: request("/jmap/session", email, password))

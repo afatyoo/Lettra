@@ -1,7 +1,7 @@
 //! Mengurai email mentah (RFC 5322/MIME) dari IMAP dan POP3 menjadi bentuk cache yang sama
 //! dengan JMAP: `Email` untuk daftar dan `Body` untuk isi.
 use crate::store::{Attachment, Body, Email};
-use mail_parser::{Address, HeaderValue, Message, MessageParser, MimeHeaders};
+use mail_parser::{Address, HeaderValue, Message, MessageParser, MessagePart, MimeHeaders};
 
 fn addr_list(a: Option<&Address>) -> Vec<(String, String)> {
     let Some(a) = a else { return Vec::new() };
@@ -38,8 +38,69 @@ pub fn thread_key(msg: &Message, fallback: &str) -> String {
     format!("t:{}", root.unwrap_or_else(|| fallback.to_string()).trim_matches(|c| c == '<' || c == '>'))
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Wrap {
+    None,
+    Signed,
+    /// S/MIME yang isi dan tanda tangannya jadi satu berkas: lampirannya tidak terlihat dari luar.
+    SignedInside,
+    Encrypted,
+}
+
+/// Perlindungan email dilihat dari header Content-Type saja.
+pub fn wrap_of(content_type: &str) -> Wrap {
+    let c = content_type.trim().to_ascii_lowercase();
+    match c.split(';').next().unwrap_or_default().trim() {
+        "multipart/encrypted" => Wrap::Encrypted,
+        "multipart/signed" => Wrap::Signed,
+        "application/pkcs7-mime" | "application/x-pkcs7-mime" if c.contains("signed-data") || c.contains("certs-only") => Wrap::SignedInside,
+        "application/pkcs7-mime" | "application/x-pkcs7-mime" => Wrap::Encrypted,
+        _ => Wrap::None,
+    }
+}
+
+/// Bagian dengan jenis ini milik enkripsi atau tanda tangan, bukan lampiran yang dikirim orang.
+pub fn is_seal_part(mime: &str) -> bool {
+    let mime = mime.to_ascii_lowercase();
+    ["pgp-signature", "pgp-encrypted", "pkcs7-signature", "x-pkcs7-signature", "pkcs7-mime", "x-pkcs7-mime"].iter().any(|k| mime.strip_prefix("application/") == Some(k))
+}
+
+/// PGP yang ditulis langsung di badan email.
+pub fn is_inline_pgp(text: &str) -> bool {
+    text.trim_start().starts_with("-----BEGIN PGP MESSAGE-----")
+}
+
+/// Bungkus enkripsi dan tanda tangan bukan lampiran yang dikirim orang. Begitu juga bagian multipart,
+/// yang terhitung lampiran saat hanya kepala emailnya yang ada.
+fn is_wrapper(p: &MessagePart) -> bool {
+    p.content_type().is_some_and(|c| c.ctype().eq_ignore_ascii_case("multipart") || is_seal_part(&format!("{}/{}", c.ctype(), c.subtype().unwrap_or_default())))
+}
+
+fn wrap(msg: &Message) -> Wrap {
+    wrap_of(msg.header_raw("Content-Type").unwrap_or_default())
+}
+
+/// Kepala email milik `multipart/signed`.
+pub fn is_signed(head: &[u8]) -> bool {
+    MessageParser::default().parse_headers(head).is_some_and(|m| wrap(&m) == Wrap::Signed)
+}
+
+/// Lampiran menurut kepala satu bagian saja.
+pub fn head_has_attachment(head: &[u8]) -> bool {
+    MessageParser::default().parse_headers(head).is_some_and(|m| has_attachment(&m))
+}
+
+/// Lampiran sungguhan di email utuh, tanpa menghitung bagian tanda tangannya.
+pub fn raw_has_attachment(raw: &[u8]) -> bool {
+    MessageParser::default().parse(raw).is_none_or(|m| has_attachment(&m))
+}
+
 fn has_attachment(msg: &Message) -> bool {
-    if msg.attachment_count() > 0 {
+    // Isi email terenkripsi: ada tidaknya lampiran baru diketahui setelah dibuka.
+    if wrap(msg) == Wrap::Encrypted {
+        return false;
+    }
+    if msg.attachments().any(|p| !is_wrapper(p)) {
         return true;
     }
     // Hanya header: multipart/mixed hampir selalu berarti ada lampiran.
@@ -56,6 +117,7 @@ pub fn email_from(raw: &[u8], id: &str, mailbox: &str, received_at: &str, size: 
     let from = addr_list(msg.from());
     let (from_name, from_email) = from.first().cloned().unwrap_or_default();
     let preview = msg.body_text(0).map(|t| preview_of(&t)).unwrap_or_default();
+    let encrypted = wrap(&msg) == Wrap::Encrypted || is_inline_pgp(&preview);
     Email {
         id: id.into(),
         thread_id: thread_key(&msg, id),
@@ -65,7 +127,8 @@ pub fn email_from(raw: &[u8], id: &str, mailbox: &str, received_at: &str, size: 
         cc: join(&addr_list(msg.cc())),
         reply_to: join(&addr_list(msg.reply_to())),
         subject: msg.subject().unwrap_or_default().to_string(),
-        preview,
+        preview: if encrypted { String::new() } else { preview },
+        encrypted,
         received_at: received_at.into(),
         unread: !keywords.iter().any(|k| k == "$seen"),
         flagged: keywords.iter().any(|k| k == "$flagged"),
@@ -138,6 +201,7 @@ pub fn body_from(raw: &[u8], blob_prefix: &str) -> Option<Body> {
         inline,
         receipt_requested: !header_text("Disposition-Notification-To").is_empty(),
         unsubscribe: crate::labels::pick_unsubscribe(&urls, &header_text("List-Unsubscribe-Post")),
+        ..Default::default()
     })
 }
 
@@ -169,6 +233,41 @@ mod tests {
         assert!(m.unread && m.flagged && m.has_attachment);
         assert_eq!(m.preview, "Halo semua, rapat besok.");
         assert_eq!(m.mailbox_ids, ["INBOX"]);
+    }
+
+    #[test]
+    fn email_terenkripsi_dikenali_dari_headernya() {
+        let one = |c: &str| email_from(format!("From: a@contoh.test\r\nMIME-Version: 1.0\r\n{c}").as_bytes(), "x", "INBOX", "", 0, vec![]);
+        assert!(one("Content-Type: multipart/encrypted;\r\n protocol=\"application/pgp-encrypted\"; boundary=b\r\n\r\n").encrypted);
+        assert!(one("Content-Type: application/x-pkcs7-mime; smime-type=enveloped-data; name=smime.p7m\r\n\r\nx").encrypted);
+        assert!(!one("Content-Type: application/pkcs7-mime; smime-type=signed-data; name=smime.p7m\r\n\r\nx").encrypted);
+        let inline = one("Content-Type: text/plain\r\n\r\n-----BEGIN PGP MESSAGE-----\r\n\r\nabc");
+        assert!(inline.encrypted && inline.preview.is_empty());
+        assert!(!one("Content-Type: text/plain\r\n\r\nHalo").encrypted);
+    }
+
+    #[test]
+    fn lampiran_email_bertanda_tangan_terlihat_dari_bagian_pertamanya() {
+        assert!(is_signed(b"From: a@contoh.test\r\nContent-Type: multipart/signed; micalg=pgp-sha256; boundary=b\r\n\r\n"));
+        assert!(!is_signed(b"Content-Type: multipart/mixed; boundary=b\r\n\r\n"));
+        assert!(head_has_attachment(b"Content-Type: multipart/mixed; boundary=c\r\n\r\n"));
+        for c in ["multipart/alternative; boundary=c", "text/plain; charset=utf-8"] {
+            assert!(!head_has_attachment(format!("Content-Type: {c}\r\n\r\n").as_bytes()), "{c}");
+        }
+    }
+
+    #[test]
+    fn tanda_tangan_dan_enkripsi_bukan_lampiran() {
+        let has = |body: &str| {
+            let raw = format!("From: a@contoh.test\r\nMIME-Version: 1.0\r\n{}", body.replace('\n', "\r\n"));
+            let head = format!("{}\r\n\r\n", raw.split("\r\n\r\n").next().unwrap());
+            (email_from(raw.as_bytes(), "x", "INBOX", "", 0, vec![]).has_attachment, email_from(head.as_bytes(), "x", "INBOX", "", 0, vec![]).has_attachment)
+        };
+        let signed = |inner: &str| format!("Content-Type: multipart/signed; protocol=\"application/pgp-signature\"; boundary=b\n\n--b\n{inner}\n--b\nContent-Type: application/pgp-signature; name=\"signature.asc\"\nContent-Disposition: attachment; filename=\"signature.asc\"\n\nx\n--b--\n");
+        assert_eq!(has(&signed("Content-Type: text/plain\n\nHalo")), (false, false));
+        assert!(has(&signed("Content-Type: multipart/mixed; boundary=c\n\n--c\nContent-Type: text/plain\n\nHalo\n--c\nContent-Type: application/pdf; name=a.pdf\nContent-Disposition: attachment; filename=a.pdf\n\nx\n--c--")).0);
+        assert_eq!(has("Content-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=b\n\n--b\nContent-Type: application/pgp-encrypted\n\nVersion: 1\n--b\nContent-Type: application/octet-stream; name=encrypted.asc\n\nx\n--b--\n"), (false, false));
+        assert_eq!(has("Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name=smime.p7m\nContent-Disposition: attachment; filename=smime.p7m\n\nx"), (false, false));
     }
 
     #[test]

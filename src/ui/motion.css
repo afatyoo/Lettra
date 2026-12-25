@@ -50,7 +50,7 @@ button, .card, .task-row, .select, .member-option, .merge-person {
 @keyframes dialog-in { from { opacity: 0; transform: translateY(10px) scale(0.97); } }
 @keyframes menu-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } }
 @keyframes composer-in { from { opacity: 0; transform: translateY(24px); } }
-@keyframes toast-in { from { opacity: 0; transform: translate(-50%, 16px); } }
+@keyframes toast-in { from { opacity: 0; transform: translateY(16px); } }
 @keyframes rail-pop { from { transform: scale(0.8); } }
 
 @media (prefers-reduced-motion: reduce) {

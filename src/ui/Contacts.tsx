@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { IconAddressBook, IconBuilding, IconDownload, IconGitMerge, IconMail, IconPencil, IconPhone, IconPlus, IconSearch, IconTrash, IconUpload, IconUsers, IconX } from "@tabler/icons-react";
 import type { Backend, Contact, ContactInput, Labeled } from "../data/backend";
@@ -68,7 +69,7 @@ function Rows({ title, rows, field, add, onChange }: {
   );
 }
 
-export function Contacts({ backend, readOnly = false, onCompose }: { backend: Backend; /** Tidak ada kontak yang bisa diubah (akun IMAP). */ readOnly?: boolean; onCompose: (email: string) => void }) {
+export function Contacts({ backend, readOnly = false, onCompose, empty }: { /** Isi panel kanan selama belum ada kontak dipilih. */ empty?: ReactNode; backend: Backend; /** Tidak ada kontak yang bisa diubah (akun IMAP). */ readOnly?: boolean; onCompose: (email: string) => void }) {
   const [query, setQuery] = useState("");
   const [list, setList] = useState<Contact[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -357,7 +358,7 @@ export function Contacts({ backend, readOnly = false, onCompose }: { backend: Ba
             )}
           </div>
         ) : (
-          <div className="placeholder"><div><IconAddressBook size={44} stroke={1.2} /><p>{t("Pilih kontak untuk dilihat")}</p></div></div>
+          empty ?? <div className="placeholder"><div><IconAddressBook size={44} stroke={1.2} /><p>{t("Pilih kontak untuk dilihat")}</p></div></div>
         )}
       </div>
       {merging && (

@@ -1,6 +1,6 @@
 [package]
 name = "lettra"
-version = "0.1.0-beta.13"
+version = "0.1.0"
 description = "Desktop email client built on JMAP"
 license = "MIT"
 authors = ["Afatyo"]
@@ -32,7 +32,7 @@ keyring = "4"
 reqwest = { version = "0.13", features = ["json", "form"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
-chrono = "0.4"
+chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 iana-time-zone = "0.1"
 encoding_rs = "0.8"
@@ -56,6 +56,15 @@ utf7-imap = "0.3.2"
 outlook-pst = "1.2.0"
 tauri-plugin-dialog = "2"
 compressed-rtf = "1.0.1"
+pgp = "0.23"
+cms = "0.2"
+p12-keystore = "0.4"
+rustls-native-certs = "0.8"
+aws-lc-rs = "1"
+webpki = { version = "0.103", package = "rustls-webpki", default-features = false, features = ["aws-lc-rs", "std"] }
+zeroize = "1"
+rand10 = { version = "0.10", package = "rand" }
+der = { version = "0.7", features = ["derive", "alloc", "oid", "pem"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -70,4 +79,9 @@ strip = true
 tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+xattr = "1.7"
 notify-rust = "4.19"
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSString", "NSError", "NSUserNotification"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }

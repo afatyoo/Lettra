@@ -21,13 +21,19 @@ pub mod invitation;
 pub mod jmap;
 pub mod mail_remote;
 pub mod imap;
+mod imap_invite;
 pub mod mailconf;
+mod managesieve;
 pub mod mime;
 pub mod mailto;
+pub mod label_clear;
+pub mod label_rules;
 pub mod labels;
 pub mod lang;
 pub mod notes;
+mod occurrence;
 pub mod ops;
+pub mod outbox;
 pub mod pim_folder;
 pub mod pim_sync;
 #[cfg(test)]
@@ -43,14 +49,18 @@ pub mod windows_zones;
 pub mod quota;
 pub mod recurrence;
 pub mod rtf;
+mod receipt;
 pub mod reminders;
+mod rules;
 pub mod sieve;
+pub mod crypt;
 pub mod smtp;
 pub mod sieve_remote;
 pub mod safe_url;
 pub mod search;
 mod sanitize;
 pub mod store;
+pub mod snooze;
 pub mod sync;
 pub mod tasks;
 #[cfg(target_os = "macos")]
@@ -61,8 +71,21 @@ mod vcard;
 
 use tauri::Manager;
 
+/// WebKitGTK dengan driver NVIDIA sering hanya menampilkan jendela kosong lewat jalur DMABUF.
+/// Dimatikan khusus di komputer itu, dan pilihan pengguna di environment tetap menang.
+#[cfg(target_os = "linux")]
+fn webkit_workaround() {
+    const KEY: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
+    if std::env::var_os(KEY).is_none() && std::path::Path::new("/proc/driver/nvidia/version").exists() {
+        // SAFETY: dipanggil paling awal di `run`, sebelum ada thread lain.
+        unsafe { std::env::set_var(KEY, "1") };
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    webkit_workaround();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
@@ -84,6 +107,13 @@ pub fn run() {
         .manage(commands::AppState::default())
         .invoke_handler(tauri::generate_handler![
             commands::login,
+            crypt::commands::crypt_keys,
+            crypt::commands::crypt_generate,
+            crypt::commands::crypt_import,
+            crypt::commands::crypt_delete,
+            crypt::commands::crypt_export,
+            crypt::commands::crypt_save_sender,
+            crypt::commands::crypt_check,
             commands::mail_discover,
             commands::mail_test,
             commands::mail_add,
@@ -98,11 +128,14 @@ pub fn run() {
             commands::account_add,
             commands::account_remove,
             commands::snapshot,
+            commands::unified_inbox,
             commands::sync_now,
             commands::open_email,
             commands::action,
             commands::send_email,
             commands::outbox_action,
+            commands::outbox_send_now,
+            commands::outbox_unsent,
             commands::load_older,
             commands::folder_opened,
             commands::thread_emails,
@@ -155,8 +188,12 @@ pub fn run() {
             commands::label_save,
             commands::label_rename,
             commands::label_delete,
+            commands::label_uses,
             commands::label_apply,
+            commands::snooze,
+            commands::snooze_undo,
             commands::search_advanced,
+            commands::search_server,
             commands::saved_searches,
             commands::saved_search_save,
             commands::saved_search_delete,
@@ -180,12 +217,18 @@ pub fn run() {
             commands::open_link,
             commands::app_version,
             commands::open_notification_settings,
+            commands::notification_permission,
             commands::settings,
             commands::set_setting,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
+            if let Ok(dir) = app.path().app_data_dir() {
+                crypt::ring::init(&dir);
+            }
             task_alerts::install(&handle);
+            #[cfg(target_os = "macos")]
+            mac_notify::ask();
             if let Err(e) = desktop::build_tray(&handle) {
                 eprintln!("tray tidak dibuat: {e}");
             }
@@ -214,22 +257,13 @@ pub fn run() {
             });
             Ok(())
         })
-        .on_window_event(|window, event| match event {
-            tauri::WindowEvent::CloseRequested { api, .. } => {
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" && commands::hide_on_close(&window.state::<commands::AppState>()) {
                     api.prevent_close();
                     let _ = window.hide();
                 }
             }
-            tauri::WindowEvent::Focused(true) => {
-                if window.label() == "main" {
-                    if let Some((id, mailbox_id)) = commands::take_recent_notification(&window.state::<commands::AppState>()) {
-                        use tauri::Emitter;
-                        let _ = window.emit("open-email", serde_json::json!({ "id": id, "mailboxId": mailbox_id }));
-                    }
-                }
-            }
-            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("gagal menjalankan Lettra")

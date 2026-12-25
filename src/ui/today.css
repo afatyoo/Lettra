@@ -1,0 +1,16 @@
+/* Ringkasan hari ini di panel kanan yang kosong. */
+.today-panel { flex: 1; min-height: 0; overflow-y: auto; display: flex; padding: 32px 28px; }
+.today-inner { width: 100%; max-width: 460px; margin: auto; animation: fade-in var(--slow) ease-out backwards; }
+.today-panel h2 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+.today-hint { margin: 4px 0 0; color: var(--text-3); }
+.today-block { margin-top: 26px; }
+.today-block h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--text-2); }
+.today-block h3 em { margin-left: auto; font-style: normal; font-weight: 500; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.today-block button { display: flex; align-items: baseline; gap: 10px; width: calc(100% + 20px); margin: 0 -10px; padding: 8px 10px; border-radius: 8px; text-align: left; }
+.today-block button:hover { background: var(--hover); }
+.today-block b { flex: 1; min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.today-block button > span { flex: 0 1 auto; max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); }
+.today-block time { flex: none; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.today-block time.late { color: var(--danger); }
+.today-block .past b { color: var(--text-3); }
+.today-block p { margin: 0; padding: 6px 0; color: var(--text-3); }

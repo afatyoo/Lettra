@@ -4,7 +4,7 @@ Until this is set up, macOS and Windows warn on first launch (see [install.md](i
 
 ## macOS
 
-Needs a paid Apple Developer Program membership. The release workflow is ready: it signs and notarizes as soon as these repository secrets exist, and builds unsigned while none of them do. If only some are set, the release stops with an error. Not tried with a real certificate yet.
+Needs a paid Apple Developer Program membership. The release workflow is ready: it signs and notarizes as soon as these repository secrets exist, and uses an ad hoc signature while none of them do. An ad hoc signature does not remove the first launch warning, but without it macOS refuses to let Lettra ask for notification permission. If only some are set, the release stops with an error. Not tried with a real certificate yet.
 
 | Secret | Content |
 |---|---|

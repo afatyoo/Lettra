@@ -4,8 +4,8 @@ import type { Backend, Identity } from "../data/backend";
 import { Composer, emptyDraft } from "./Composer";
 
 const identitas: Identity[] = [
-  { id: "a", name: "Uji", email: "uji@lettra.test", replyTo: "", textSignature: "Salam" },
-  { id: "b", name: "Tim", email: "tim@lettra.test", replyTo: "", textSignature: '<img src=x onerror="window.__xss=1"><b>tebal</b>' },
+  { id: "a", name: "Uji", email: "uji@lettra.test", textSignature: "Salam" },
+  { id: "b", name: "Tim", email: "tim@lettra.test", textSignature: '<img src=x onerror="window.__xss=1"><b>tebal</b>' },
 ];
 
 function backendTiruan(): Backend {
@@ -71,5 +71,46 @@ describe("Composer, tanda tangan berformat", () => {
     const out = (backend.send as ReturnType<typeof vi.fn>).mock.calls[0][0];
     expect(out.html).toContain('src="cid:sig-logo"');
     expect(out.attachments).toEqual([expect.objectContaining({ cid: "sig-logo", mime: "image/png", data: "iVBORw0KGgo=" })]);
+  });
+});
+
+describe("Composer, sebelum kirim", () => {
+  const kirim = () => fireEvent.click(screen.getByRole("button", { name: "Kirim" }));
+  const buka = (b: Backend, isi = {}) => render(<Composer draft={{ ...emptyDraft, to: "budi@contoh.test", ...isi }} backend={b} addresses={[]} onClose={() => {}} />);
+
+  it("subjek kosong ditanya dulu, dan bisa tetap dikirim", async () => {
+    const b = backendTiruan();
+    buka(b);
+    kirim();
+    expect((await screen.findByRole("alert")).textContent).toContain("Subjeknya masih kosong.");
+    expect(b.send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Kirim tanpa subjek" }));
+    await waitFor(() => expect(b.send).toHaveBeenCalledTimes(1));
+  });
+
+  it("pertanyaannya hilang begitu subjek diisi", async () => {
+    const b = backendTiruan();
+    buka(b);
+    kirim();
+    await screen.findByRole("alert");
+    fireEvent.change(screen.getByLabelText("Subjek"), { target: { value: "Halo" } });
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    kirim();
+    await waitFor(() => expect(b.send).toHaveBeenCalledTimes(1));
+  });
+
+  it("berkas yang dijatuhkan jadi lampiran", async () => {
+    const b = backendTiruan();
+    buka(b, { subject: "Halo" });
+    const jendela = screen.getByRole("dialog", { name: "Email baru" });
+    const dataTransfer = { types: ["Files"], files: [new File(["isi"], "laporan.txt", { type: "text/plain" })] };
+    fireEvent.dragOver(jendela, { dataTransfer });
+    expect(screen.getByText("Lepas untuk melampirkan")).toBeTruthy();
+    fireEvent.drop(jendela, { dataTransfer });
+    await screen.findByText(/laporan\.txt/);
+    expect(screen.queryByText("Lepas untuk melampirkan")).toBeNull();
+    kirim();
+    await waitFor(() => expect(b.send).toHaveBeenCalledTimes(1));
+    expect((b.send as ReturnType<typeof vi.fn>).mock.calls[0][0].attachments).toEqual([{ name: "laporan.txt", mime: "text/plain", data: "aXNp" }]);
   });
 });

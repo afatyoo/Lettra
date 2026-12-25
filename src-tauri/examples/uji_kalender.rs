@@ -1,7 +1,7 @@
 //! Uji fase K ke Stalwart lokal: undangan (.ics), jawab RSVP, impor .ics, peserta, dan pengingat.
 //! Jalankan: set -a; . ../dev/secrets.local; set +a; cargo run --example uji_kalender
 use base64::{engine::general_purpose::STANDARD, Engine};
-use lettra_lib::{calendar, invitation, jmap::Session, ops, store::Store, sync};
+use lettra_lib::{calendar, invitation, jmap::Session, ops, outbox, store::Store, sync};
 use std::sync::Mutex;
 
 struct Hasil { lulus: usize, gagal: Vec<String> }
@@ -48,7 +48,6 @@ async fn main() {
     if let Some(first) = parsed.first() {
         let info = invitation::map_invitation(&blob, first, &mine, None);
         h.cek("judul dan penyelenggara terbaca", info.title == "Rapat proyek uji" && info.organizer == "budi@contoh.test", format!("{info:?}"));
-        h.cek("peserta saya dikenali", info.my_participant_id.is_some(), format!("{info:?}"));
         h.cek("status awal menunggu", info.my_status.as_deref() == Some("needs-action"), format!("{:?}", info.my_status));
         h.cek("metode request", info.method == "request", &info.method);
         h.cek("mulai lokal dan zona", info.start_local.starts_with("2026-12-10T09:00") && info.time_zone.as_deref() == Some("Asia/Jakarta"), format!("{} {:?}", info.start_local, info.time_zone));
@@ -62,7 +61,7 @@ async fn main() {
         let srv = s.call("CalendarEvent/get", serde_json::json!({ "accountId": acc, "ids": [e.id] })).await.unwrap();
         h.cek("server menyimpan status accepted", srv.to_string().contains("\"accepted\""), "tidak");
         let info = invitation::map_invitation(&blob, &parsed[0], &mine, invitation::cached_by_uid(&db, &uid).as_ref());
-        h.cek("kartu setelah dijawab: sudah di kalender, status dari cache", info.already_in_calendar && info.my_status.as_deref() == Some("accepted"), format!("{info:?}"));
+        h.cek("kartu setelah dijawab: sudah di kalender, status dari cache", info.my_status.as_deref() == Some("accepted"), format!("{info:?}"));
     }
     let r2 = invitation::respond(&s, &db, &acc, &blob, "tentative", &mine).await;
     h.cek("jawab ulang Mungkin memakai acara yang sudah ada", r2.as_ref().map(|e| status_saya(e, &user) == "tentative" && Some(&e.id) == dibuat.first()).unwrap_or(false), format!("{r2:?}"));
@@ -91,8 +90,8 @@ async fn main() {
         ..Default::default()
     };
     db.lock().unwrap().push_op("send", &serde_json::to_value(&out).unwrap()).unwrap();
-    let flushed = ops::flush(&s, &db).await;
-    h.cek("kirim email berlampiran .ics", matches!(&flushed, Ok(p) if p.is_empty()), format!("{flushed:?}"));
+    let (done, stopped) = { let (s, db) = (&s, &db); outbox::run_due(db, |op| async move { ops::execute(s, db, &op).await }).await };
+    h.cek("kirim email berlampiran .ics", stopped.is_none() && done.iter().all(|o| o.error.is_none()), format!("{stopped:?}"));
     let mut ids: Vec<String> = Vec::new();
     for _ in 0..15 {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;

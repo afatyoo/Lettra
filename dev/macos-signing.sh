@@ -3,7 +3,9 @@
 set -euo pipefail
 
 if [ -z "${CERT:-}${CERT_PASSWORD:-}${ID:-}${ID_PASSWORD:-}${TEAM:-}" ]; then
-  echo "::notice::Belum ada sertifikat Apple, installer macOS tidak ditandatangani"
+  # Tanda tangan ad hoc. Tanpa ini bundelnya tidak punya identitas, dan macOS menolak permintaan izin notifikasi.
+  echo "APPLE_SIGNING_IDENTITY=-" >>"$GITHUB_ENV"
+  echo "::notice::Belum ada sertifikat Apple, installer macOS hanya ditandatangani ad hoc"
   exit 0
 fi
 # Setengah terisi berarti salah atur: berhenti, jangan diam-diam merilis tanpa tanda tangan.

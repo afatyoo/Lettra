@@ -28,9 +28,6 @@ pub struct InvitationInfo {
     pub organizer: String,
     pub method: String,
     pub my_status: Option<String>,
-    pub my_participant_id: Option<String>,
-    pub already_in_calendar: bool,
-    pub event_id: Option<String>,
     pub error: Option<String>,
 }
 
@@ -90,15 +87,11 @@ pub fn map_invitation(blob_id: &str, parsed: &Value, mine: &[String], cached: Op
         organizer,
         method: parsed["method"].as_str().unwrap_or("request").to_lowercase(),
         my_status: parsed_status,
-        my_participant_id: my_id,
         ..Default::default()
     };
     if let Some(e) = cached {
-        info.already_in_calendar = true;
-        info.event_id = Some(e.id.clone());
         if let Some(p) = my_participant_in(e, mine) {
             info.my_status = Some(p.status);
-            info.my_participant_id = Some(p.id);
         }
     }
     info
@@ -252,9 +245,7 @@ mod tests {
         assert_eq!(i.title, "Rapat proyek");
         assert_eq!(i.organizer, "budi@contoh.test");
         assert_eq!(i.method, "request");
-        assert_eq!(i.my_participant_id.as_deref(), Some("11111111-aaaa"));
         assert_eq!(i.my_status.as_deref(), Some("needs-action"));
-        assert!(!i.already_in_calendar);
         assert_eq!(i.start_local, "2026-12-10T09:00:00");
     }
 
@@ -272,8 +263,6 @@ mod tests {
         e.id = "ev1".into();
         e.participants.iter_mut().for_each(|p| if p.email == "uji@lettra.test" { p.status = "accepted".into() });
         let i = map_invitation("blob1", &parsed(), &mine(), Some(&e));
-        assert!(i.already_in_calendar);
-        assert_eq!(i.event_id.as_deref(), Some("ev1"));
         assert_eq!(i.my_status.as_deref(), Some("accepted"));
     }
 

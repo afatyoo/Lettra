@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   IconArrowDown, IconArrowLeft, IconArrowUp, IconCalendarDue, IconCalendarEvent, IconSquareCheck, IconChevronRight,
@@ -705,7 +706,9 @@ function Detail({ task, subs, lists, store, now, ask, setAsk, focusTitle, onOpen
   );
 }
 
-export function Tasks({ backend, accountNote, refresh, onOpenEmail, initialUid }: {
+export function Tasks({ backend, accountNote, refresh, onOpenEmail, initialUid, empty }: {
+  /** Isi panel kanan selama belum ada tugas dipilih. */
+  empty?: ReactNode;
   backend: TasksApi;
   accountNote?: string;
   refresh: number;
@@ -1048,7 +1051,7 @@ export function Tasks({ backend, accountNote, refresh, onOpenEmail, initialUid }
         <Detail key={current.uid} task={current} subs={subtasksOf(tasks, current.uid)} lists={names} store={store} now={now} ask={ask} setAsk={setAsk}
           focusTitle={focusTitle} onOpenEmail={onOpenEmail} onToggle={(v) => { farewell(current.uid, v); void store.toggle(current.uid, v); }} onClose={close} onDeleted={() => { setOpenUid(null); setAsk(false); }} />
       ) : (
-        <div className="task-detail"><div className="placeholder"><div><IconSquareCheck size={44} stroke={1.2} /><p>{t("Pilih tugas untuk dilihat")}</p></div></div></div>
+        <div className="task-detail">{empty ?? <div className="placeholder"><div><IconSquareCheck size={44} stroke={1.2} /><p>{t("Pilih tugas untuk dilihat")}</p></div></div>}</div>
       )}
     </section>
   );

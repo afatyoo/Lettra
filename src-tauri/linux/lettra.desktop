@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Lettra
+GenericName=Email Client
+GenericName[id]=Klien Email
+Comment=Read, write and organise your email
+Comment[id]=Baca, tulis, dan rapikan email
+Exec={{exec}} %u
+StartupWMClass={{exec}}
+Icon={{icon}}
+Terminal=false
+Categories=Network;Email;Office;
+Keywords=mail;email;jmap;imap;calendar;
+{{#if mime_type}}
+MimeType={{mime_type}}
+{{/if}}

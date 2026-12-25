@@ -11,6 +11,7 @@ function setup(over: Partial<Backend> = {}) {
     setSetting: vi.fn(async () => {}),
     version: vi.fn(async () => "0.1.0"),
     openNotificationSettings: vi.fn(async () => {}),
+    notificationPermission: vi.fn(async () => null),
     openLink: vi.fn(async () => {}),
     accounts: vi.fn(async () => [
       { email: "budi@contoh.test", server: "https://mail.contoh.test", unread: 2, current: true },
@@ -93,6 +94,20 @@ describe("SettingsDialog", () => {
     expect(backend.removeAccount).toHaveBeenCalledWith("budi@contoh.test");
   });
 
+  it("memperingatkan email yang belum terkirim dan yang terjadwal sebelum akun dikeluarkan", async () => {
+    const unsent = vi.fn(async (email: string) => (email === "sari@contoh.test" ? { total: 3, scheduled: 2 } : { total: 0, scheduled: 0 }));
+    setup({ unsent });
+    fireEvent.click(screen.getByRole("tab", { name: "Akun" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Keluar dari sari@contoh.test" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("3 email di Kotak Keluar");
+    expect(alert.textContent).toContain("2 di antaranya terjadwal");
+    fireEvent.click(screen.getByRole("button", { name: "Batal" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keluar dari budi@contoh.test" }));
+    await waitFor(() => expect(unsent).toHaveBeenCalledWith("budi@contoh.test"));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("keluar dari akun lain tidak mengganti akun aktif dan memuat ulang daftar", async () => {
     const { onAccount, backend } = setup();
     fireEvent.click(screen.getByRole("tab", { name: "Akun" }));
@@ -138,6 +153,20 @@ describe("SettingsDialog", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Notifikasi" }));
     fireEvent.click(screen.getByRole("button", { name: /Buka pengaturan notifikasi/ }));
     expect(backend.openNotificationSettings).toHaveBeenCalled();
+  });
+
+  it("izin notifikasi yang mati diberitahukan, yang belum ditanya bisa diminta", async () => {
+    let state = "denied";
+    const notificationPermission = vi.fn(async (_ask: boolean) => state as "denied");
+    setup({ notificationPermission });
+    fireEvent.click(screen.getByRole("tab", { name: "Notifikasi" }));
+    expect((await screen.findByRole("status")).textContent).toMatch(/dimatikan di pengaturan macOS/);
+    expect(screen.queryByRole("button", { name: "Izinkan notifikasi" })).toBeNull();
+    state = "unasked";
+    fireEvent.click(await screen.findByRole("button", { name: "Izinkan notifikasi" }, { timeout: 3000 }));
+    expect(notificationPermission).toHaveBeenLastCalledWith(true);
+    state = "allowed";
+    expect(await screen.findByText("Notifikasi diizinkan.", {}, { timeout: 3000 })).toBeTruthy();
   });
 
   it("tombol notifikasi mati di mode contoh, dengan keterangan", () => {
@@ -190,7 +219,7 @@ describe("SettingsDialog", () => {
     await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Server menolak balasan otomatis"));
   });
 
-  const kapSieve = vi.fn(async () => ({ contacts: true, calendars: true, vacation: false, sieve: true }));
+  const kapSieve = vi.fn(async () => ({ contacts: true, calendars: true, vacation: false }));
 
   it("tab Aturan memuat aturan dari server dan daftar folder saat dibuka", async () => {
     const aturan = [
@@ -208,6 +237,20 @@ describe("SettingsDialog", () => {
     expect(sieveGet).toHaveBeenCalledTimes(1);
     expect(snapshot).toHaveBeenCalled();
     expect(labelList).toHaveBeenCalled();
+  });
+
+  it("aturan akun POP3 berjalan di komputer ini, tanpa pindah folder, dan tanpa tab Penyimpanan", async () => {
+    const capabilities = vi.fn(async () => ({ contacts: false, calendars: false, vacation: false, quota: false, pimLocal: true }));
+    const sieveGet = vi.fn(async () => ({ rules: [], editable: true, otherActive: null, raw: null, local: true }));
+    setup({ capabilities, sieveGet, snapshot: vi.fn(async () => ({ folders: [], emails: [], outbox: [], addresses: [] })), labelList: vi.fn(async () => []) } as unknown as Partial<Backend>);
+    fireEvent.click(await screen.findByRole("tab", { name: "Aturan" }));
+    expect(await screen.findByText(/hanya bekerja selama Lettra terbuka/)).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Penyimpanan" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Tambah aturan" }));
+    fireEvent.click(screen.getByRole("button", { name: "Tambah tindakan" }));
+    const kind = screen.getByLabelText("Jenis tindakan 1") as HTMLSelectElement;
+    expect(kind.value).toBe("markRead");
+    expect([...kind.options].map((o) => o.value)).not.toContain("moveTo");
   });
 
   it("tab Aturan menampilkan galat dari server", async () => {
@@ -229,7 +272,16 @@ describe("SettingsDialog", () => {
   it("tab Penyimpanan tanpa batas dan saat galat", async () => {
     const { unmount } = (() => { const p = setup({ quota: vi.fn(async () => []) } as unknown as Partial<Backend>); return { unmount: () => p }; })();
     fireEvent.click(await screen.findByRole("tab", { name: "Penyimpanan" }));
-    expect(await screen.findByText("Server tidak membatasi penyimpanan.")).toBeTruthy();
+    expect(await screen.findByText("Server tidak melaporkan pemakaian penyimpanan.")).toBeTruthy();
     void unmount;
+  });
+
+  it("menampilkan pilihan yang tersimpan, bukan nilai bawaan", async () => {
+    setup({ settings: vi.fn(async () => ({ theme: "light", density: "compact", syncMinutes: "15", notifyInboxOnly: "off" })) } as unknown as Partial<Backend>);
+    await waitFor(() => expect((screen.getByLabelText("Tema") as HTMLSelectElement).value).toBe("light"));
+    expect((screen.getByLabelText("Kepadatan") as HTMLSelectElement).value).toBe("compact");
+    expect((screen.getByLabelText("Sinkronisasi") as HTMLSelectElement).value).toBe("15");
+    expect((screen.getByLabelText("Hanya Kotak Masuk") as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText("Notifikasi email baru") as HTMLInputElement).checked).toBe(true);
   });
 });

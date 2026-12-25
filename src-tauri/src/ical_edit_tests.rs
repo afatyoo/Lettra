@@ -147,6 +147,48 @@ fn satu_kejadian_diubah_dan_dihapus() {
     assert_eq!(change(&text, "x", json!({ "location": "L" })).unwrap().matches("LOCATION:L").count(), 3);
 }
 
+/// Yang disimpan di cache saat pengguna memilih "kejadian ini saja": isi seri, tanpa pengulangan.
+fn alone(text: &str, key: &str) -> Event {
+    let m = events(text).into_iter().find(|e| !e.id.contains('#')).unwrap();
+    Event { id: format!("x#{key}"), start: key.into(), rules: vec![], excluded: vec![], series_part: true, ..m }
+}
+
+#[test]
+fn satu_kejadian_dipisah_dari_serinya() {
+    // Bentuk waktu mengikuti serinya: zona bernama, UTC, tanpa zona, dan seharian.
+    for (start, end, key, rid) in [
+        ("DTSTART;TZID=Asia/Jakarta:20270104T090000", "DTEND;TZID=Asia/Jakarta:20270104T100000", "2027-01-06T09:00:00", "RECURRENCE-ID;TZID=Asia/Jakarta:20270106T090000"),
+        ("DTSTART:20270104T020000Z", "DURATION:PT1H", "2027-01-06T02:00:00", "RECURRENCE-ID:20270106T020000Z"),
+        ("DTSTART:20270104T090000", "DTEND:20270104T100000", "2027-01-06T09:00:00", "RECURRENCE-ID:20270106T090000"),
+        ("DTSTART;VALUE=DATE:20270104", "DTEND;VALUE=DATE:20270105", "2027-01-06T00:00:00", "RECURRENCE-ID;VALUE=DATE:20270106"),
+    ] {
+        let text = file(&format!("BEGIN:VEVENT\nUID:u\nX-LAIN:tetap\n{start}\n{end}\nSUMMARY:Seri\nRRULE:FREQ=DAILY;COUNT=4\nBEGIN:VALARM\nACTION:DISPLAY\nTRIGGER:-PT15M\nEND:VALARM\nEND:VEVENT"));
+        let id = format!("x#{key}");
+        let before = alone(&text, key);
+        let go = |extra| edit(&text, &id, &before, &form(&before, extra), JKT, now());
+        assert_eq!(go(json!({})).unwrap(), text, "tanpa perubahan tidak ada yang ditulis");
+        let out = go(json!({ "title": "Sendiri" })).unwrap();
+        assert!(out.contains(rid), "{out}");
+        assert_eq!((out.matches("RRULE").count(), out.matches("X-LAIN:tetap").count(), out.matches("TRIGGER:-PT15M").count()), (1, 2, 2), "{out}");
+        let (was, is) = (starts(&text, "2027-01-01", "2027-02-01"), starts(&out, "2027-01-01", "2027-02-01"));
+        assert_eq!(is, [was[0].clone(), was[1].clone(), was[2].replace("Seri", "Sendiri"), was[3].clone()]);
+        // Dihapus: hanya kejadian itu yang hilang, dan tidak bisa disunting lagi.
+        let left = remove(&text, &id, JKT, now()).unwrap().unwrap();
+        assert!(left.contains(&rid.replace("RECURRENCE-ID", "EXDATE")), "{left}");
+        assert_eq!(starts(&left, "2027-01-01", "2027-02-01"), [was[0].clone(), was[1].clone(), was[3].clone()]);
+        assert_eq!(remove(&left, &id, JKT, now()).unwrap().unwrap(), left);
+        assert_eq!(edit(&left, &id, &before, &form(&before, json!({ "title": "y" })), JKT, now()).unwrap_err(), GONE);
+        // Waktu yang bukan bagian seri ini.
+        assert_eq!(edit(&text, "x#2027-03-01T09:00:00", &before, &form(&before, json!({ "title": "y" })), JKT, now()).unwrap_err(), GONE);
+    }
+    // Dipindah jam, lalu kejadian kedua dari seri yang sama dipisah juga.
+    let text = file(SERIES);
+    let before = alone(&text, "2027-01-08T09:00:00");
+    let out = edit(&text, &before.id, &before, &form(&before, json!({ "start": "2027-01-08T13:00:00" })), JKT, now()).unwrap();
+    assert_eq!(starts(&out, "2027-01-08", "2027-01-09"), ["2027-01-08T06:00:00Z Seri"]);
+    assert_eq!(out.matches("RECURRENCE-ID").count(), text.matches("RECURRENCE-ID").count() + 1);
+}
+
 #[test]
 fn peserta_ditambah_dan_dibuang() {
     let text = file("BEGIN:VEVENT\nUID:u\nDTSTART:20270105T020000Z\nDTEND:20270105T030000Z\nSUMMARY:R\nSEQUENCE:4\nORGANIZER;CN=Saya:mailto:saya@contoh.test\nATTENDEE;PARTSTAT=ACCEPTED:mailto:saya@contoh.test\nATTENDEE;CN=Ani;PARTSTAT=ACCEPTED:mailto:ani@contoh.test\nATTENDEE;PARTSTAT=DECLINED:mailto:budi@contoh.test\nEND:VEVENT");

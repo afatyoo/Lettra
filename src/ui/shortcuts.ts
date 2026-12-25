@@ -9,6 +9,7 @@ export type ShortcutAction =
   | { kind: "forward" }
   | { kind: "star" }
   | { kind: "unread" }
+  | { kind: "snooze" }
   | { kind: "inbox" }
   | { kind: "shortcuts" }
   | { kind: "none" };
@@ -42,6 +43,8 @@ export function shortcutAction(key: string, pendingG: boolean): ShortcutAction {
       return { kind: "star" };
     case "u":
       return { kind: "unread" };
+    case "z":
+      return { kind: "snooze" };
     case "?":
       return { kind: "shortcuts" };
     default:

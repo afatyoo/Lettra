@@ -47,6 +47,9 @@ pub struct Email {
     pub unread: bool,
     pub flagged: bool,
     pub has_attachment: bool,
+    /// Isinya terenkripsi, jadi tidak ada pratinjau.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub encrypted: bool,
     /// Ukuran email dalam byte (JMAP `size`), untuk urutan berdasarkan ukuran.
     #[serde(default)]
     pub size: u64,
@@ -85,6 +88,9 @@ pub struct Body {
     /// Tautan berhenti berlangganan dari header List-Unsubscribe.
     #[serde(default)]
     pub unsubscribe: Option<crate::labels::Unsubscribe>,
+    /// Isi undangan (.ics) per lampiran, supaya kartunya tetap ada saat offline (akun IMAP).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub calendars: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -151,6 +157,10 @@ const MIGRATIONS: &[&str] = &[
        error TEXT, PRIMARY KEY(kind, uid));",
     // 9: cari isi email menurut Message-ID (Buka email dari tugas).
     "CREATE INDEX IF NOT EXISTS bodies_message_id ON bodies(json_extract(data, '$.messageId'));",
+    // 10: email yang ditunda. Hanya ada di komputer ini, jadi bukan cache.
+    "CREATE TABLE IF NOT EXISTS snoozed(email_id TEXT PRIMARY KEY, print TEXT NOT NULL, until TEXT NOT NULL, returned INTEGER NOT NULL DEFAULT 0);",
+    // 11: email mentah yang dienkripsi atau ditandatangani. Isi yang sudah dibuka tidak pernah disimpan.
+    "CREATE TABLE IF NOT EXISTS sealed(email_id TEXT PRIMARY KEY, raw BLOB NOT NULL);",
 ];
 
 fn user_version(db: &Connection) -> Result<i64> {
@@ -178,7 +188,8 @@ fn migrate(db: &mut Connection, steps: &[&str]) -> Result<()> {
     Ok(())
 }
 
-const DELETE_EMAIL: [&str; 3] = ["DELETE FROM emails WHERE id=?1", "DELETE FROM email_mailbox WHERE email_id=?1", "DELETE FROM bodies WHERE email_id=?1"];
+const DELETE_EMAIL: [&str; 4] =
+    ["DELETE FROM emails WHERE id=?1", "DELETE FROM email_mailbox WHERE email_id=?1", "DELETE FROM bodies WHERE email_id=?1", "DELETE FROM sealed WHERE email_id=?1"];
 
 pub struct Store {
     db: Connection,
@@ -277,7 +288,7 @@ impl Store {
     }
 
     pub fn clear_emails(&mut self) -> Result<()> {
-        self.db.execute_batch("DELETE FROM emails; DELETE FROM email_mailbox; DELETE FROM bodies;").map_err(e)
+        self.db.execute_batch("DELETE FROM emails; DELETE FROM email_mailbox; DELETE FROM bodies; DELETE FROM sealed;").map_err(e)
     }
 
     pub fn email(&self, id: &str) -> Result<Option<Email>> {
@@ -286,7 +297,7 @@ impl Store {
 
     pub fn emails_in(&self, mailbox_id: &str, limit: usize) -> Result<Vec<Email>> {
         self.rows(
-            "SELECT e.data FROM emails e JOIN email_mailbox m ON m.email_id=e.id WHERE m.mailbox_id=?1 ORDER BY e.received_at DESC LIMIT ?2",
+            "SELECT e.data FROM emails e JOIN email_mailbox m ON m.email_id=e.id WHERE m.mailbox_id=?1 ORDER BY e.received_at DESC, e.id DESC LIMIT ?2",
             params![mailbox_id, limit as i64],
         )
     }
@@ -294,7 +305,7 @@ impl Store {
     pub fn emails_with_keyword(&self, slug: &str, limit: usize) -> Result<Vec<Email>> {
         let key = format!("$label-{slug}");
         self.rows(
-            "SELECT data FROM emails WHERE EXISTS (SELECT 1 FROM json_each(data, '$.keywords') WHERE value = ?1) ORDER BY received_at DESC LIMIT ?2",
+            "SELECT data FROM emails WHERE EXISTS (SELECT 1 FROM json_each(data, '$.keywords') WHERE value = ?1) ORDER BY received_at DESC, id DESC LIMIT ?2",
             params![key, limit as i64],
         )
     }
@@ -313,6 +324,16 @@ impl Store {
         self.upsert_emails(&[email]).map_err(e)
     }
 
+    /// Lepas satu keyword dari semua email di cache. Mengembalikan id email yang berubah.
+    pub fn clear_keyword(&mut self, keyword: &str) -> Result<Vec<String>> {
+        let mut list: Vec<Email> = self.rows("SELECT data FROM emails WHERE EXISTS (SELECT 1 FROM json_each(data, '$.keywords') WHERE value = ?1)", [keyword])?;
+        for m in &mut list {
+            m.keywords.retain(|k| k != keyword);
+        }
+        self.upsert_emails(&list)?;
+        Ok(list.into_iter().map(|m| m.id).collect())
+    }
+
     pub fn emails_in_thread(&self, thread_id: &str) -> Result<Vec<Email>> {
         self.rows(
             "SELECT data FROM emails WHERE json_extract(data, '$.threadId')=?1 ORDER BY received_at ASC LIMIT 200",
@@ -320,9 +341,44 @@ impl Store {
         )
     }
 
+    /// Email satu percakapan di satu folder.
+    pub fn thread_in(&self, thread_id: &str, mailbox_id: &str) -> Result<Vec<Email>> {
+        self.rows(
+            "SELECT e.data FROM emails e JOIN email_mailbox m ON m.email_id=e.id WHERE json_extract(e.data, '$.threadId')=?1 AND m.mailbox_id=?2",
+            [thread_id, mailbox_id],
+        )
+    }
+
+    /// Email yang masih ditunda di satu folder, yang paling cepat kembali dulu.
+    pub fn snoozed_in(&self, mailbox_id: &str) -> Result<Vec<Email>> {
+        self.rows(
+            "SELECT e.data FROM snoozed s JOIN emails e ON e.id=s.email_id JOIN email_mailbox m ON m.email_id=e.id WHERE s.returned=0 AND m.mailbox_id=?1 ORDER BY s.until, e.received_at DESC",
+            [mailbox_id],
+        )
+    }
+
+    pub fn snooze_rows(&self) -> Result<Vec<crate::snooze::Row>> {
+        let mut q = self.db.prepare("SELECT email_id, print, until, returned FROM snoozed ORDER BY until, email_id").map_err(e)?;
+        let rows = q.query_map([], |r| Ok(crate::snooze::Row { email_id: r.get(0)?, print: r.get(1)?, until: r.get(2)?, returned: r.get(3)? })).map_err(e)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(e)
+    }
+
+    /// Waktu kembali terdekat setelah `now`.
+    pub fn snooze_next(&self, now: &str) -> Result<Option<String>> {
+        self.db.query_row("SELECT min(until) FROM snoozed WHERE returned=0 AND until > ?1", [now], |r| r.get(0)).map_err(e)
+    }
+
+    pub fn snooze_put(&self, r: &crate::snooze::Row) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO snoozed VALUES(?1, ?2, ?3, ?4)", params![r.email_id, r.print, r.until, r.returned]).map(|_| ()).map_err(e)
+    }
+
+    pub fn snooze_remove(&self, email_id: &str) -> Result<()> {
+        self.db.execute("DELETE FROM snoozed WHERE email_id=?1", [email_id]).map(|_| ()).map_err(e)
+    }
+
     pub fn flagged(&self, limit: usize) -> Result<Vec<Email>> {
         self.rows(
-            "SELECT data FROM emails WHERE json_extract(data, '$.flagged') = 1 ORDER BY received_at DESC LIMIT ?1",
+            "SELECT data FROM emails WHERE json_extract(data, '$.flagged') = 1 ORDER BY received_at DESC, id DESC LIMIT ?1",
             [limit as i64],
         )
     }
@@ -503,6 +559,16 @@ impl Store {
         Ok(self.rows("SELECT data FROM bodies WHERE email_id=?1", [email_id])?.pop())
     }
 
+    /// Email mentah yang dienkripsi atau ditandatangani, dalam bentuk aslinya dari server.
+    pub fn sealed(&self, email_id: &str) -> Result<Option<Vec<u8>>> {
+        use rusqlite::OptionalExtension;
+        self.db.query_row("SELECT raw FROM sealed WHERE email_id=?1", [email_id], |r| r.get(0)).optional().map_err(e)
+    }
+
+    pub fn set_sealed(&self, email_id: &str, raw: &[u8]) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO sealed VALUES(?1, ?2)", params![email_id, raw]).map(|_| ()).map_err(e)
+    }
+
     /// Email di cache yang isinya punya Message-ID ini (tanpa kurung sudut). Sampah dan Junk dipilih terakhir.
     pub fn email_by_message_id(&self, message_id: &str, avoid: &[String]) -> Result<Option<Email>> {
         let found: Vec<Email> = self.rows(
@@ -607,6 +673,30 @@ impl Store {
             out.push(Op { id, kind, payload: serde_json::from_str(&payload).map_err(e)?, error });
         }
         Ok(out)
+    }
+
+    /// Email yang belum terkirim (id, waktu boleh dikirim), tanpa memuat isi dan lampirannya.
+    pub fn pending_sends(&self) -> Result<Vec<(i64, chrono::DateTime<chrono::Utc>)>> {
+        let mut stmt = self.db.prepare("SELECT id, coalesce(json_extract(payload, '$.sendAfter'), '1970-01-01T00:00:00Z') FROM ops WHERE kind='send' AND error IS NULL").map_err(e)?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).map_err(e)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, at) = row.map_err(e)?;
+            out.push((id, chrono::DateTime::parse_from_rfc3339(&at).map_err(e)?.to_utc()));
+        }
+        Ok(out)
+    }
+
+    /// Email yang belum terkirim: (semua, yang terjadwal).
+    pub fn unsent(&self) -> Result<(u32, u32)> {
+        self.db.query_row("SELECT count(*), count(CASE WHEN error IS NULL THEN json_extract(payload, '$.sendAt') END) FROM ops WHERE kind='send'", [], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)
+    }
+
+    /// Email terjadwal yang lampirannya masih menunjuk email lain di server.
+    pub fn unsecured_sends(&self) -> Result<Vec<i64>> {
+        let mut stmt = self.db.prepare("SELECT id FROM ops WHERE kind='send' AND error IS NULL AND json_extract(payload, '$.sendAt') IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(payload, '$.attachments') WHERE coalesce(json_extract(value, '$.blobId'), '') <> '' AND coalesce(json_extract(value, '$.data'), '') = '')").map_err(e)?;
+        let rows = stmt.query_map([], |r| r.get(0)).map_err(e)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(e)
     }
 
     pub fn set_op_error(&self, id: i64, error: &str) -> Result<()> {

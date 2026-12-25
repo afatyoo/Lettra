@@ -1,6 +1,7 @@
 //! Tugas, catatan, kalender, dan sinkron IMAP ke server email sungguhan. Cara termudah: dev/live-tests.sh, yang membuat
 //! server sekali pakai (sama dengan CI). Ke server uji lokal yang sudah ada (dev/docker-compose.yml):
 //! LETTRA_LIVE_USER=.. LETTRA_LIVE_PASS=.. LETTRA_LIVE_CERT=<DER base64, untuk IMAP> cargo test --lib pim_live -- --ignored --test-threads=1
+// Carbonio dan Zimbra: tambahkan LETTRA_LIVE_GUEST_IMAP=1 dan LETTRA_LIVE_NO_LABELS=1, dengan dua akun kosong.
 use crate::account::{for_test, Account, Active};
 use crate::mailconf::{MailConf, Protocol, Security, ServerConf};
 use crate::notes::{NoteFile, NoteInput};
@@ -34,9 +35,26 @@ pub fn imap_on(dir: &std::path::Path, incoming: u16) -> Arc<Active> {
     // Server uji memakai sertifikat buatan sendiri: dipercaya lewat pin, seperti pilihan pengguna di aplikasi.
     let pin = std::env::var("LETTRA_LIVE_CERT").ok();
     let server = |port| ServerConf { host: "127.0.0.1".into(), port, security: Security::Tls, username: var("LETTRA_LIVE_USER"), pinned_cert: pin.clone() };
-    let mail = MailConf { protocol: Protocol::Imap, incoming: server(incoming), smtp: server(1465), pop_delete: false, ews_url: None };
+    let mail = MailConf { protocol: Protocol::Imap, incoming: server(incoming), smtp: server(port("LETTRA_LIVE_SMTPS_PORT", 1465)), pop_delete: false, ews_url: None };
     let account = Account { email: var("LETTRA_LIVE_USER"), server: http().parse().unwrap(), mail: Some(mail) };
     for_test(dir, account, &var("LETTRA_LIVE_PASS"))
+}
+
+fn pop3(dir: &std::path::Path) -> Arc<Active> {
+    let a = imap(dir);
+    let mut account = a.account.clone();
+    let mail = account.mail.as_mut().unwrap();
+    mail.protocol = Protocol::Pop3;
+    mail.incoming.port = port("LETTRA_LIVE_POP3S_PORT", 1995);
+    drop(a);
+    for_test(dir, account, &var("LETTRA_LIVE_PASS"))
+}
+
+/// Akun POP3 yang tidak pernah tersambung ke mana pun, untuk tes biasa.
+pub fn offline_pop3(dir: &std::path::Path) -> Arc<Active> {
+    let server = ServerConf { host: "127.0.0.1".into(), port: 1, security: Security::Tls, username: "lokal@lettra.test".into(), pinned_cert: None };
+    let mail = MailConf { protocol: Protocol::Pop3, incoming: server.clone(), smtp: server, pop_delete: false, ews_url: None };
+    for_test(dir, Account { email: "lokal@lettra.test".into(), server: "pop://127.0.0.1".parse().unwrap(), mail: Some(mail) }, "rahasia")
 }
 
 /// Exchange. Stalwart juga melayani EWS setelah `Exchange.enable` dinyalakan.
@@ -85,6 +103,10 @@ async fn copies(a: &Active, kind: Kind, uid: &str) -> usize {
 
 /// Buang folder tugas dan catatan dari tes sebelumnya. Hanya untuk akun uji di server lokal.
 async fn wipe(a: &Active) {
+    // Server tanpa JMAP diuji dengan akun yang masih kosong.
+    if std::env::var("LETTRA_LIVE_GUEST_IMAP").is_ok() {
+        return;
+    }
     let s = a.session().await.unwrap();
     let r = s.call("Mailbox/get", serde_json::json!({})).await.unwrap();
     let ids: Vec<&str> = r["list"].as_array().unwrap().iter().filter(|m| matches!(m["name"].as_str(), Some("Tasks" | "Notes" | "Lettra Tasks" | "Lettra Notes"))).filter_map(|m| m["id"].as_str()).collect();
@@ -360,6 +382,127 @@ async fn pim_live_kejadian_khusus() {
     s.call("CalendarEvent/set", serde_json::json!({ "accountId": account, "destroy": [id] })).await.unwrap();
 }
 
+/// Satu kejadian diubah dan dihapus dari Lettra (JMAP), tanpa menimpa perubahan dari perangkat lain.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_satu_kejadian_jmap() {
+    use crate::calendar::{self, EventInput};
+    use crate::commands::{queue_delete, queue_save};
+    let dir = tempfile::tempdir().unwrap();
+    let a = jmap(dir.path());
+    let s = a.session().await.unwrap();
+    calendar::sync(&s, &a.db).await.unwrap();
+    let cal = a.db.lock().unwrap().calendars().unwrap()[0].id.clone();
+    let account = s.account_for("urn:ietf:params:jmap:calendars").unwrap().to_string();
+    let title = format!("Uji satu {}", chrono::Utc::now().timestamp_millis());
+    let base = serde_json::json!({ "calendarId": cal, "title": title, "description": "Isi", "location": "Ruang 1", "start": "2027-02-01T09:00:00", "timeZone": "Asia/Jakarta", "duration": "PT1H", "allDay": false, "repeat": "daily", "repeatCount": 4 });
+    let id = calendar::save(&s, &a.db, &account, &serde_json::from_value::<EventInput>(base.clone()).unwrap()).await.unwrap().id;
+    let part = |day: &str| format!("{id}#2027-02-{day}T09:00:00");
+    let get = |id: &str| crate::occurrence::find(&a.db.lock().unwrap(), id).unwrap();
+    let edit = |day: &str, extra: serde_json::Value| {
+        let e = get(&part(day)).unwrap();
+        let mut v = serde_json::json!({ "id": e.id, "calendarId": cal, "title": e.title, "description": e.description, "location": e.location, "start": e.start, "timeZone": e.time_zone, "duration": e.duration, "allDay": e.all_day, "repeat": "none", "alertChanged": false });
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        queue_save(&a, "event_save", v).unwrap();
+    };
+    let send = || async {
+        let problems = crate::ops::flush(&s, &a.db).await.unwrap();
+        assert!(problems.is_empty(), "ditolak server: {}", problems.len());
+        calendar::sync(&s, &a.db).await.unwrap();
+    };
+    let seen = || {
+        let e = get(&id).unwrap();
+        crate::recurrence::expand(&e, "2027-01-01T00:00:00Z".parse().unwrap(), "2027-04-01T00:00:00Z".parse().unwrap()).into_iter().map(|o| (o.title.replace(&title, "Seri"), o.start_utc[8..16].to_string())).collect::<Vec<_>>()
+    };
+    let row = |t: &str, s: &str| (t.to_string(), s.to_string());
+
+    // Perangkat lain mengganti judul tanggal 3 setelah Lettra terakhir sinkron.
+    let r = s.call("CalendarEvent/set", serde_json::json!({ "accountId": account, "update": { &id: { "recurrenceOverrides": { "2027-02-03T09:00:00": { "title": "Dari ponsel" } } } } })).await.unwrap();
+    assert!(r["notUpdated"].as_object().is_none_or(|m| m.is_empty()), "{r}");
+    edit("02", serde_json::json!({ "title": "Khusus", "start": "2027-02-02T13:00:00", "duration": "PT30M", "timeChanged": true, "location": "Ruang 9", "locationChanged": true, "description": "Baru", "descriptionChanged": true, "alertMinutes": 10, "alertChanged": true }));
+    send().await;
+    let want = [row("Seri", "01T02:00"), row("Khusus", "02T06:00"), row("Dari ponsel", "03T02:00"), row("Seri", "04T02:00")];
+    assert_eq!(seen(), want);
+    let one = get(&part("02")).unwrap();
+    assert_eq!((one.location.as_str(), one.description.as_str(), one.duration.as_str(), one.alerts.iter().map(|a| a.offset_seconds).collect::<Vec<_>>()), ("Ruang 9", "Baru", "PT30M", vec![-600]));
+    let other = get(&part("04")).unwrap();
+    assert_eq!((other.location.as_str(), other.description.as_str(), other.alerts.len()), ("Ruang 1", "Isi", 0));
+
+    // Dikembalikan ke jam asli dan tanpa tempat; bagian lain tetap.
+    edit("02", serde_json::json!({ "start": "2027-02-02T09:00:00", "timeChanged": true, "location": "", "locationChanged": true }));
+    send().await;
+    let one = get(&part("02")).unwrap();
+    assert_eq!((one.title.as_str(), one.start.as_str(), one.location.as_str(), one.description.as_str()), ("Khusus", "2027-02-02T09:00:00", "", "Baru"));
+
+    // Judul seri diganti: kejadian yang punya judul sendiri tidak ikut.
+    let mut again = base.clone();
+    again.as_object_mut().unwrap().extend(serde_json::json!({ "id": id, "title": format!("{title} ubah"), "recurrence": "keep" }).as_object().unwrap().clone());
+    queue_save(&a, "event_save", again).unwrap();
+    send().await;
+    assert_eq!(seen().into_iter().map(|r| r.0).collect::<Vec<_>>(), ["Seri ubah", "Khusus", "Dari ponsel", "Seri ubah"]);
+
+    // Dihapus satu per satu; yang terakhir membuang serinya.
+    let remove = |day: &str| queue_delete(&a, "event_save", "event_delete", serde_json::json!({ "id": part(day), "notify": false })).unwrap();
+    remove("03");
+    assert_eq!(seen().len(), 3, "langsung hilang sebelum terkirim");
+    send().await;
+    assert_eq!(seen().into_iter().map(|r| r.1).collect::<Vec<_>>(), ["01T02:00", "02T02:00", "04T02:00"]);
+    // Sinkron dari nol memberi hasil yang sama.
+    a.db.lock().unwrap().remove_meta("eventState").unwrap();
+    calendar::sync(&s, &a.db).await.unwrap();
+    assert_eq!(seen().len(), 3);
+    for day in ["01", "02", "04"] {
+        remove(day);
+    }
+    send().await;
+    assert!(get(&id).is_none());
+    let r = s.call("CalendarEvent/get", serde_json::json!({ "accountId": account, "ids": [id] })).await.unwrap();
+    assert_eq!(r["notFound"][0], id.as_str(), "{r}");
+}
+
+/// Exchange: seluruh seri diubah dan dihapus lewat salah satu kejadiannya.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_seluruh_seri_ews() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = ews(dir.path());
+    let title = format!("Uji seri {}", chrono::Utc::now().timestamp_millis());
+    let day = (chrono::Utc::now() + chrono::Duration::days(7)).format("%Y-%m-%d");
+    let refresh = || async {
+        let (problems, _, _) = crate::ews::refresh(&a.db, a.mail().unwrap(), &a.password().unwrap()).await.unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+    };
+    let mine = || {
+        let mut l: Vec<_> = a.db.lock().unwrap().events().unwrap().into_iter().filter(|e| e.title.contains(&title)).collect();
+        l.sort_by(|x, y| x.start.cmp(&y.start));
+        l
+    };
+    let base = serde_json::json!({ "calendarId": "x", "title": title, "description": "Isi", "location": "Ruang 1", "start": format!("{day}T09:00:00"), "timeZone": "Asia/Jakarta", "duration": "PT1H", "allDay": false, "repeat": "daily", "repeatCount": 3 });
+    crate::commands::queue_save(&a, "event_save", base.clone()).unwrap();
+    refresh().await;
+    let list = mine();
+    eprintln!("kejadian: {:?}", list.iter().map(|e| (&e.start, e.series_part, &e.uid)).collect::<Vec<_>>());
+    assert_eq!(list.len(), 3);
+    assert!(list.iter().all(|e| e.series_part && e.uid == list[0].uid));
+    let mut v = base;
+    v.as_object_mut().unwrap().extend(serde_json::json!({ "id": list[1].id, "wholeSeries": true, "title": format!("Baru {title}"), "titleChanged": true, "location": "Ruang 2", "locationChanged": true, "alertChanged": false, "repeat": "none" }).as_object().unwrap().clone());
+    crate::commands::queue_save(&a, "event_save", v).unwrap();
+    assert!(mine().iter().all(|e| e.title.starts_with("Baru") && e.location == "Ruang 2"), "langsung terlihat");
+    refresh().await;
+    let now = mine();
+    assert!(now.len() == 3 && now.iter().all(|e| e.title.starts_with("Baru") && e.location == "Ruang 2" && e.description == "Isi"), "{now:?}");
+    assert_eq!(now.iter().map(|e| &e.start).collect::<Vec<_>>(), list.iter().map(|e| &e.start).collect::<Vec<_>>());
+    // Satu kejadian dihapus: dua lainnya tetap.
+    let remove = |id: &str, series: bool| crate::commands::queue_delete(&a, "event_save", "event_delete", serde_json::json!({ "id": id, "notify": false, "series": series })).unwrap();
+    remove(&now[0].id, false);
+    refresh().await;
+    assert_eq!(mine().len(), 2);
+    remove(&mine()[1].id, true);
+    assert!(mine().is_empty(), "langsung hilang");
+    refresh().await;
+    assert!(mine().is_empty(), "{:?}", mine());
+}
+
 /// Sinkron email IMAP berulang saat isi folder berubah. Di beta.6 sampai beta.10 sinkron kedua macet
 /// selamanya, jadi jalannya di thread sendiri: kunci yang macet menahan thread dan batas waktu tokio tidak pernah tiba.
 #[test]
@@ -410,24 +553,152 @@ async fn folder_berubah() {
     let caps = crate::imap::caps(&mut o).await;
     let op = |kind: &str| Op { id: 0, kind: kind.into(), payload: serde_json::json!({ "id": id, "value": true }), error: None };
     crate::imap::execute(&mut o, &caps, &op("seen")).await.unwrap();
-    assert!(sync().await.is_empty(), "perubahan flag bukan email baru");
+    let fresh = sync().await;
+    assert!(fresh.is_empty(), "perubahan flag bukan email baru: {:?}", fresh.iter().map(|m| (&m.id, &m.subject)).collect::<Vec<_>>());
     assert_eq!(subjects(), [row(1, false), row(2, true)]);
     crate::imap::execute(&mut o, &caps, &op("destroy")).await.unwrap();
     sync().await;
     assert_eq!(subjects(), [row(2, true)]);
 
+    // Folder dikosongkan: email berikutnya tetap email baru, bukan sinkron pertama.
+    let id = a.db.lock().unwrap().emails_in(&folder, 100).unwrap()[0].id.clone();
+    let op = Op { id: 0, kind: "destroy".into(), payload: serde_json::json!({ "id": id, "value": true }), error: None };
+    crate::imap::execute(&mut o, &caps, &op).await.unwrap();
+    assert!(sync().await.is_empty());
+    assert!(subjects().is_empty());
+    o.append(&folder, None, None, mail(3)).await.unwrap();
+    let fresh = sync().await;
+    assert_eq!(fresh.iter().map(|m| m.subject.as_str()).collect::<Vec<_>>(), ["Email 3"]);
+    assert!(sync().await.is_empty(), "tidak diberitahukan dua kali");
+
     // Folder dihapus di server: email lokalnya ikut hilang.
     crate::imap::folder_op(&mut o, &other.db, "delete", &folder, "").await.unwrap();
+    // Carbonio memutus koneksi yang sedang membuka folder itu; percobaan berikutnya harus pulih sendiri.
+    {
+        let mut s = a.imap().await.unwrap();
+        match crate::imap::sync(&mut s, &a.db).await {
+            Ok(_) | Err(crate::jmap::Error::Offline(_)) => {}
+            Err(e) => panic!("{e:?}"),
+        }
+    }
     sync().await;
     assert!(subjects().is_empty());
 }
 
+/// Tunda kirim: yang dibatalkan tidak pernah sampai, sisanya terkirim sekali walau aplikasi ditutup di antaranya.
+async fn urungkan_kirim(make: fn(&std::path::Path) -> Arc<Active>) {
+    async fn flush(a: &Active) {
+        let _syncing = a.busy.lock().await;
+        let (done, stopped) = tokio::time::timeout(std::time::Duration::from_secs(20), crate::outbox::send_due(a)).await.expect("tidak menunggu sinkron");
+        assert!(stopped.is_none() && done.iter().all(|o| o.error.is_none()), "{stopped:?}");
+    }
+    let guest = Guest::new("urungkan");
+    let arrived = || async {
+        let mut list = guest_mail(&guest.account).await;
+        list.retain(|s| s.contains(&guest.tag));
+        list
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let a = make(dir.path());
+    if a.mail().is_some_and(|m| m.protocol == Protocol::Pop3) {
+        flush(&a).await;
+    } else {
+        sync(&a).await;
+    }
+    let queue = |name: &str| {
+        let m = crate::ops::Outgoing { to: var("LETTRA_LIVE_GUEST"), subject: format!("{} {name}", guest.tag), html: "<p>Isi</p>".into(), text: "Isi".into(), hold_seconds: 4, ..Default::default() };
+        crate::ops::queue_send(&a.db.lock().unwrap(), &a.account.email, m).unwrap()
+    };
+    let batal = queue("batal");
+    let kirim = queue("kirim");
+    flush(&a).await;
+    assert_eq!(a.db.lock().unwrap().ops().unwrap().len(), 2, "masih ditahan");
+    let back = crate::ops::cancel_send(&a.db.lock().unwrap(), batal).unwrap();
+    assert_eq!(back["subject"], format!("{} batal", guest.tag));
+    drop(a);
+
+    let a = make(dir.path());
+    tokio::time::sleep(std::time::Duration::from_millis(4100)).await;
+    assert!(crate::ops::cancel_send(&a.db.lock().unwrap(), kirim).is_err(), "waktunya sudah habis");
+    flush(&a).await;
+    flush(&a).await;
+    let left: Vec<i64> = a.db.lock().unwrap().ops().unwrap().iter().map(|o| o.id).collect();
+    assert_eq!(left, [batal], "yang batal tetap di Kotak Keluar sampai dibuka lagi");
+    for _ in 0..50 {
+        if !arrived().await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(arrived().await, [format!("{} kirim", guest.tag)]);
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_urungkan_kirim_jmap() {
+    urungkan_kirim(jmap).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_urungkan_kirim_ews() {
+    urungkan_kirim(ews).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_urungkan_kirim_imap() {
+    urungkan_kirim(imap).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_urungkan_kirim_pop3() {
+    urungkan_kirim(pop3).await;
+}
+
 /// Isi kotak masuk peserta: subjek tiap email, terlama dulu.
 async fn guest_mail(g: &Active) -> Vec<String> {
+    if std::env::var("LETTRA_LIVE_GUEST_IMAP").is_ok() {
+        return guest_mail_imap().await;
+    }
     let s = g.session().await.unwrap();
     let ids = s.call("Email/query", serde_json::json!({ "sort": [{ "property": "receivedAt", "isAscending": true }] })).await.unwrap()["ids"].clone();
     let r = s.call("Email/get", serde_json::json!({ "ids": ids, "properties": ["subject"] })).await.unwrap();
     r["list"].as_array().unwrap().iter().map(|m| m["subject"].as_str().unwrap_or_default().to_string()).collect()
+}
+
+/// Sama, untuk server tanpa JMAP. Carbonio tidak menulis jenis undangan di subjek, jadi dibaca dari berkas ICS.
+async fn guest_mail_imap() -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let list = inbox_ics(&guest_imap(dir.path())).await;
+    list.iter().map(|(subject, ics)| {
+        let kind = if ics.contains("METHOD:CANCEL") { "Cancelled" } else if ics.contains("SEQUENCE:0") { "Invitation" } else { "Updated" };
+        format!("{kind}: {subject}")
+    }).collect()
+}
+
+fn guest_imap(dir: &std::path::Path) -> Arc<Active> {
+    let server = ServerConf { host: "127.0.0.1".into(), port: port("LETTRA_LIVE_IMAPS_PORT", 1993), security: Security::Tls, username: var("LETTRA_LIVE_GUEST"), pinned_cert: std::env::var("LETTRA_LIVE_CERT").ok() };
+    let smtp = ServerConf { port: port("LETTRA_LIVE_SMTPS_PORT", 1465), ..server.clone() };
+    let mail = MailConf { protocol: Protocol::Imap, incoming: server, smtp, pop_delete: false, ews_url: None };
+    for_test(dir, Account { email: var("LETTRA_LIVE_GUEST"), server: http().parse().unwrap(), mail: Some(mail) }, &var("LETTRA_LIVE_PASS"))
+}
+
+/// Subjek dan isi .ics tiap email undangan di kotak masuk, terlama dulu.
+async fn inbox_ics(a: &Active) -> Vec<(String, String)> {
+    use futures_util::TryStreamExt;
+    let mut s = a.imap().await.unwrap();
+    if s.examine("INBOX").await.unwrap().exists == 0 {
+        return Vec::new();
+    }
+    let list: Vec<_> = s.uid_fetch("1:*", "(UID BODY.PEEK[])").await.unwrap().try_collect().await.unwrap();
+    list.iter().filter_map(|f| {
+        let m = mail_parser::MessageParser::default().parse(f.body()?)?;
+        let ics = m.parts.iter().filter_map(|p| p.text_contents()).find(|t| t.starts_with("BEGIN:VCALENDAR"))?;
+        Some((m.subject().unwrap_or_default().to_string(), ics.replace("\r\n ", "")))
+    }).collect()
 }
 
 /// Undangan yang benar-benar sampai ke peserta. Judul acara selalu diawali `tag`.
@@ -547,6 +818,29 @@ async fn pim_live_undangan_jmap() {
         g.expect(if tell { 2 } else { 1 }, if tell { "Cancelled" } else { "Invitation" }, kind).await;
     }
 
+    // Satu kejadian dari rapat berulang: peserta dikabari bila jamnya berubah atau dibatalkan, tidak untuk judul.
+    let g = Guest::new("SATU");
+    let mut input = g.input(serde_json::json!({ "repeat": "daily", "repeatCount": 3 }));
+    input.calendar_id = calendar.as_str().unwrap().into();
+    let made = crate::calendar::save(&s, &a.db, &account, &input).await.unwrap();
+    g.expect(1, "Invitation", "rapat berulang").await;
+    let part = |n: i64| format!("{}#{}", made.id, crate::recurrence::format_local(crate::recurrence::parse_local(&made.start).unwrap() + chrono::Duration::days(n)));
+    let change = |extra: serde_json::Value| {
+        let e = crate::occurrence::find(&a.db.lock().unwrap(), &part(1)).unwrap().unwrap();
+        let mut v = serde_json::json!({ "id": e.id, "calendarId": e.calendar_id, "title": e.title, "description": "", "location": "", "start": e.start, "timeZone": e.time_zone, "duration": e.duration, "allDay": false, "repeat": "none", "alertChanged": false, "organizerEmail": var("LETTRA_LIVE_USER") });
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        crate::commands::queue_save(&a, "event_save", v).unwrap();
+    };
+    change(serde_json::json!({ "title": format!("{} judul", g.tag) }));
+    assert!(crate::ops::flush(&s, &a.db).await.unwrap().is_empty());
+    g.expect(1, "Invitation", "judul satu kejadian").await;
+    change(serde_json::json!({ "start": part(1).split_once('#').unwrap().1.replace("T09", "T15"), "timeChanged": true }));
+    assert!(crate::ops::flush(&s, &a.db).await.unwrap().is_empty());
+    g.expect(2, "Updated", "jam satu kejadian").await;
+    crate::commands::queue_delete(&a, "event_save", "event_delete", serde_json::json!({ "id": part(2), "notify": true })).unwrap();
+    assert!(crate::ops::flush(&s, &a.db).await.unwrap().is_empty());
+    g.expect(3, "", "satu kejadian dibatalkan").await;
+
     // Acara buatan beta.11 ke bawah: pesertanya belum pernah diundang, baru tahu saat jamnya berubah.
     let old = Guest::new("LAMA");
     let mail = |e: String| serde_json::json!({ "imip": format!("mailto:{e}") });
@@ -558,6 +852,11 @@ async fn pim_live_undangan_jmap() {
     input.calendar_id = calendar.as_str().unwrap().into();
     crate::calendar::save(&s, &a.db, &account, &input).await.unwrap();
     old.expect(1, "", "acara lama").await;
+}
+
+/// Carbonio dan Zimbra membuang label alamat email.
+fn label(name: &str) -> Option<&str> {
+    std::env::var("LETTRA_LIVE_NO_LABELS").is_err().then_some(name)
 }
 
 /// Kalender dan kontak akun IMAP lewat CalDAV dan CardDAV.
@@ -605,7 +904,7 @@ async fn pim_live_dav() {
     assert_eq!(got[60..], ["Seri & <uji>", "Seri & <uji> pindah"]);
     let contact = || a.db.lock().unwrap().contacts(None).unwrap().into_iter().find(|c| c.uid == format!("k-{stamp}"));
     let c = contact().expect("kontak masuk");
-    assert_eq!((c.name.as_str(), c.emails[0].value.clone(), c.emails[0].label.as_deref()), ("Budi Uji", format!("budi{stamp}@contoh.test"), Some("work")));
+    assert_eq!((c.name.as_str(), c.emails[0].value.clone(), c.emails[0].label.as_deref()), ("Budi Uji", format!("budi{stamp}@contoh.test"), label("work")));
 
     // Diubah dan dihapus dari aplikasi lain; kejadian yang dipindah tidak lagi ada di versi baru.
     let single = ics("seri", "BEGIN:VEVENT\nUID\nDTSTAMP:20261222T000000Z\nDTSTART;TZID=Asia/Jakarta:20270104T090000\nDURATION:PT1H\nSUMMARY:Seri baru\nEND:VEVENT\n");
@@ -663,7 +962,7 @@ async fn pim_live_dav_kontak() {
     ok(&a).await;
     ok(&other).await;
     let c = get(&other, "Budi");
-    assert_eq!((c.organization.as_str(), c.phones[0].value.as_str(), c.emails[0].label.as_deref(), c.read_only), ("PT Contoh; Jaya", "+62 811", Some("work"), false));
+    assert_eq!((c.organization.as_str(), c.phones[0].value.as_str(), c.emails[0].label.as_deref(), c.read_only), ("PT Contoh; Jaya", "+62 811", label("work"), false));
     assert_eq!((list(&a).len(), get(&a, "Budi").id), (1, c.id.clone()));
 
     // Dua perangkat mengubah bagian berbeda dari kontak yang sama.
@@ -701,7 +1000,7 @@ async fn pim_live_dav_kontak() {
     ok(&a).await;
     ok(&other).await;
     let jose = get(&other, "José");
-    assert_eq!((jose.phones[0].value.as_str(), jose.emails[0].label.as_deref()), ("0811", Some("work")));
+    assert_eq!((jose.phones[0].value.as_str(), jose.emails[0].label.as_deref()), ("0811", label("work")));
     queue_delete(&a, "contact_save", "contact_delete", serde_json::json!({ "id": jose.id })).unwrap();
     ok(&a).await;
 
@@ -862,6 +1161,31 @@ async fn pim_live_dav_acara() {
     let want = ["2027-01-05T04:00:00Z Seri", "2027-01-07T04:00:00Z Seri", "2027-01-08T04:00:00Z Seri"];
     assert_eq!((starts(&a), starts(&other)), (want.map(String::from).to_vec(), want.map(String::from).to_vec()));
 
+    // Kejadian yang belum pernah dipisah: satu diubah dan satu dihapus sebelum ada yang terkirim.
+    let series = get(&a, "Seri");
+    let part = |key: &str, extra: Value| {
+        let mut v = edited(&series, extra);
+        (v["id"], v["rules"], v["excluded"]) = (json!(format!("{}#{key}", series.id)), json!([]), json!([]));
+        if v["start"] == json!(series.start) { v["start"] = json!(key); }
+        v
+    };
+    save(&a, part("2027-01-07T11:00:00", json!({ "title": format!("Sendiri {stamp}"), "start": "2027-01-07T15:00:00" })));
+    delete(&a, &format!("{}#2027-01-08T11:00:00", series.id));
+    let want = ["2027-01-05T04:00:00Z Seri", "2027-01-07T08:00:00Z Sendiri"];
+    assert_eq!(starts(&a), want, "langsung terlihat sebelum terkirim");
+    ok(&a).await;
+    ok(&other).await;
+    assert_eq!((starts(&a), starts(&other)), (want.map(String::from).to_vec(), want.map(String::from).to_vec()));
+    assert!(get(&other, "Sendiri").series_part && get(&other, "Seri").rules.len() == 1);
+    // Sudah dihapus di perangkat lain sebelum suntingannya sampai.
+    delete(&other, &get(&other, "Sendiri").id);
+    ok(&other).await;
+    save(&a, edited(&get(&a, "Sendiri"), json!({ "location": "x" })));
+    let told = round(&a).await;
+    assert!(told.len() == 1 && told[0].contains("sudah tidak ada"), "{told:?}");
+    ok(&a).await;
+    assert_eq!(starts(&a), want[..1]);
+
     // Seharian dan zona dengan jam musim panas.
     let mut v = base("Libur");
     (v["allDay"], v["start"], v["duration"]) = (json!(true), json!("2027-02-10T00:00:00"), json!("P2D"));
@@ -933,7 +1257,8 @@ async fn pim_live_undangan_dav() {
             a.db.lock().unwrap().events().unwrap().into_iter().find(|e| e.title.starts_with(&g.tag)).unwrap()
         };
         let e = save(serde_json::json!({})).await;
-        assert_eq!(e.participants.len(), 2);
+        // Carbonio tidak menulis penyelenggara sebagai peserta.
+        assert!(e.participants.iter().any(|p| p.email == var("LETTRA_LIVE_GUEST")), "{:?}", e.participants);
         g.expect(1, "Invitation", "acara baru").await;
         save(serde_json::json!({ "id": e.id, "timeChanged": true })).await;
         g.expect(2, "Updated", "jam").await;
@@ -941,4 +1266,972 @@ async fn pim_live_undangan_dav() {
         round().await;
         g.expect(if tell { 3 } else { 2 }, if tell { "Cancelled" } else { "Updated" }, kind).await;
     }
+}
+
+/// Peserta memakai akun IMAP dan menjawab undangan dari emailnya. Penyelenggara dikabari sekali tiap jawaban.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_undangan_dijawab_imap() {
+    use crate::commands::{queue_delete, queue_save};
+    let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, guest) = (imap(d1.path()), guest_imap(d2.path()));
+    for x in [&a, &guest] {
+        crate::dav::configure(x, &http(), "", None).unwrap();
+        crate::dav::restart(x).await.unwrap();
+        assert!(crate::dav_events::invites(x));
+        println!("alamat menurut server: {:?}", x.db.lock().unwrap().meta(crate::imap_invite::MINE).unwrap());
+    }
+    let round = async |x: &Active| {
+        x.db.lock().unwrap().set_meta("dav.round", "0").unwrap();
+        assert_eq!(crate::dav::refresh(x).await, Vec::<String>::new());
+    };
+    let cal = a.db.lock().unwrap().calendars().unwrap().into_iter().find(|c| c.is_default).unwrap().id;
+    // Undangan sudah ditaruh server di kalender, sudah dihapus dari sana, dan satu kejadian dari seri yang dipindah.
+    for kind in ["JAWAB", "HILANG", "SERI"] {
+        let g = Guest::new(kind);
+        let save = async |extra: serde_json::Value| {
+            let mut v = serde_json::to_value(g.input(extra)).unwrap();
+            v["calendarId"] = cal.clone().into();
+            queue_save(&a, "event_save", v).unwrap();
+            round(&a).await;
+            a.db.lock().unwrap().events().unwrap().into_iter().find(|e| e.title == g.tag).unwrap()
+        };
+        let rule = serde_json::json!({ "rules": [{ "frequency": "daily", "interval": 1, "count": 3 }], "recurrence": "replace" });
+        let made = save(if kind == "SERI" { rule } else { serde_json::json!({}) }).await;
+        let uid = made.uid.clone();
+        // Email undangan terbaru di kotak masuk peserta, dibuka seperti di aplikasi.
+        let open = async |n: usize| {
+            for _ in 0..60 {
+                let mut s = guest.imap().await.unwrap();
+                crate::imap::sync(&mut s, &guest.db).await.unwrap();
+                let inbox = guest.db.lock().unwrap().mailbox_by_role("inbox").unwrap().unwrap().id;
+                let list: Vec<_> = guest.db.lock().unwrap().emails_in(&inbox, 500).unwrap().into_iter().filter(|m| m.subject.contains(&g.tag)).collect();
+                if list.len() >= n {
+                    let id = list.into_iter().max_by_key(|m| crate::imap::parse_id(&m.id).unwrap().1).unwrap().id;
+                    let body = crate::imap::body(&mut s, &guest.db, &id).await.unwrap();
+                    drop(s);
+                    let mut cards = crate::imap_invite::cards(&guest, &body.attachments.iter().collect::<Vec<_>>()).await;
+                    assert_eq!(cards.len(), 1, "{:?}", body.attachments);
+                    return cards.remove(0);
+                }
+                drop(s);
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            panic!("{kind}: undangan ke-{n} tidak sampai");
+        };
+        let mut card = open(1).await;
+        if kind == "SERI" {
+            let day = made.start.split('T').next().unwrap().parse::<chrono::NaiveDate>().unwrap() + chrono::Duration::days(1);
+            // Satu kejadian ditulis langsung ke server, seperti dari aplikasi kalender lain.
+            let url = format!("{}{}", http(), made.id);
+            let web = reqwest::Client::new();
+            let auth = |r: reqwest::RequestBuilder| r.basic_auth(var("LETTRA_LIVE_USER"), Some(var("LETTRA_LIVE_PASS")));
+            let text = auth(web.get(&url)).send().await.unwrap().text().await.unwrap();
+            let (from, to) = (text.find("BEGIN:VEVENT").unwrap(), text.rfind("END:VCALENDAR").unwrap());
+            let d = day.format("%Y%m%d");
+            let part: String = text[from..to].split_inclusive('\n').filter(|l| !["RRULE", "DTSTART", "DTEND", "DURATION", "SEQUENCE"].iter().any(|n| l.starts_with(n))).collect::<String>()
+                .replacen("BEGIN:VEVENT\r\n", &format!("BEGIN:VEVENT\r\nRECURRENCE-ID;TZID=Asia/Jakarta:{d}T090000\r\nDTSTART;TZID=Asia/Jakarta:{d}T150000\r\nDTEND;TZID=Asia/Jakarta:{d}T160000\r\nSEQUENCE:1\r\n"), 1);
+            let r = auth(web.put(&url)).header("Content-Type", "text/calendar; charset=utf-8").body(format!("{}{part}{}", &text[..to], &text[to..])).send().await.unwrap();
+            assert!(r.status().is_success(), "{} {}", r.status(), r.text().await.unwrap());
+            card = open(2).await;
+            assert_eq!(card.start_local, format!("{day}T15:00:00"));
+        } else {
+            assert_eq!(card.start_local, made.start);
+        }
+        assert_eq!((card.title.as_str(), card.method.as_str(), card.my_status.as_deref(), card.error.as_deref()), (g.tag.as_str(), "request", Some("needs-action"), None));
+        assert_eq!(card.organizer, var("LETTRA_LIVE_USER"));
+        round(&guest).await;
+        let mine = || guest.db.lock().unwrap().events().unwrap().into_iter().filter(|e| e.uid == uid).collect::<Vec<_>>();
+        println!("{kind}: di kalender peserta sebelum dijawab: {}", mine().len());
+        if kind == "HILANG" {
+            for e in mine() {
+                queue_delete(&guest, "event_save", "event_delete", serde_json::json!({ "id": e.id, "notify": false })).unwrap();
+            }
+            round(&guest).await;
+            assert!(mine().is_empty());
+        }
+        let replies = async || inbox_ics(&a).await.into_iter().filter(|(_, t)| t.contains("METHOD:REPLY") && t.contains(&uid)).count();
+        let part = kind == "SERI";
+        for (n, status) in ["accepted", "declined"].into_iter().enumerate() {
+            let e = crate::imap_invite::respond(&guest, &card.blob_id, status).await.unwrap();
+            assert_eq!(e.title, g.tag);
+            round(&guest).await;
+            round(&guest).await;
+            assert!(guest.db.lock().unwrap().ops().unwrap().is_empty());
+            let now = open(if part { 2 } else { 1 }).await;
+            assert_eq!(now.my_status.as_deref(), Some(status), "{kind}");
+            assert_eq!(mine().len(), if part { 2 } else { 1 }, "{kind}: {:?}", mine());
+            // Penyelenggara melihat jawabannya.
+            let mut seen = String::new();
+            for _ in 0..40 {
+                round(&a).await;
+                let e = a.db.lock().unwrap().events().unwrap().into_iter().find(|e| e.uid == uid && e.series_part == part).unwrap();
+                seen = e.participants.iter().find(|p| p.email == var("LETTRA_LIVE_GUEST")).map(|p| p.status.clone()).unwrap_or_default();
+                if seen == status && replies().await > n {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            assert_eq!(seen, status, "{kind}: jawaban di kalender penyelenggara");
+            tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+            assert_eq!(replies().await, n + 1, "{kind}: satu kabar tiap jawaban");
+        }
+        queue_delete(&a, "event_save", "event_delete", serde_json::json!({ "id": made.id, "notify": false })).unwrap();
+        round(&a).await;
+    }
+}
+
+/// Pencarian IMAP menemukan email lama yang belum ada di cache, tanpa mengacaukan sinkron sesudahnya.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_imap_cari_di_server() {
+    use crate::search::SearchFilter;
+    const BOX: &str = "Uji cari";
+    let dir = tempfile::tempdir().unwrap();
+    let a = imap(dir.path());
+    let mail = |n: u32, body: &str| format!("From: Budi <budi@contoh.test>\r\nTo: ani@contoh.test\r\nSubject: Laporan {n}\r\nMessage-ID: <cari{n}@contoh.test>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n");
+    {
+        let mut s = a.imap().await.unwrap();
+        let _ = s.delete(BOX).await;
+        s.create(BOX).await.unwrap();
+        s.append(BOX, None, Some("\"01-Feb-2020 10:00:00 +0000\""), mail(1, "kata kunci zamrud dan idé kedua")).await.unwrap();
+        s.append(BOX, None, Some("\"02-Feb-2020 10:00:00 +0000\""), mail(2, "zamrud yang akan dihapus")).await.unwrap();
+        for n in 3..=260 {
+            s.append(BOX, Some("(\\Seen)"), None, mail(n, &format!("isi biasa{}", ".".repeat(n as usize % 20)))).await.unwrap();
+        }
+    }
+    let run = || async {
+        let mut s = a.imap().await.unwrap();
+        crate::imap::sync(&mut s, &a.db).await.unwrap()
+    };
+    let subjects = |v: &[crate::store::Email]| v.iter().map(|m| m.subject.clone()).collect::<Vec<_>>();
+    let count = || a.db.lock().unwrap().emails_in(BOX, 10_000).unwrap().len();
+    let cari = |f: SearchFilter| {
+        let a = a.clone();
+        async move { crate::commands::search_remote(&a, &f).await.unwrap() }
+    };
+    let text = |t: &str| SearchFilter { text: t.into(), ..Default::default() };
+    run().await;
+    assert_eq!(count(), 200, "cache hanya memuat email terbaru");
+
+    // Kata yang hanya ada di isi email lama, urutan kata bebas, dan huruf di luar ASCII.
+    assert_eq!(subjects(&cari(text("zamrud")).await), ["Laporan 2", "Laporan 1"]);
+    assert_eq!(subjects(&cari(text("kunci kata zamrud")).await), ["Laporan 1"]);
+    assert_eq!(subjects(&cari(text("idé")).await), ["Laporan 1"]);
+    let f = SearchFilter { from: Some("budi".into()), to: Some("ani".into()), subject: Some("Laporan".into()), before: Some("2020-02-02".into()), folder: Some(BOX.into()), unread: true, ..Default::default() };
+    let hit = cari(f).await;
+    assert_eq!(subjects(&hit), ["Laporan 1"]);
+    assert!(cari(SearchFilter { folder: Some("inbox".into()), ..text("zamrud") }).await.is_empty());
+    // Hasilnya bisa dibuka dan lampiran tidak salah dikenali.
+    assert!(!crate::imap::raw(&mut a.imap().await.unwrap(), &hit[0].id).await.unwrap().is_empty());
+    assert!(cari(SearchFilter { has_attachment: true, folder: Some(BOX.into()), ..Default::default() }).await.is_empty());
+
+    // Email yang dihapus di sini tapi belum terkirim ke server tidak muncul lagi.
+    let gone = cari(text("dihapus")).await.remove(0).id;
+    {
+        let mut db = a.db.lock().unwrap();
+        crate::ops::apply_local(&mut db, "destroy", &serde_json::json!({ "id": gone })).unwrap();
+        db.push_op("destroy", &serde_json::json!({ "id": gone })).unwrap();
+    }
+    assert_eq!(subjects(&cari(text("zamrud")).await), ["Laporan 1"]);
+
+    // Email baru yang ditemukan pencarian lebih dulu tetap diberitahukan, sekali saja; email lama tidak.
+    a.imap().await.unwrap().append(BOX, None, None, mail(300, "zamrud terbaru")).await.unwrap();
+    // Server mengindeks isi email sesaat setelah email masuk.
+    let mut hit = Vec::new();
+    for _ in 0..50 {
+        hit = cari(text("terbaru")).await;
+        if !hit.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(subjects(&hit), ["Laporan 300"]);
+    assert_eq!(subjects(&run().await), ["Laporan 300"]);
+    assert_eq!(count(), 202, "celah di bawah rentang sinkron tidak ikut diunduh");
+    a.imap().await.unwrap().append(BOX, None, None, mail(301, "biasa")).await.unwrap();
+    assert_eq!(subjects(&run().await), ["Laporan 301"]);
+
+    // Muat lebih lama mengisi celahnya, bukan melompat ke bawah email hasil pencarian.
+    crate::imap::older(&mut a.imap().await.unwrap(), &a.db, BOX).await.unwrap();
+    assert!(count() >= 261, "{}", count());
+
+    // Pencarian yang sudah diganti kata lain berhenti, yang terakhir tetap menjawab.
+    let (lama, baru) = tokio::join!(cari(text("isi")), cari(text("terbaru")));
+    assert_eq!((lama.len(), subjects(&baru)), (0, vec!["Laporan 300".to_string()]));
+    a.imap().await.unwrap().delete(BOX).await.unwrap();
+}
+
+/// Pencarian Exchange menemukan email yang belum disinkron, tanpa mengacaukan sinkron sesudahnya.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_ews_cari_di_server() {
+    use crate::search::SearchFilter;
+    const BOX: &str = "Uji cari Exchange";
+    let (dir, dir2, dir3) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, i) = (ews(dir.path()), imap(dir2.path()));
+    let e = a.ews().unwrap();
+    let mail = |n: u32, body: &str| format!("From: Budi Santoso <budi@contoh.test>\r\nTo: Ani <ani@contoh.test>\r\nCc: cici@contoh.test\r\nSubject: Arsip {n}\r\nMessage-ID: <cariews{n}@contoh.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n--b\r\nContent-Type: application/pdf; name=a.pdf\r\nContent-Disposition: attachment; filename=a.pdf\r\n\r\nlampiran {n}\r\n--b--\r\n");
+    let mut s = i.imap().await.unwrap();
+    let _ = s.delete(BOX).await;
+    s.create(BOX).await.unwrap();
+    s.append(BOX, None, None, mail(1, "biasa")).await.unwrap();
+    let run = |a: Arc<Active>| async move { crate::ews::refresh(&a.db, a.mail().unwrap(), &a.password().unwrap()).await.unwrap().1 };
+    let subjects = |v: &[crate::store::Email]| v.iter().map(|m| m.subject.clone()).collect::<Vec<_>>();
+    let cari = |f: SearchFilter| {
+        let a = a.clone();
+        async move { crate::commands::search_remote(&a, &f).await.unwrap() }
+    };
+    let text = |t: &str| SearchFilter { text: t.into(), ..Default::default() };
+    run(a.clone()).await;
+    let folder = a.db.lock().unwrap().mailboxes().unwrap().into_iter().find(|b| b.name == BOX).unwrap().id;
+    let cached = || {
+        let mut v = subjects(&a.db.lock().unwrap().emails_in(&folder, 1000).unwrap());
+        v.sort();
+        v
+    };
+    let recorded = || a.db.lock().unwrap().meta(&format!("ews.found.{folder}")).unwrap();
+    assert_eq!(cached(), ["Arsip 1"]);
+
+    // Masuk di server setelah sinkron terakhir: belum ada di cache.
+    s.append(BOX, Some("(\\Seen)"), Some("\"01-Feb-2020 10:00:00 +0000\""), mail(2, "kata kunci zamrud dan idé kedua")).await.unwrap();
+    s.append(BOX, None, Some("\"02-Feb-2020 10:00:00 +0000\""), mail(3, "zamrud yang akan hilang")).await.unwrap();
+    s.append(BOX, Some("(\\Flagged)"), Some("\"03-Feb-2020 10:00:00 +0000\""), mail(4, "zamrud terbaru")).await.unwrap();
+    let mut hit = Vec::new();
+    // Server mengindeks isi email sesaat setelah email masuk.
+    for _ in 0..50 {
+        hit = cari(text("zamrud")).await;
+        if hit.len() == 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(subjects(&hit), ["Arsip 4", "Arsip 3", "Arsip 2"]);
+    assert_eq!(subjects(&cari(text("kunci kata BUDI zamrud")).await), ["Arsip 2"]);
+    assert_eq!(subjects(&cari(text("idé")).await), ["Arsip 2"]);
+    let here = |f: SearchFilter| cari(SearchFilter { folder: Some(BOX.into()), ..f });
+    let old = || SearchFilter { before: Some("2020-02-03".into()), ..Default::default() };
+    assert_eq!(subjects(&here(old()).await), ["Arsip 3", "Arsip 2"]);
+    assert_eq!(subjects(&here(SearchFilter { after: Some("2020-02-02".into()), ..old() }).await), ["Arsip 3"]);
+    assert_eq!(subjects(&here(SearchFilter { unread: true, ..old() }).await), ["Arsip 3"]);
+    assert_eq!(subjects(&here(SearchFilter { flagged: true, ..Default::default() }).await), ["Arsip 4"]);
+    let f = SearchFilter { from: Some("budi".into()), to: Some("cici".into()), subject: Some("arsip 2".into()), has_attachment: true, ..text("zamrud") };
+    assert_eq!(subjects(&here(f).await), ["Arsip 2"]);
+    assert!(here(SearchFilter { from: Some("dedi".into()), ..Default::default() }).await.is_empty());
+    assert!(here(SearchFilter { min_size_kb: Some(1000), ..Default::default() }).await.is_empty());
+    assert!(cari(SearchFilter { folder: Some("inbox".into()), ..text("zamrud") }).await.is_empty());
+
+    // Hasilnya bisa dibuka beserta lampirannya.
+    let id = |n: usize| hit[4 - n].id.clone();
+    assert!(crate::ews::body(&e, &a.db, &id(2)).await.unwrap().text.contains("zamrud"));
+    assert_eq!(crate::ews::attachment(&e, &format!("ews:{}:0", id(2))).await.unwrap().2, b"lampiran 2");
+
+    // Dihapus di server sebelum sinkron mengenalnya: tidak tertinggal di cache. Email baru tetap diberitahukan, sekali saja.
+    assert!(recorded().is_some());
+    crate::ews::delete_items(&e, &[id(3)]).await.unwrap();
+    assert_eq!(subjects(&run(a.clone()).await), ["Arsip 4"]);
+    assert_eq!(cached(), ["Arsip 1", "Arsip 2", "Arsip 4"]);
+    assert_eq!(recorded(), None);
+    assert!(run(a.clone()).await.is_empty());
+
+    // Datang lalu hilang lagi: jumlah isi folder sama, tetapi foldernya tetap diperiksa.
+    s.append(BOX, Some("(\\Seen)"), None, mail(5, "biasa")).await.unwrap();
+    let gone = here(SearchFilter { subject: Some("arsip 5".into()), ..Default::default() }).await;
+    crate::ews::delete_items(&e, &[gone[0].id.clone()]).await.unwrap();
+    assert_eq!(cached().len(), 4);
+    run(a.clone()).await;
+    assert_eq!(cached(), ["Arsip 1", "Arsip 2", "Arsip 4"]);
+
+    // Sudah tercakup sinkron: penghapusan berikutnya dikabarkan seperti biasa.
+    crate::ews::delete_items(&e, &[id(2)]).await.unwrap();
+    run(a.clone()).await;
+    assert_eq!(cached(), ["Arsip 1", "Arsip 4"]);
+
+    // Dihapus di sini tapi belum terkirim ke server: tidak muncul lagi.
+    {
+        let mut db = a.db.lock().unwrap();
+        crate::ops::apply_local(&mut db, "destroy", &serde_json::json!({ "id": id(4) })).unwrap();
+        db.push_op("destroy", &serde_json::json!({ "id": id(4) })).unwrap();
+    }
+    assert!(cari(text("zamrud")).await.is_empty());
+
+    // Dicari sebelum sinkron pertama folder: email lama tidak dianggap email baru.
+    let b = ews(dir3.path());
+    let boxes = crate::ews::folders(&e).await.unwrap();
+    b.db.lock().unwrap().replace_mailboxes(&boxes).unwrap();
+    assert_eq!(subjects(&crate::commands::search_remote(&b, &text("zamrud")).await.unwrap()), ["Arsip 4"]);
+    assert!(run(b.clone()).await.is_empty());
+    assert_eq!(b.db.lock().unwrap().emails_in(&folder, 1000).unwrap().len(), 2);
+
+    // Pencarian yang sudah diganti kata lain berhenti, yang terakhir tetap menjawab.
+    let (lama, baru) = tokio::join!(cari(text("biasa")), cari(text("arsip")));
+    assert_eq!((lama.len(), subjects(&baru)), (0, vec!["Arsip 1".to_string()]));
+    run(a.clone()).await;
+    s.delete(BOX).await.unwrap();
+}
+
+/// Email Exchange yang berubah di server tetap berlabel dan tidak dianggap email masuk.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_ews_label_tetap() {
+    let (de, di) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, other) = (ews(de.path()), imap(di.path()));
+    let tag = format!("Berlabel {}", chrono::Utc::now().timestamp_millis());
+    let run = || async { crate::ews::sync(&a.ews().unwrap(), &a.db).await.unwrap().0 };
+    let mine = |list: Vec<crate::store::Email>| list.into_iter().filter(|m| m.subject == tag).count();
+    run().await;
+    let mut s = other.imap().await.unwrap();
+    s.append("INBOX", None, None, format!("From: a@lettra.test\r\nSubject: {tag}\r\nMessage-ID: <{}@lettra.test>\r\n\r\nisi\r\n", tag.replace(' ', "")).into_bytes()).await.unwrap();
+    assert_eq!(mine(run().await), 1, "email masuk diberitahukan");
+    let get = || a.db.lock().unwrap().recent(500).unwrap().into_iter().find(|m| m.subject == tag).unwrap();
+    let id = get().id;
+    a.db.lock().unwrap().set_keyword(&id, "$label-proyek", true).unwrap();
+    crate::ews::set_flags(&a.ews().unwrap(), std::slice::from_ref(&id), "flag", true).await.unwrap();
+    // Bintang tidak mengubah jumlah email, jadi foldernya disinkron langsung.
+    let folder = get().mailbox_ids[0].clone();
+    let (fresh, _) = crate::ews::sync_folder(&a.ews().unwrap(), &a.db, &folder).await.unwrap();
+    assert_eq!(mine(fresh), 0, "perubahan bukan email masuk");
+    let m = get();
+    assert!(m.keywords.iter().any(|k| k == "$flagged") && m.keywords.iter().any(|k| k == "$label-proyek"), "{:?}", m.keywords);
+}
+
+/// Tanpa kalender di server, jawaban undangan dikirim lewat SMTP. Jawaban yang diganti sebelum terkirim tidak ikut berangkat.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_undangan_dijawab_lewat_email() {
+    let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, guest) = (imap(d1.path()), guest_imap(d2.path()));
+    crate::dav::configure(&a, &http(), "", None).unwrap();
+    crate::dav::restart(&a).await.unwrap();
+    let round = async || {
+        a.db.lock().unwrap().set_meta("dav.round", "0").unwrap();
+        assert_eq!(crate::dav::refresh(&a).await, Vec::<String>::new());
+    };
+    let g = Guest::new("SURAT");
+    let mut v = serde_json::to_value(g.input(serde_json::json!({}))).unwrap();
+    v["calendarId"] = a.db.lock().unwrap().calendars().unwrap().into_iter().find(|c| c.is_default).unwrap().id.into();
+    crate::commands::queue_save(&a, "event_save", v).unwrap();
+    round().await;
+    g.expect(1, "Invitation", "acara baru").await;
+
+    let mut s = guest.imap().await.unwrap();
+    crate::imap::sync(&mut s, &guest.db).await.unwrap();
+    let id = guest.db.lock().unwrap().recent(500).unwrap().into_iter().find(|m| m.subject.contains(&g.tag)).unwrap().id;
+    let body = crate::imap::body(&mut s, &guest.db, &id).await.unwrap();
+    let files: Vec<_> = body.attachments.iter().collect();
+    let card = crate::imap_invite::cards(&guest, &files).await.remove(0);
+    let send = async || {
+        let (done, stopped) = crate::outbox::send_due(&guest).await;
+        assert!(stopped.is_none() && done.iter().all(|o| o.error.is_none()));
+        assert!(guest.db.lock().unwrap().ops().unwrap().is_empty());
+    };
+    let mut sent = 0;
+    for list in [vec!["accepted"], vec!["tentative", "declined"]] {
+        for status in &list {
+            crate::imap_invite::respond(&guest, &card.blob_id, status).await.unwrap();
+        }
+        send().await;
+        sent += 1;
+        let want = list.last().unwrap();
+        let mut seen = (0, String::new());
+        for _ in 0..40 {
+            let replies: Vec<_> = inbox_ics(&a).await.into_iter().filter(|(_, t)| t.contains("METHOD:REPLY") && t.contains(&card.uid)).collect();
+            round().await;
+            let e = a.db.lock().unwrap().events().unwrap().into_iter().find(|e| e.uid == card.uid).unwrap();
+            seen = (replies.len(), e.participants.iter().find(|p| p.email == var("LETTRA_LIVE_GUEST")).unwrap().status.clone());
+            if seen == (sent, want.to_string()) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        assert_eq!(seen, (sent, want.to_string()), "email balasan dan jawaban di kalender penyelenggara");
+        assert_eq!(crate::imap_invite::cards(&guest, &files).await[0].my_status.as_deref(), Some(*want));
+    }
+}
+
+// ---------- aturan, balasan cuti, kuota, tanda baca ----------
+
+/// Tamu mengirim email dengan nama tampilan, seperti pengirim sungguhan.
+async fn guest_sends(g: &Active, subject: &str, receipt: bool) {
+    g.db.lock().unwrap().set_meta("setting.displayName", "Tamu Uji").unwrap();
+    let o = crate::ops::Outgoing { to: var("LETTRA_LIVE_USER"), subject: subject.into(), html: "<p>Isi</p>".into(), text: "Isi".into(), request_receipt: receipt, message_id: format!("{}@lettra.test", crate::auth::pkce::random_token()), ..Default::default() };
+    crate::smtp::deliver(&g.db, g.mail().unwrap(), &g.password().unwrap(), &g.account.email, &o, &[]).await.unwrap();
+}
+
+/// Satu putaran seperti `commands::refresh`: antrean, sinkron, lalu aturan lokal.
+async fn round(a: &Active) {
+    if a.is_pop3() {
+        crate::pop3::refresh(&a.db, a.mail().unwrap(), &a.password().unwrap()).await.unwrap();
+    } else {
+        if a.is_ews() {
+            crate::ews::flush(&a.ews().unwrap(), &a.db).await.unwrap();
+        } else if a.is_imap() {
+            let mut s = a.imap().await.unwrap();
+            crate::imap::flush(&mut s, &a.db).await.unwrap();
+        }
+        sync(a).await;
+    }
+    crate::rules::apply(a, Vec::new());
+}
+
+fn role_of(a: &Active, subject: &str) -> Option<(String, String)> {
+    let db = a.db.lock().unwrap();
+    for m in db.mailboxes().unwrap() {
+        if let Some(e) = db.emails_in(&m.id, 10_000).unwrap().into_iter().find(|e| e.subject == subject) {
+            return Some((m.role.unwrap_or_default(), e.id));
+        }
+    }
+    None
+}
+
+async fn wait_for(a: &Active, subject: &str) -> (String, String) {
+    for _ in 0..40 {
+        round(a).await;
+        if let Some(found) = role_of(a, subject) {
+            return found;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    panic!("{subject} tidak pernah sampai");
+}
+
+/// Pengirim diblokir: emailnya masuk Junk, atau hilang di akun POP3 yang tidak punya Junk.
+async fn blokir(make: fn(&std::path::Path) -> Arc<Active>, local: bool) {
+    let (dir, gdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, g) = (make(dir.path()), guest_imap(gdir.path()));
+    round(&a).await;
+    let tag = crate::auth::pkce::random_token();
+    crate::rules::block(&a, &var("LETTRA_LIVE_GUEST")).await.unwrap();
+    crate::rules::block(&a, &var("LETTRA_LIVE_GUEST")).await.unwrap();
+    let state = crate::rules::get(&a).await.unwrap();
+    assert_eq!((state.rules.len(), state.local), (1, local));
+    guest_sends(&g, &tag, false).await;
+    let role = if a.is_pop3() {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        round(&a).await;
+        round(&a).await;
+        assert!(role_of(&a, &tag).is_none());
+        "junk".to_string()
+    } else {
+        if local {
+            wait_for(&a, &tag).await;
+        }
+        // Dari server lagi, dengan cache kosong: pindahnya benar-benar terjadi di sana.
+        round(&a).await;
+        let clean = tempfile::tempdir().unwrap();
+        wait_for(&make(clean.path()), &tag).await.0
+    };
+    crate::rules::save(&a, &[], false).await.unwrap();
+    assert_eq!(role, "junk");
+    // Aturan dihapus: email berikutnya kembali masuk seperti biasa.
+    guest_sends(&g, &format!("{tag} dua"), false).await;
+    assert_eq!(wait_for(&a, &format!("{tag} dua")).await.0, "inbox");
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_blokir_jmap() {
+    blokir(jmap, false).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_blokir_imap() {
+    // Carbonio tidak menyediakan ManageSieve: aturannya dijalankan Lettra.
+    blokir(imap, std::env::var("LETTRA_LIVE_GUEST_IMAP").is_ok()).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_blokir_ews() {
+    blokir(ews, true).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_blokir_pop3() {
+    blokir(pop3, true).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_cuti_imap() {
+    let (dir, gdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, g) = (imap(dir.path()), guest_imap(gdir.path()));
+    round(&a).await;
+    crate::rules::probe(&a).await;
+    assert!(crate::rules::has_vacation(&a));
+    let tag = crate::auth::pkce::random_token();
+    let day = |n: i64| Some((chrono::Utc::now() + chrono::Duration::days(n)).format("%Y-%m-%dT00:00:00Z").to_string());
+    crate::rules::block(&a, "lain@lettra.test").await.unwrap();
+    let on = crate::vacation::Vacation { enabled: true, from_date: day(-1), to_date: day(1), subject: format!("Cuti {tag}"), text_body: "Saya \"cuti\"".into() };
+    crate::rules::vacation_set(&a, &on).await.unwrap();
+    assert_eq!(crate::rules::vacation_get(&a).await.unwrap(), on);
+    // Menyimpan aturan tidak menghapus balasan cuti.
+    crate::rules::save(&a, &[], false).await.unwrap();
+    assert_eq!(crate::rules::vacation_get(&a).await.unwrap(), on);
+    guest_sends(&g, &tag, false).await;
+    let reply = wait_for(&g, &format!("Cuti {tag}")).await.1;
+    let mut s = g.imap().await.unwrap();
+    let body = crate::imap::body(&mut s, &g.db, &reply).await.unwrap();
+    crate::rules::vacation_set(&a, &crate::vacation::Vacation { enabled: false, ..on }).await.unwrap();
+    assert_eq!(body.text.trim(), "Saya \"cuti\"");
+}
+
+/// Folder bertingkat dengan nama bertanda: skrip di server memakai jalur lengkapnya.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_aturan_folder_imap() {
+    let (dir, gdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, g) = (imap(dir.path()), guest_imap(gdir.path()));
+    {
+        let mut s = a.imap().await.unwrap();
+        let top = crate::imap::create_child(&mut s, None, "Induk").await.unwrap();
+        crate::imap::create_child(&mut s, Some(&top), "Pajak & Biaya é").await.unwrap();
+    }
+    round(&a).await;
+    let tag = crate::auth::pkce::random_token();
+    let rule = crate::sieve::Rule { id: "r1".into(), name: "Pajak".into(), enabled: true, match_all: true, stop: false,
+        conditions: vec![crate::sieve::Condition::Subject { op: "contains".into(), value: tag.clone() }],
+        actions: vec![crate::sieve::Action::MoveTo { folder: "Pajak & Biaya é".into() }, crate::sieve::Action::Flag] };
+    crate::rules::save(&a, std::slice::from_ref(&rule), false).await.unwrap();
+    assert_eq!(crate::rules::get(&a).await.unwrap().rules, [rule]);
+    guest_sends(&g, &tag, false).await;
+    let id = wait_for(&a, &tag).await.1;
+    crate::rules::save(&a, &[], false).await.unwrap();
+    assert_eq!(utf7_imap::decode_utf7_imap(crate::imap::parse_id(&id).unwrap().2.to_string()), "Induk/Pajak & Biaya é");
+    assert!(a.db.lock().unwrap().email(&id).unwrap().unwrap().flagged);
+}
+
+/// Tanda baca sampai ke pengirim sekali saja dan menyebut email aslinya.
+async fn tanda_baca(make: fn(&std::path::Path) -> Arc<Active>) {
+    let (dir, gdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, g) = (make(dir.path()), guest_imap(gdir.path()));
+    round(&a).await;
+    round(&g).await;
+    let count = |g: &Active| {
+        let db = g.db.lock().unwrap();
+        db.mailboxes().unwrap().iter().filter(|m| m.role.as_deref() == Some("inbox")).flat_map(|m| db.emails_in(&m.id, 10_000).unwrap()).filter(|e| e.subject == "Tanda baca").count()
+    };
+    let before = count(&g);
+    let tag = crate::auth::pkce::random_token();
+    guest_sends(&g, &tag, true).await;
+    let id = wait_for(&a, &tag).await.1;
+    crate::receipt::send(&a, &id).await.unwrap();
+    crate::receipt::send(&a, &id).await.unwrap();
+    round(&a).await;
+    assert!(crate::receipt::already_sent(&a.db.lock().unwrap().email(&id).unwrap().unwrap().keywords), "tetap ditandai setelah sinkron");
+    for _ in 0..40 {
+        round(&g).await;
+        if count(&g) > before {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    round(&g).await;
+    assert_eq!(count(&g), before + 1);
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_tanda_baca_imap() {
+    tanda_baca(imap).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_tanda_baca_ews() {
+    tanda_baca(ews).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_tanda_baca_pop3() {
+    tanda_baca(pop3).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_kuota() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = imap(dir.path());
+    let q = crate::imap::quota(&mut a.imap().await.unwrap()).await.unwrap();
+    // Carbonio mengaku mendukung QUOTA, tetapi tidak memberi angkanya.
+    if std::env::var("LETTRA_LIVE_GUEST_IMAP").is_ok() {
+        assert!(q.is_empty(), "{q:?}");
+        return;
+    }
+    assert_eq!(q.len(), 1, "{q:?}");
+    assert_eq!(q[0].limit, Some(50 * 1024 * 1024));
+    let dir = tempfile::tempdir().unwrap();
+    println!("ews {:?}", crate::ews::quota(&ews(dir.path()).ews().unwrap()).await.unwrap());
+}
+
+/// Hapus label membersihkan semua email berlabel, lebih banyak dari satu halaman dan dari yang ada di cache.
+async fn hapus_label(make: fn(&std::path::Path) -> Arc<Active>, n: usize) {
+    let (dir, di) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, raw) = (make(dir.path()), imap(di.path()));
+    let slug = format!("uji{}", chrono::Utc::now().timestamp_millis());
+    let key = crate::label_clear::keyword(&slug);
+    let mut s = raw.imap().await.unwrap();
+    for i in 0..n {
+        let mail = format!("From: a@lettra.test\r\nSubject: Label {i}\r\nMessage-ID: <{slug}.{i}@lettra.test>\r\n\r\nisi\r\n");
+        s.append("INBOX", Some(&format!("({key})")), None, mail.into_bytes()).await.unwrap();
+    }
+    s.examine("INBOX").await.unwrap();
+    assert_eq!(s.uid_search(format!("KEYWORD {key}")).await.unwrap().len(), n);
+    sync(&a).await;
+    crate::commands::write_labels(&a, &[crate::labels::LabelDef { id: slug.clone(), name: "Uji".into(), color: "#4f6bed".into() }]).unwrap();
+    crate::label_clear::delete(&a, &slug).await.unwrap();
+    if a.is_imap() {
+        round(&a).await;
+    }
+    s.examine("INBOX").await.unwrap();
+    let left = s.uid_search(format!("KEYWORD {key}")).await.unwrap();
+    let mut gone: Vec<u32> = s.uid_search(format!("HEADER Message-ID {slug}")).await.unwrap().into_iter().collect();
+    gone.sort_unstable();
+    s.select("INBOX").await.unwrap();
+    if !gone.is_empty() {
+        use futures_util::TryStreamExt;
+        let _: Vec<_> = s.uid_store(crate::imap::uid_set(&gone), "+FLAGS.SILENT (\\Deleted)").await.unwrap().try_collect().await.unwrap();
+        let _: Vec<_> = s.expunge().await.unwrap().try_collect().await.unwrap();
+    }
+    assert!(left.is_empty(), "{} email masih berlabel", left.len());
+    assert!(a.db.lock().unwrap().emails_with_keyword(&slug, 10).unwrap().is_empty());
+    assert!(crate::commands::labels_of(&a).is_empty());
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_hapus_label_jmap() {
+    hapus_label(jmap, 1100).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_hapus_label_imap() {
+    // Lebih dari satu batch sinkron, jadi sebagian emailnya tidak ada di cache.
+    hapus_label(imap, 260).await;
+}
+
+/// Label yang dihapus hilang dari aturan di server, tanpa menyentuh balasan cuti dan skrip lain yang aktif.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_label_di_aturan() {
+    use crate::sieve::{Action, Condition, Rule};
+    let label = |slug: &str| Action::Label { slug: slug.into() };
+    let rule = |id: &str, actions| Rule { id: id.into(), name: id.into(), enabled: true, match_all: true, stop: false, conditions: vec![Condition::Subject { op: "contains".into(), value: "tidak-pernah-cocok".into() }], actions };
+    for (make, manage) in [(jmap as fn(&std::path::Path) -> Arc<Active>, false), (imap, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let a = make(dir.path());
+        round(&a).await;
+        crate::rules::save(&a, &[rule("dua", vec![label("proyek"), Action::Flag]), rule("satu", vec![label("proyek")])], true).await.unwrap();
+        let away = crate::vacation::Vacation { enabled: false, subject: "Cuti".into(), text_body: "Libur".into(), ..Default::default() };
+        if manage {
+            crate::rules::vacation_set(&a, &away).await.unwrap();
+        }
+        // Skrip lain dibuat aktif: isinya dan statusnya harus tetap.
+        let conf = a.mail().cloned().unwrap_or_else(|| imap(tempfile::tempdir().unwrap().path()).mail().cloned().unwrap());
+        let mut m = crate::managesieve::ManageSieve::connect(&conf.incoming, &var("LETTRA_LIVE_PASS")).await.unwrap();
+        m.put("buatan-lain", "keep;\r\n").await.unwrap();
+        m.activate("buatan-lain").await.unwrap();
+
+        let found = crate::label_rules::uses(&a, "proyek").await.unwrap();
+        assert_eq!((found.rules.len(), found.off.clone(), found.foreign), (2, vec!["satu".to_string()], false));
+        assert_eq!(crate::label_clear::delete(&a, "proyek").await.unwrap(), found);
+        let state = crate::rules::get(&a).await.unwrap();
+        assert_eq!(state.other_active.as_deref(), Some("buatan-lain"));
+        assert_eq!((state.rules[0].actions.as_slice(), state.rules[1].enabled, state.rules[1].actions.len()), (&[Action::Flag][..], false, 0));
+        assert_eq!(m.get("buatan-lain").await.unwrap().trim(), "keep;");
+        if manage {
+            assert_eq!(crate::rules::vacation_get(&a).await.unwrap(), away);
+        }
+        // Bersihkan untuk tes berikutnya: skrip Lettra aktif lagi dan kosong.
+        crate::rules::save(&a, &[], true).await.unwrap();
+        m.quit().await;
+    }
+}
+
+/// Email bertanda `tag` ditaruh di Kotak Masuk akun uji lewat IMAP, dibaca balik oleh akun `a`.
+async fn put_mail(a: &Active, raw: &Active, subject: &str) -> crate::store::Email {
+    let text = format!("From: a@lettra.test\r\nTo: uji@lettra.test\r\nSubject: {subject}\r\nMessage-ID: <{}@lettra.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nisi\r\n--b\r\nContent-Type: application/octet-stream; name=data.bin\r\nContent-Disposition: attachment; filename=data.bin\r\nContent-Transfer-Encoding: base64\r\n\r\naXNpIGxhbXBpcmFuIGFzbGk=\r\n--b--\r\n", subject.replace(' ', "."));
+    raw.imap().await.unwrap().append("INBOX", None, None, text.into_bytes()).await.unwrap();
+    pull(a).await;
+    let db = a.db.lock().unwrap();
+    let inbox = db.mailbox_by_role("inbox").unwrap().unwrap().id;
+    let found = db.emails_in(&inbox, 10_000).unwrap().into_iter().find(|m| m.subject == subject);
+    found.expect("email uji sampai")
+}
+
+async fn pull(a: &Active) {
+    if a.is_pop3() {
+        while crate::pop3::refresh(&a.db, a.mail().unwrap(), &a.password().unwrap()).await.unwrap().1 {}
+    } else if a.is_ews() {
+        while crate::ews::refresh(&a.db, a.mail().unwrap(), &a.password().unwrap()).await.unwrap().2 {}
+    } else {
+        sync(a).await;
+    }
+}
+
+/// Email di Kotak Masuk server yang subjeknya memuat `tag`: (uid, subjek, sudah dibaca).
+async fn tagged(s: &mut crate::mailconf::ImapSession, tag: &str) -> Vec<(u32, String, bool)> {
+    use futures_util::TryStreamExt;
+    if s.select("INBOX").await.unwrap().exists == 0 {
+        return Vec::new();
+    }
+    let list: Vec<_> = s.uid_fetch("1:*", "(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT)])").await.unwrap().try_collect().await.unwrap();
+    let mut out: Vec<_> = list.iter().filter_map(|f| {
+        let subject = String::from_utf8_lossy(f.header()?).trim().trim_start_matches("Subject:").trim().to_string();
+        subject.contains(tag).then(|| (f.uid.unwrap(), subject, f.flags().any(|x| format!("{x:?}") == "Seen")))
+    }).collect();
+    out.sort();
+    out
+}
+
+async fn erase(raw: &Active, tag: &str) {
+    use futures_util::TryStreamExt;
+    let mut s = raw.imap().await.unwrap();
+    let uids: Vec<u32> = tagged(&mut s, tag).await.into_iter().map(|x| x.0).collect();
+    assert!(!uids.is_empty(), "email uji ada di server");
+    if !uids.is_empty() {
+        let _: Vec<_> = s.uid_store(crate::imap::uid_set(&uids), "+FLAGS.SILENT (\\Deleted)").await.unwrap().try_collect().await.unwrap();
+        let _: Vec<_> = s.expunge().await.unwrap().try_collect().await.unwrap();
+    }
+}
+
+/// Email terjadwal terkirim selama sinkron masih berjalan, dan lampiran terusannya utuh walau email asalnya sudah dihapus.
+async fn jadwal_kirim(make: fn(&std::path::Path) -> Arc<Active>) {
+    let guest = Guest::new("jadwal");
+    let (dir, di) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, raw) = (make(dir.path()), imap(di.path()));
+    let mail = put_mail(&a, &raw, &format!("{} asal", guest.tag)).await;
+    let body = if a.is_ews() {
+        crate::ews::body(&a.ews().unwrap(), &a.db, &mail.id).await.unwrap()
+    } else if a.is_pop3() {
+        crate::pop3::body(&a.db, &mail.id).unwrap()
+    } else if a.is_imap() {
+        crate::imap::body(&mut a.imap().await.unwrap(), &a.db, &mail.id).await.unwrap()
+    } else {
+        crate::sync::body(Some(&a.session().await.unwrap()), &a.db, &mail.id).await.unwrap()
+    };
+    let file = body.attachments.iter().find(|f| f.name == "data.bin").expect("lampiran terbaca");
+    let message = crate::ops::Outgoing {
+        to: var("LETTRA_LIVE_GUEST"), subject: format!("{} terusan", guest.tag), html: "<p>Isi</p>".into(), text: "Isi".into(),
+        send_at: Some((chrono::Utc::now() + chrono::Duration::seconds(6)).to_rfc3339()),
+        attachments: vec![crate::ops::Upload { name: file.name.clone(), mime: file.mime.clone(), data: String::new(), blob_id: Some(file.blob_id.clone()), cid: None }],
+        ..Default::default()
+    };
+    let id = crate::ops::queue_send(&a.db.lock().unwrap(), &a.account.email, message).unwrap();
+    assert_eq!(a.db.lock().unwrap().unsecured_sends().unwrap(), [id]);
+    crate::outbox::secure(&a, id).await.unwrap();
+    assert!(a.db.lock().unwrap().unsecured_sends().unwrap().is_empty(), "lampiran tersimpan di antrean");
+    erase(&raw, &guest.tag).await;
+
+    let _syncing = a.busy.lock().await;
+    assert!(crate::outbox::send_due(&a).await.0.is_empty(), "belum waktunya");
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    // Dua pemicu bersamaan tetap satu kiriman.
+    let (x, y) = tokio::time::timeout(std::time::Duration::from_secs(20), async { tokio::join!(crate::outbox::send_due(&a), crate::outbox::send_due(&a)) }).await.expect("tidak menunggu sinkron");
+    assert!(x.1.is_none() && y.1.is_none(), "{:?} {:?}", x.1, y.1);
+    let done: Vec<_> = x.0.into_iter().chain(y.0).collect();
+    assert_eq!(done.iter().map(|o| o.error.clone()).collect::<Vec<_>>(), [None]);
+    assert!(a.db.lock().unwrap().ops().unwrap().iter().all(|o| o.id != id));
+    guest.expect(1, &format!("{} terusan", guest.tag), "terjadwal").await;
+
+    let s = guest.account.session().await.unwrap();
+    let ids = s.call("Email/query", serde_json::json!({ "sort": [{ "property": "receivedAt", "isAscending": false }], "limit": 5 })).await.unwrap()["ids"].clone();
+    let r = s.call("Email/get", serde_json::json!({ "ids": ids, "properties": ["subject", "attachments"] })).await.unwrap();
+    let got = r["list"].as_array().unwrap().iter().find(|m| m["subject"].as_str().unwrap_or_default().contains(&guest.tag)).unwrap().clone();
+    let data = s.download(got["attachments"][0]["blobId"].as_str().unwrap(), "data.bin", "application/octet-stream").await.unwrap();
+    assert_eq!(data, b"isi lampiran asli");
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_jadwal_kirim_jmap() {
+    jadwal_kirim(jmap).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_jadwal_kirim_imap() {
+    jadwal_kirim(imap).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_jadwal_kirim_ews() {
+    jadwal_kirim(ews).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_jadwal_kirim_pop3() {
+    jadwal_kirim(pop3).await;
+}
+
+/// "Tandai semua dibaca" melewati email yang sedang ditunda, dilihat dari server.
+async fn tandai_kecuali_ditunda(make: fn(&std::path::Path) -> Arc<Active>) {
+    let tag = format!("tandai{}", chrono::Utc::now().timestamp_millis());
+    let (dir, di) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, raw) = (make(dir.path()), imap(di.path()));
+    put_mail(&a, &raw, &format!("{tag} satu")).await;
+    let hidden = put_mail(&a, &raw, &format!("{tag} dua")).await;
+    put_mail(&a, &raw, &format!("{tag} tiga")).await;
+    let now = chrono::Utc::now();
+    crate::snooze::set(&a.db.lock().unwrap(), &[hidden.id.clone()], Some(&(now + chrono::Duration::hours(1)).to_rfc3339()), now).unwrap();
+    let inbox = a.db.lock().unwrap().mailbox_by_role("inbox").unwrap().unwrap().id;
+    crate::commands::mark_read(&a, &inbox).await.unwrap();
+    let mut s = raw.imap().await.unwrap();
+    let left: Vec<(String, bool)> = tagged(&mut s, &tag).await.into_iter().map(|x| (x.1.replace(&tag, "").trim().to_string(), x.2)).collect();
+    drop(s);
+    pull(&a).await;
+    let unread = a.db.lock().unwrap().email(&hidden.id).unwrap().unwrap().unread;
+    erase(&raw, &tag).await;
+    assert_eq!(left, [("satu".to_string(), true), ("dua".to_string(), false), ("tiga".to_string(), true)]);
+    assert!(unread);
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_tandai_kecuali_ditunda_jmap() {
+    tandai_kecuali_ditunda(jmap).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_tandai_kecuali_ditunda_imap() {
+    tandai_kecuali_ditunda(imap).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_tandai_kecuali_ditunda_ews() {
+    tandai_kecuali_ditunda(ews).await;
+}
+
+// ---------- enkripsi ----------
+
+/// Kunci OpenPGP dan sertifikat S/MIME untuk akun uji dan tamu, dalam satu penyimpanan.
+fn crypt_keys() -> &'static crate::crypt::ring::Ring {
+    use std::process::Command;
+    static KEYS: std::sync::OnceLock<(tempfile::TempDir, &'static crate::crypt::ring::Ring)> = std::sync::OnceLock::new();
+    KEYS.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let ring = crate::crypt::ring::Ring::global_for_test(dir.path());
+        for email in [var("LETTRA_LIVE_USER"), var("LETTRA_LIVE_GUEST")] {
+            ring.add_pgp_secret(&crate::crypt::pgp::generate("Uji", &email).unwrap()).unwrap();
+            let at = |n: &str| dir.path().join(n).display().to_string();
+            let ssl = |args: &[&str]| {
+                let o = Command::new("openssl").args(args).output().unwrap();
+                assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            };
+            ssl(&["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-subj", &format!("/CN={email}"), "-addext", &format!("subjectAltName=email:{email}"), "-keyout", &at("k"), "-out", &at("c")]);
+            ssl(&["pkcs12", "-export", "-inkey", &at("k"), "-in", &at("c"), "-passout", "pass:uji", "-out", &at("p")]);
+            ring.import(&std::fs::read(at("p")).unwrap(), "uji").unwrap();
+        }
+        (dir, ring)
+    })
+    .1
+}
+
+/// Tunggu email dengan subjek ini sampai di kotak masuk.
+async fn wait_inbox(a: &Active, subject: &str) -> String {
+    for _ in 0..50 {
+        round(a).await;
+        let found = {
+            let db = a.db.lock().unwrap();
+            let inbox = db.mailbox_by_role("inbox").unwrap().unwrap().id;
+            db.emails_in(&inbox, 10_000).unwrap().into_iter().find(|e| e.subject == subject).map(|e| e.id)
+        };
+        if let Some(id) = found {
+            return id;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    panic!("{subject} tidak sampai");
+}
+
+/// Dua arah untuk tiap cara: terkirim tertutup lewat server, terbuka di penerima, lampirannya utuh.
+async fn enkripsi(make: fn(&std::path::Path) -> Arc<Active>) {
+    use crate::crypt::{open::Signature, ring::Method, seal::Protect};
+    crypt_keys();
+    // Dilihat dari daftar, sebelum emailnya dibuka.
+    let listed = |to: &Active, id: &str| to.db.lock().unwrap().email(id).unwrap().map(|m| (m.encrypted, m.has_attachment)).unwrap();
+    let guest = Guest::new("enkripsi");
+    let dir = tempfile::tempdir().unwrap();
+    let a = make(dir.path());
+    round(&a).await;
+    round(&guest.account).await;
+    for method in [Method::Pgp, Method::Smime] {
+        for encrypt in [true, false] {
+            for (from, to) in [(&*a, &*guest.account), (&*guest.account, &*a)] {
+                let subject = format!("{} {method:?} {encrypt} {}", guest.tag, from.account.email);
+                let mut o = crate::ops::Outgoing {
+                    to: to.account.email.clone(), subject: subject.clone(), html: "<p>Isi sangat rahasia</p>".into(), text: "Isi sangat rahasia".into(),
+                    attachments: vec![crate::ops::Upload { name: "data.bin".into(), mime: "application/octet-stream".into(), data: "aXNpIGxhbXBpcmFuIGFzbGk=".into(), blob_id: None, cid: None }],
+                    protect: Some(Protect { method, sign: true, encrypt }), ..Default::default()
+                };
+                if !encrypt {
+                    // Bcc sampai ke orangnya tanpa tercantum di email.
+                    o.bcc = std::mem::replace(&mut o.to, from.account.email.clone());
+                }
+                crate::ops::queue_send(&from.db.lock().unwrap(), &from.account.email, o).unwrap();
+                let (done, stopped) = crate::outbox::send_due(from).await;
+                assert!(stopped.is_none() && done.iter().all(|d| d.error.is_none()), "{subject}: {stopped:?} {:?}", done.iter().map(|d| &d.error).collect::<Vec<_>>());
+
+                let id = wait_inbox(to, &subject).await;
+                assert_eq!(listed(to, &id), (encrypt, !encrypt), "{subject}: tanda di daftar");
+                let (body, opened) = crate::commands::view(to, &id).await.unwrap();
+                let p = opened.unwrap_or_else(|| panic!("{subject}: tidak dikenali")).protection;
+                assert_eq!((p.encrypted, p.opened, p.problem), (encrypt, encrypt, None), "{subject}");
+                assert_eq!(p.signature, Signature::Valid, "{subject}");
+                assert!(body.text.contains("Isi sangat rahasia"), "{subject}: {}", body.text);
+                let f = body.attachments.iter().find(|f| f.name == "data.bin").unwrap_or_else(|| panic!("{subject}: lampiran hilang"));
+                assert_eq!(crate::commands::download_blob(to, &f.blob_id, &f.name, &f.mime).await.unwrap(), b"isi lampiran asli", "{subject}");
+
+                let raw = String::from_utf8_lossy(&crate::commands::sealed_source(to, &id).await.unwrap()).into_owned();
+                assert!(!raw.to_ascii_lowercase().contains("\nbcc:"), "{subject}");
+                if !encrypt {
+                    // Hanya ditandatangani, tanpa lampiran: tidak ada ikon lampiran.
+                    let subject = format!("{subject} polos");
+                    let o = crate::ops::Outgoing { to: to.account.email.clone(), subject: subject.clone(), html: "<p>Isi</p>".into(), text: "Isi".into(), protect: Some(Protect { method, sign: true, encrypt: false }), ..Default::default() };
+                    crate::ops::queue_send(&from.db.lock().unwrap(), &from.account.email, o).unwrap();
+                    assert!(crate::outbox::send_due(from).await.0.iter().all(|d| d.error.is_none()), "{subject}");
+                    let id = wait_inbox(to, &subject).await;
+                    assert_eq!(listed(to, &id), (false, false), "{subject}: tanda di daftar");
+                }
+                if encrypt {
+                    assert!(!raw.contains("rahasia"), "{subject}");
+                    let cached = to.db.lock().unwrap().body(&id).unwrap().unwrap();
+                    assert!(!cached.text.contains("rahasia") && !cached.html.contains("rahasia"), "{subject}: isi terbuka tersimpan");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_enkripsi_jmap() {
+    enkripsi(jmap).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_enkripsi_imap() {
+    enkripsi(imap).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_enkripsi_ews() {
+    enkripsi(ews).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_enkripsi_pop3() {
+    enkripsi(pop3).await;
 }

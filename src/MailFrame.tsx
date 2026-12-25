@@ -1,17 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 
 /// Tautan di dalam iframe tidak boleh menavigasi iframe-nya (isi email bisa tertimpa
-/// halaman web). Klik ditahan, lalu URL dikirim ke induk lewat postMessage.
-export const LINK_SCRIPT_BODY = `document.addEventListener("click",function(e){var t=e.target;var a=t&&t.closest?t.closest("a[href]"):null;if(!a)return;e.preventDefault();parent.postMessage({lettra:"link",href:a.getAttribute("href")||""},"*");});`;
+/// halaman web). Klik ditahan, lalu URL dikirim ke induk lewat postMessage. Tinggi isi juga dilaporkan
+/// supaya email tampil utuh tanpa gulir di dalam gulir; jumlah laporannya dibatasi agar tidak berputar terus.
+/// Pintasan palet perintah juga diteruskan, karena tombol yang ditekan di dalam iframe tidak sampai ke induk.
+export const LINK_SCRIPT_BODY = `document.addEventListener("click",function(e){var t=e.target;var a=t&&t.closest?t.closest("a[href]"):null;if(!a)return;e.preventDefault();parent.postMessage({lettra:"link",href:a.getAttribute("href")||""},"*");});(function(){var n=0,p=0;function h(){var b=document.body;if(!b)return;var v=Math.ceil(b.getBoundingClientRect().height)+16;if(Math.abs(v-p)<2||n>40)return;p=v;n++;parent.postMessage({lettra:"height",height:v},"*");}addEventListener("load",h);if(window.ResizeObserver)new ResizeObserver(h).observe(document.body);h();})();addEventListener("keydown",function(e){if(!(e.metaKey||e.ctrlKey)||!e.shiftKey||e.altKey||e.key.toLowerCase()!=="p")return;e.preventDefault();if(!e.repeat)parent.postMessage({lettra:"palette"},"*");},true);`;
 
 /// Hash SHA-256 dari LINK_SCRIPT_BODY. CSP hanya mengizinkan skrip ini, jadi skrip atau
 /// event handler lain yang lolos dari sanitasi tidak bisa jalan. Test memeriksa kecocokannya;
 /// kalau LINK_SCRIPT_BODY diubah, hitung ulang hash-nya.
-const LINK_SCRIPT_HASH = "sha256-aCVB8JU7fSBJnU8DOSJjUK5GNtVDObN00SldqBhe+44=";
+const LINK_SCRIPT_HASH = "sha256-DB5scaOgU418oSB8uOULZBgZV9j2VAc0hHTievCWCgg=";
 
 /// Email tanpa warna atau tata letak sendiri (teks biasa, atau HTML sederhana) aman digelapkan.
 /// Email HTML yang mengatur warna, latar, atau tabel tetap di latar putih supaya tidak rusak.
 export function canDarken(html: string): boolean {
+  // Pembungkus teks biasa buatan Lettra sendiri bukan gaya dari pengirim.
+  if (html.startsWith('<div style="white-space:pre-wrap;font-family:system-ui">')) html = html.slice(56);
   return !/<style|style\s*=|bgcolor|\scolor\s*=|background|<table|<img/i.test(html);
 }
 
@@ -48,21 +52,34 @@ export function MailFrame({ html, allowRemote, onOpenLink }: {
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const dark = useDark() && canDarken(html);
+  const [height, setHeight] = useState<number | null>(null);
+  // Sebelum isinya jadi, iframe digambar putih oleh WebKit dan menyilaukan di tema gelap.
+  const [shown, setShown] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!onOpenLink) return;
     function onMessage(e: MessageEvent) {
       // Iframe email berorigin opaque, jadi origin tidak bisa dipakai. Identitas jendelanya bisa:
       // hanya pesan dari iframe ini yang diproses.
       if (!frame.current || e.source !== frame.current.contentWindow) return;
-      const data = e.data as { lettra?: string; href?: unknown } | null;
-      if (!data || typeof data !== "object" || data.lettra !== "link" || typeof data.href !== "string") return;
+      const data = e.data as { lettra?: string; href?: unknown; height?: unknown } | null;
+      if (!data || typeof data !== "object") return;
+      if (data.lettra === "height" && typeof data.height === "number" && Number.isFinite(data.height)) {
+        setHeight(Math.min(Math.max(Math.ceil(data.height), 40), 30000));
+        setShown(html);
+        return;
+      }
+      if (data.lettra === "palette") {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "p", ctrlKey: true, shiftKey: true }));
+        return;
+      }
+      if (data.lettra !== "link" || typeof data.href !== "string") return;
       const url = data.href.trim();
       if (/^(https?:|mailto:)/i.test(url)) onOpenLink?.(url);
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [onOpenLink]);
+  }, [onOpenLink, html]);
 
-  return <iframe ref={frame} title="Isi email" className={`mail-body ${dark ? "dark" : ""}`} sandbox="allow-scripts" srcDoc={buildDoc(html, allowRemote, dark)} />;
+  return <iframe ref={frame} title="Isi email" className={`mail-body ${dark ? "dark" : ""}`} sandbox="allow-scripts" onLoad={() => setShown(html)}
+    style={{ ...(height === null ? {} : { flex: "none", height }), visibility: shown === html ? undefined : "hidden" }} srcDoc={buildDoc(html, allowRemote, dark)} />;
 }

@@ -1,58 +1,36 @@
-# Temuan rencana 1
+# Temuan dan hal yang belum selesai
 
-Diperbarui: 1 Desember 2026
+Diperbarui: 23 Desember 2026
 
-## Pertanyaan risiko
+## Keputusan
 
-| Pertanyaan | Status |
-|---|---|
-| `jmap-client` 0.4.5 cocok dengan Stalwart 1.2.2? | Tidak dipakai untuk sekarang: library memakai URL sesi apa adanya, jadi tidak bisa ke server dev yang mengumumkan hostname lain. Diganti lapisan JMAP kecil di `jmap.rs` (reqwest). `Mailbox/get` ke Stalwart 1.2.2 lulus |
-| OAuth loopback jalan dan refresh token diberikan? | Lulus. Login akun uji, consent, callback, tukar token, refresh token diberikan, 5 folder terbaca (`examples/login_uji.rs`) |
-| Email uji tampil sama dan aman di macOS dan Windows? | Belum diuji di keduanya |
-| Token muat di Windows Credential Manager? | Belum diuji |
+* **Lapisan JMAP sendiri.** `jmap-client` memakai URL sesi apa adanya, jadi tidak bisa ke server uji yang mengumumkan hostname lain. Lettra memakai lapisan kecil di `src-tauri/src/jmap.rs`.
+* **Alamat server lokal.** Untuk server di `127.0.0.1` atau `[::1]`, Lettra memakai alamat itu dan hanya mengambil path dari URL yang diumumkan (`discovery::resolve_advertised`). Server lain wajib HTTPS.
+* **Pengaman kirim ganda.** Filter `header: ["Message-ID", ...]` di Stalwart 1.2.2 tidak mengembalikan hasil, jadi Lettra memeriksa isi folder Draft dan Terkirim.
+* **Folder Arsip.** Stalwart tidak membuatnya, jadi Lettra membuatnya saat sinkron pertama.
 
-## Yang sudah terbukti
+## Perilaku Carbonio dan Zimbra
 
-* 12 unit test lulus (sanitasi, penemuan server, PKCE, callback).
-* Simpan, baca, dan hapus di Keychain macOS lulus.
-* Stalwart 1.2.2 mode bootstrap: discovery OAuth di `http://127.0.0.1:8080`, `/.well-known/jmap` mengarah ke `/jmap/session`.
-* `pnpm tauri build --debug` menghasilkan `lettra.app`. Pembuatan DMG lokal gagal (`hdiutil: Resource busy`).
+Diuji ke Carbonio 26.9 dengan `pim_live_tests.rs`.
 
-## Perbedaan dari rencana
+* Nama berkas acara baru di CalDAV harus sama dengan UID acaranya. UID yang berisi garis miring ditolak.
+* Huruf di luar ASCII dalam SEARCH harus dikirim sebagai literal, bukan dalam tanda kutip.
+* Label alamat email kontak, misalnya kerja atau pribadi, tidak disimpan server.
+* Anggota grup kontak bisa ditulis berulang dalam jawaban server.
+* Penyelenggara tidak ditulis sebagai peserta acara.
+* ManageSieve (port 4190) tertutup, jadi aturan dan blokir pengirim dijalankan Lettra.
+* `QUOTA` diumumkan, tetapi `GETQUOTAROOT INBOX` dijawab tanpa quota root, sehingga pemakaian penyimpanan tidak bisa ditampilkan.
+* Menghapus folder memutus koneksi IMAP lain yang sedang membuka folder itu.
+* 25 perintah yang sama persis berturut turut membuat koneksi diputus. APPEND dianggap sama bila folder, tanda, dan ukurannya sama.
 
-* Koneksi diam ke port callback menahan login. Sudah diperbaiki, ada test.
-* Rust 1.91 membuat crate `tauri` tertahan di 2.12, jadi `@tauri-apps/api` dipatok `~2.12.0`.
+## Belum selesai
+
+* Installer belum ditandatangani dengan sertifikat Apple atau Windows, dan belum dinotarisasi.
+* Alur di jendela aplikasi belum diuji lengkap, terutama di Windows.
+* Parameter `iss` di callback login belum dicocokkan dengan metadata server (RFC 9207).
+* Aturan email akun Exchange dijalankan Lettra di komputer ini, dan label Lettra di akun itu hanya tersimpan di komputer.
+* Microsoft 365 belum didukung karena butuh cara login modern.
 
 ## Setup Stalwart lokal
 
 Dilakukan lewat `stalwart-cli` (image `ghcr.io/stalwartlabs/cli`): `update Bootstrap` (domain `lettra.test`, hostname `mail.lettra.test`, tanpa TLS otomatis dan DKIM), restart, `create Account/User`, `create OAuthClient` (`lettra`, redirect `http://127.0.0.1/callback`, scope `mail`, grant authorizationCode dan refreshToken). Password tersimpan di `dev/secrets.local` (diabaikan git).
-
-Setelah setup, Stalwart mengumumkan semua URL sebagai `https://mail.lettra.test`. Keputusan: untuk server di `127.0.0.1` atau `[::1]`, aplikasi memakai alamat server itu dan hanya mengambil path dari URL yang diumumkan (`discovery::resolve_advertised`). Server lain tetap wajib HTTPS. Jalur HTTPS asli diuji nanti di server staging.
-
-## Perlu ditindaklanjuti
-
-* CSP aplikasi (`tauri.conf.json`) masih `null`. Perlu diperketat tanpa memblokir gambar yang diizinkan di iframe, karena iframe `srcdoc` mewarisi CSP induk.
-* Spec menyebut crate `jmap-client`. Perlu diputuskan: tetap lapisan sendiri, atau kembali ke `jmap-client` kalau server dev memakai HTTPS asli.
-* Parameter `iss` di callback belum dicek terhadap issuer metadata.
-
-## Setelah sync, aksi, dan antarmuka (1 Desember 2026)
-
-Terbukti ke Stalwart 1.2.2 lokal lewat `examples/sync_uji.rs` (Basic auth, tanpa jendela aplikasi): sync awal, isi email, bintang dan tanda dibaca sampai di server, kirim dengan lampiran sampai di inbox, pesan yang sama tidak terkirim dua kali, sync perubahan, pencarian, unduh lampiran, koneksi EventSource.
-
-Temuan:
-
-* Filter `header: ["Message-ID", ...]` tidak mengembalikan hasil. Pengaman kirim ganda memeriksa isi folder Draft dan Terkirim.
-* Stalwart tidak membuat folder Arsip. Aplikasi membuatnya saat sync pertama.
-
-Belum diuji: alur di jendela aplikasi dengan akun asli (login, push, notifikasi), build Windows, dan skenario mematikan server saat kirim.
-
-Belum dikerjakan dari spec:
-
-* Penemuan server lewat SRV `_jmap._tcp`
-* Gambar tertanam `cid:`
-* Kelompok daftar per tanggal (desain baru memakai daftar tanpa judul tanggal)
-* Percakapan hanya menggabungkan email di folder yang sama
-* Draft disimpan lokal, belum ke folder Draft di server
-* Daftar email dibatasi 500 per folder
-* Test komponen antarmuka
-* Installer bertanda tangan dan auto update (butuh sertifikat)

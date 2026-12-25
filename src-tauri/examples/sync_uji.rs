@@ -1,7 +1,7 @@
 //! Tes ujung ke ujung store, sync, aksi, dan kirim ke Stalwart lokal.
 //! Pakai TEST_USER dan TEST_PASSWORD dari dev/secrets.local (Basic auth, khusus tes).
 use base64::{Engine, engine::general_purpose::STANDARD};
-use lettra_lib::{jmap::Session, ops, store::Store, sync};
+use lettra_lib::{jmap::Session, ops, outbox, store::Store, sync};
 use serde_json::json;
 use std::sync::Mutex;
 
@@ -39,12 +39,12 @@ async fn main() -> Result<(), String> {
         ..Default::default()
     };
     db.lock().unwrap().push_op("send", &serde_json::to_value(&out).unwrap())?;
-    let problems = ops::flush(&s, &db).await?;
-    println!("flush: sisa antrean {}, ditolak {:?}", db.lock().unwrap().ops()?.len(), problems);
+    let (done, stopped) = { let (s, db) = (&s, &db); outbox::run_due(db, |op| async move { ops::execute(s, db, &op).await }).await };
+    println!("flush: sisa antrean {}, ditolak {}, terputus {stopped:?}", db.lock().unwrap().ops()?.len(), done.iter().filter(|o| o.error.is_some()).count());
 
     // Kirim ulang pesan yang sama tidak boleh menggandakan.
     db.lock().unwrap().push_op("send", &serde_json::to_value(&out).unwrap())?;
-    ops::flush(&s, &db).await?;
+    { let (s, db) = (&s, &db); outbox::run_due(db, |op| async move { ops::execute(s, db, &op).await }).await };
 
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     let fresh = sync::run(&s, &db).await?;

@@ -18,7 +18,7 @@ const MAX_DESCRIPTION: usize = 4000;
 const MAX_LOCATION: usize = 200;
 const REPEATS: [&str; 5] = ["none", "daily", "weekly", "monthly", "yearly"];
 
-fn db(store: &Db) -> std::sync::MutexGuard<'_, Store> {
+pub(crate) fn db(store: &Db) -> std::sync::MutexGuard<'_, Store> {
     store.lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -95,6 +95,9 @@ pub struct Event {
     pub organizer_email: String,
     #[serde(default)]
     pub alerts: Vec<Alert>,
+    /// SEQUENCE dari berkas CalDAV, untuk mengenali undangan yang sudah usang.
+    #[serde(default)]
+    pub sequence: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -213,6 +216,14 @@ pub struct EventInput {
     pub time_zone_changed: bool,
     #[serde(default)]
     pub location_changed: bool,
+    /// Hanya Exchange: ubah induk serinya (judul, tempat, deskripsi, pengingat), bukan kejadian yang dibuka.
+    #[serde(default)]
+    pub whole_series: bool,
+    #[serde(default)]
+    pub title_changed: bool,
+    /// Kabari peserta seri. Diisi oleh perintah, bukan layar.
+    #[serde(default)]
+    pub tell_people: bool,
     /// Hanya untuk acara lama: jam, tanggal, zona, atau pengulangan diubah di form.
     #[serde(default)]
     pub time_changed: bool,
@@ -419,11 +430,12 @@ pub fn parse_event(v: &Value) -> Event {
         organizer_email: organizer_of(v, &participants),
         alerts: parse_alerts(v, v["duration"].as_str().unwrap_or("PT1H")),
         participants,
+        sequence: 0,
     }
 }
 
 /// Tambahkan detik kalau layar hanya mengirim sampai menit.
-fn normalize_start(start: &str) -> String {
+pub(crate) fn normalize_start(start: &str) -> String {
     let trimmed = start.trim();
     if trimmed.len() == 16 {
         format!("{trimmed}:00")
@@ -495,7 +507,7 @@ fn base_fields(input: &EventInput) -> Value {
     }
     let location = input.location.trim();
     if !location.is_empty() {
-        obj.insert("locations".into(), json!({ "l1": { "name": location } }));
+        obj.insert("locations".into(), merge_location(location));
     }
     let attendees = clean_attendees(&input.attendees);
     if !attendees.is_empty() && !input.organizer_email.trim().is_empty() {
@@ -509,18 +521,33 @@ fn base_fields(input: &EventInput) -> Value {
         obj.insert("organizerCalendarAddress".into(), json!(format!("mailto:{me}")));
     }
     // Tanpa peserta di isian, patch tidak menyentuh peserta yang sudah ada (misalnya undangan dari orang lain).
-    match input.alert_minutes {
-        Some(m) => {
-            obj.insert("alerts".into(), json!({ "a1": {
-                "@type": "Alert", "action": "display",
-                "trigger": { "@type": "OffsetTrigger", "relativeTo": "start", "offset": if m == 0 { "PT0S".to_string() } else { format!("-PT{m}M") } }
-            }}));
-        }
-        None => {
-            obj.insert("alerts".into(), Value::Null);
-        }
-    }
+    obj.insert("alerts".into(), alerts_json(input.alert_minutes));
     Value::Object(obj)
+}
+
+/// Pengingat untuk server. Null: tanpa pengingat.
+pub(crate) fn alerts_json(minutes: Option<u32>) -> Value {
+    match minutes {
+        Some(m) => json!({ "a1": {
+            "@type": "Alert", "action": "display",
+            "trigger": { "@type": "OffsetTrigger", "relativeTo": "start", "offset": if m == 0 { "PT0S".to_string() } else { format!("-PT{m}M") } }
+        }}),
+        None => Value::Null,
+    }
+}
+
+/// Tempat untuk server. Null: tanpa tempat.
+pub(crate) fn merge_location(place: &str) -> Value {
+    match place.trim() {
+        "" => Value::Null,
+        name => json!({ "l1": { "name": name } }),
+    }
+}
+
+/// Rapat buatan sendiri yang punya peserta lain: mereka perlu tahu bila jam atau tempatnya berubah.
+pub(crate) fn people_to_tell(e: &Event, me: &str) -> bool {
+    let me = me.trim();
+    !me.is_empty() && e.organizer_email.eq_ignore_ascii_case(me) && e.participants.iter().any(|p| !p.email.is_empty() && !p.email.eq_ignore_ascii_case(me))
 }
 
 /// Objek `Event` baru untuk `CalendarEvent/set create`.
@@ -766,7 +793,7 @@ fn string_list(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect()
 }
 
-fn server_error(v: &Value, key: &str) -> String {
+pub(crate) fn server_error(v: &Value, key: &str) -> String {
     let entry = v.get(key).cloned().unwrap_or(Value::Null);
     let kind = entry["type"].as_str().unwrap_or("error");
     let detail = entry["description"].as_str().unwrap_or("");

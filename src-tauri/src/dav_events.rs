@@ -4,7 +4,8 @@ use crate::calendar::{Event, EventInput};
 use crate::dav::{db, erase, fetch, new_uid, put, Cache, Dav, DavState, CAL, ICS, READ_ONLY};
 use crate::jmap::Error;
 use crate::store::Store;
-use crate::{ical, ical_edit, invitation};
+use crate::ical_edit::reply::{self, Invite};
+use crate::{ical, ical_edit, imap_invite, invitation};
 use chrono::Utc;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -14,7 +15,7 @@ use url::Url;
 const SCHEDULING: &str = "dav.schedule";
 const NO_INVITES: &str = "Server ini tidak mengirim undangan, jadi peserta tidak bisa ditambah atau dibuang dari sini";
 
-fn base_of(id: &str) -> &str {
+pub(crate) fn base_of(id: &str) -> &str {
     id.split('#').next().unwrap_or_default()
 }
 
@@ -50,6 +51,9 @@ pub async fn check_scheduling(dav: &Dav, a: &Active, home: &str) {
     };
     let yes = r.headers().get_all("dav").iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).any(|v| v.trim().eq_ignore_ascii_case("calendar-auto-schedule"));
     let _ = db(a).set_meta(SCHEDULING, if yes { "1" } else { "0" });
+    if let Some(mine) = match home.parse() { Ok(url) => dav.addresses(&url).await, Err(_) => None } {
+        let _ = db(a).set_meta(imap_invite::MINE, &json!(mine).to_string());
+    }
 }
 
 /// Buang acara di cache beserta kejadian yang diubah (`path#waktu`).
@@ -96,9 +100,29 @@ fn can_write(st: &Store, calendar: &str) -> Result<bool, String> {
     Ok(st.calendars()?.iter().any(|c| c.id == calendar && c.can_write))
 }
 
+/// Pisahkan satu kejadian dari serinya di cache. None: sudah terpisah, sudah dihapus, atau serinya tidak ada.
+/// Mengembalikan serinya tanpa kejadian itu, dan kejadian itu sebagai acara sendiri.
+fn part_of(st: &Store, id: &str) -> Result<Option<(Event, Event)>, String> {
+    let Some((base, key)) = id.split_once('#') else { return Ok(None) };
+    if st.event(id)?.is_some() {
+        return Ok(None);
+    }
+    let Some(mut series) = st.event(base)?.filter(|e| !e.excluded.iter().any(|k| k == key)) else { return Ok(None) };
+    series.excluded.push(key.to_string());
+    let part = Event { id: id.to_string(), start: key.to_string(), rules: Vec::new(), rules_partial: false, excluded: Vec::new(), series_part: true, ..series.clone() };
+    Ok(Some((series, part)))
+}
+
 /// Lengkapi isian sebelum masuk antrean: CalDAV mengirim selisihnya, jadi keadaan sebelum disunting ikut disimpan.
 pub fn prepare(st: &mut Store, id: &str, p: &mut Value) -> Result<(), String> {
-    let before = st.event(id)?;
+    let split = part_of(st, id)?;
+    let before = match &split {
+        Some((_, part)) => Some(part.clone()),
+        None => st.event(id)?,
+    };
+    if id.contains('#') && before.is_none() {
+        return Err("Kejadian ini sudah tidak ada. Muat ulang kalendernya".into());
+    }
     let target = p["calendarId"].as_str().unwrap_or_default();
     if !can_write(st, target)? || before.as_ref().is_some_and(|b| !can_write(st, &b.calendar_id).unwrap_or(false)) {
         return Err(READ_ONLY.into());
@@ -111,15 +135,21 @@ pub fn prepare(st: &mut Store, id: &str, p: &mut Value) -> Result<(), String> {
         return Err(NO_INVITES.into());
     }
     p["before"] = serde_json::to_value(before).map_err(|e| e.to_string())?;
+    if let Some((series, part)) = split {
+        st.upsert_events(&[series, part])?;
+    }
     Ok(())
 }
 
 /// Sembunyikan acara yang dihapus, termasuk kejadian seri yang pernah dipindah.
 pub fn hide(st: &mut Store, id: &str) -> Result<(), String> {
-    if let Some(e) = st.event(id)? {
+    if let Some(e) = st.event(id)?.or(st.event(base_of(id))?) {
         if !can_write(st, &e.calendar_id)? {
             return Err(READ_ONLY.into());
         }
+    }
+    if let Some((series, _)) = part_of(st, id)? {
+        return st.upsert_events(&[series]);
     }
     if id.contains('#') { st.delete_events(&[id.to_string()]) } else { drop_paths(st, &HashSet::from([id])) }
 }
@@ -172,6 +202,13 @@ fn parent(path: &str) -> String {
     path.rsplit_once('/').map(|(b, _)| format!("{b}/")).unwrap_or_default()
 }
 
+/// UID sebagai nama berkas. None: garis miring ditolak server walaupun dienkode, dan nama yang terlalu panjang juga.
+fn file_name(uid: &str) -> Option<String> {
+    let safe = |b: u8| b.is_ascii_alphanumeric() || b"-_.~".contains(&b);
+    let name: String = uid.bytes().map(|b| if safe(b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect();
+    (!uid.is_empty() && !uid.contains(['/', '\\']) && name.len() <= 200).then_some(name)
+}
+
 /// Pindah ke kalender lain tanpa mengubah isinya.
 async fn relocate(dav: &Dav, from: &Url, to: &Url) -> Result<(), Error> {
     let (_, r) = dav.send("MOVE", from, &[("Destination", to.as_str()), ("Overwrite", "F")], String::new()).await?;
@@ -191,7 +228,9 @@ async fn save(a: &Active, dav: &Dav, base: &Url, p: &Value) -> Result<Saved, Err
         Some(id) => id.to_string(),
         None => {
             let uid = new_uid(a, p["tempId"].as_str().unwrap_or_default());
-            let path = format!("{}/{uid}.ics", calendar.trim_end_matches('/'));
+            // Carbonio dan Zimbra menolak berkas yang namanya bukan UID acaranya.
+            let own = p["raw"].as_str().and_then(|raw| ical::parse(raw, "x", "", "", zone).into_iter().next()).and_then(|e| file_name(&e.uid));
+            let path = format!("{}/{}.ics", calendar.trim_end_matches('/'), own.as_deref().unwrap_or(&uid));
             let text = match (p["raw"].as_str(), &input) {
                 (Some(raw), _) => raw.to_string(),
                 (None, Ok(i)) => ical_edit::create(i, &uid, zone, Utc::now()).map_err(Error::Rejected)?,
@@ -227,6 +266,55 @@ async fn save(a: &Active, dav: &Dav, base: &Url, p: &Value) -> Result<Saved, Err
         let moved = format!("{}/{name}", calendar.trim_end_matches('/'));
         relocate(dav, &url, &at(&moved)?).await?;
         return Ok(Saved { path: moved, calendar, text });
+    }
+    Err(Error::Offline("Acara ini sedang diubah di tempat lain".into()))
+}
+
+/// Tulis jawaban undangan pada acaranya. Belum ada di kalender: dibuat dari isi undangan.
+async fn answer(a: &Active, st: &DavState, dav: &Dav, base: &Url, p: &Value) -> Result<Saved, Error> {
+    let at = |path: &str| base.join(path).map_err(|_| Error::Rejected("Alamat server tidak valid".into()));
+    let zone = ical::machine_zone();
+    let raw = p["invite"].as_str().unwrap_or_default();
+    let invite = Invite::read(raw, zone).ok_or_else(|| Error::Rejected("Undangan tidak bisa dibaca".into()))?;
+    let mine: Vec<String> = serde_json::from_value(p["mine"].clone()).unwrap_or_default();
+    let status = p["status"].as_str().unwrap_or_default();
+    let mut path = p["id"].as_str().map(|i| base_of(i).to_string()).filter(|i| !i.is_empty());
+    let mut lost = None;
+    for _ in 0..5 {
+        let Some(known) = path.clone() else {
+            // Server biasanya sudah menaruh undangan di kalender saat emailnya tiba.
+            match crate::dav::sync(a, &DavState { contacts: None, ..st.clone() }).await {
+                Ok(()) | Err(Error::Rejected(_)) => {}
+                Err(e) => return Err(e),
+            }
+            path = imap_invite::path_of(&db(a), &invite, lost.as_deref())?;
+            if path.is_some() {
+                continue;
+            }
+            let calendar = p["calendarId"].as_str().unwrap_or_default().to_string();
+            let name = file_name(&invite.event.uid).unwrap_or_else(|| new_uid(a, &invite.event.uid));
+            let new = format!("{}/{name}.ics", calendar.trim_end_matches('/'));
+            // Disimpan tanpa jawaban dulu, lalu dijawab di putaran berikutnya: Stalwart hanya mengabari
+            // penyelenggara saat jawabannya berubah, bukan saat acaranya dibuat.
+            let text = invite.answered(&mine, "needs-action").unwrap_or_else(|_| invite.text.clone());
+            put(dav, &at(&new)?, ICS, ("If-None-Match", Some("*")), text).await?;
+            path = Some(new);
+            continue;
+        };
+        let url = at(&known)?;
+        let now = match fetch(dav, &url, ICS).await {
+            Ok(now) => now,
+            // Dihapus atau dipindah di tempat lain: cari lagi sekali.
+            Err(Error::Rejected(_)) if lost.is_none() => {
+                (lost, path) = (Some(known), None);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let text = reply::answer(&now.text, &invite, &mine, status, zone, Utc::now()).map_err(Error::Rejected)?;
+        if text == now.text || put(dav, &url, ICS, ("If-Match", now.tag.as_deref()), text.clone()).await? {
+            return Ok(Saved { calendar: parent(&known), path: known, text });
+        }
     }
     Err(Error::Offline("Acara ini sedang diubah di tempat lain".into()))
 }
@@ -285,6 +373,8 @@ pub async fn flush(a: &Active, st: &DavState) -> Result<(Vec<String>, usize), Er
         let result = if removing {
             let path = base_of(op.payload["id"].as_str().unwrap_or_default()).to_string();
             delete(a, &dav, &base, &op.payload).await.map(|left| left.map(|text| Saved { calendar: parent(&path), path, text }))
+        } else if op.kind == "event_answer" {
+            answer(a, st, &dav, &base, &op.payload).await.map(Some)
         } else {
             save(a, &dav, &base, &op.payload).await.map(Some)
         };
@@ -338,8 +428,24 @@ fn settle(st: &mut Store, op: &crate::store::Op, s: &Saved) -> Result<(), String
         if o.kind == "event_delete" && !new.contains('#') {
             drop_paths(st, &HashSet::from([new.as_str()]))?;
         } else {
+            // Kejadian yang belum dipisah di server tetap terpisah di sini.
+            if let Some((series, part)) = part_of(st, &new)? {
+                st.upsert_events(&[series, part])?;
+            }
             crate::ops::apply_local(st, &o.kind, &p)?;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nama_berkas_dari_uid() {
+        assert_eq!(file_name("a-1_b.c@google.com").as_deref(), Some("a-1_b.c%40google.com"));
+        assert_eq!(file_name("{x} é").as_deref(), Some("%7Bx%7D%20%C3%A9"));
+        assert_eq!((file_name(""), file_name("a/../b"), file_name("a\\b"), file_name(&"x".repeat(201))), (None, None, None, None));
+    }
 }

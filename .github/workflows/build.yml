@@ -1,22 +1,43 @@
 name: build
 on:
+  # Cabang fitur diperiksa lewat PR-nya. Memicu dari push juga menjalankan semuanya dua kali.
   push:
-    branches: [main, "feat/**"]
+    branches: [main]
   pull_request:
+permissions:
+  contents: read
+# Push baru ke PR yang sama membatalkan pemeriksaan versi lamanya. Di main semua commit diperiksa.
+concurrency:
+  group: build-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        # Ubuntu 22.04 supaya paketnya juga jalan di distro dengan glibc lama.
+        os: [macos-latest, windows-latest, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Pustaka sistem Linux
+        if: startsWith(matrix.os, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev libssl-dev rpm
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with: { version: 10 }
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with: { node-version: 22, cache: pnpm }
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          # Hanya main yang menyimpan, supaya cabang PR tidak mendesak cache yang dipakai bersama.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm test
@@ -24,13 +45,15 @@ jobs:
       # MSI menolak versi pre-release seperti 0.1.0-beta.1, jadi Windows hanya NSIS.
       # Build CI tidak punya kunci updater, jadi paket pembaruan bertanda tangan tidak dibuat di sini.
       - run: pnpm tauri build --debug --config src-tauri/tauri.no-updater.conf.json ${{ matrix.os == 'windows-latest' && '--bundles nsis' || '' }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: lettra-${{ matrix.os }}
           path: |
             src-tauri/target/debug/bundle/**/*.dmg
-            src-tauri/target/debug/bundle/**/*.msi
             src-tauri/target/debug/bundle/**/*.exe
+            src-tauri/target/debug/bundle/**/*.deb
+            src-tauri/target/debug/bundle/**/*.rpm
+            src-tauri/target/debug/bundle/appimage/*.AppImage
 
   # Tugas, catatan, kalender, dan sinkron IMAP ke Stalwart sungguhan. Linux, karena runner macOS dan
   # Windows tidak bisa menjalankan kontainer Linux.
@@ -38,11 +61,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libdbus-1-dev libssl-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          # Hanya main yang menyimpan, supaya cabang PR tidak mendesak cache yang dipakai bersama.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # tauri::generate_context! menolak kompilasi tanpa folder frontend. Tes ini tidak memakai isinya.
       - run: mkdir -p dist && echo '<!doctype html>' > dist/index.html
       - run: dev/live-tests.sh
+        env:
+          LETTRA_LIVE_SHARDS: 3

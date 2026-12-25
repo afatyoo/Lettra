@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { Backend, InvitationInfo } from "../data/backend";
 import { Invitation, durationMinutes } from "./Invitation";
 
 const dasar: InvitationInfo = {
   blobId: "b1", uid: "u1", title: "Rapat proyek", startLocal: "2026-12-10T09:00:00", timeZone: "Asia/Jakarta", duration: "PT1H", allDay: false,
-  location: "Ruang 3", organizer: "budi@contoh.test", method: "request", myStatus: "needs-action", myParticipantId: "p1",
-  alreadyInCalendar: false, eventId: null, error: null,
+  location: "Ruang 3", organizer: "budi@contoh.test", method: "request", myStatus: "needs-action",
+  error: null,
 };
 
 function setup(inv: Partial<InvitationInfo> = {}, respond = vi.fn(async () => ({}))) {
@@ -38,6 +38,14 @@ describe("Invitation", () => {
     expect(screen.queryByRole("button", { name: "Terima" })).toBeNull();
   });
 
+  it("balasan dari peserta dan undangan buatan sendiri tidak punya tombol", () => {
+    for (const method of ["reply", "publish"]) {
+      setup({ method, myStatus: null });
+      expect(screen.queryByRole("button", { name: "Terima" })).toBeNull();
+      cleanup();
+    }
+  });
+
   it("galat dari server ditampilkan dan galat baca undangan juga", async () => {
     setup({}, vi.fn(async () => { throw "Anda tidak tercantum sebagai peserta."; }));
     fireEvent.click(screen.getByRole("button", { name: "Terima" }));
@@ -51,7 +59,7 @@ describe("Invitation", () => {
   });
 
   it("sudah dijawab sebelumnya langsung menampilkan balasan", () => {
-    setup({ alreadyInCalendar: true, myStatus: "accepted", eventId: "e1" });
+    setup({ myStatus: "accepted" });
     expect(screen.getByText(/Balasan Anda: Menerima/)).toBeTruthy();
   });
 

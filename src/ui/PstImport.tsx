@@ -48,7 +48,7 @@ export function PstImport({ backend }: { backend: Backend }) {
     setError("");
     setResult(null);
     setBusy(true);
-    setProgress({ done: 0, failed: 0, total: folders.filter((f) => chosen.has(f.id)).reduce((n, f) => n + f.count, 0), folder: "" });
+    setProgress({ done: 0, total: folders.filter((f) => chosen.has(f.id)).reduce((n, f) => n + f.count, 0), folder: "" });
     try {
       const dest = mode === "existing" ? { target } : mode === "new" ? { newName: newName.trim() } : {};
       setResult(await backend.pstImport(path, [...chosen], dest, setProgress));

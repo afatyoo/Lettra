@@ -46,6 +46,9 @@ pub struct Outgoing {
     /// Tunda kirim dalam detik: 0, 10, 20, 30, atau 60.
     #[serde(default)]
     pub hold_seconds: u32,
+    /// Kirim terjadwal: waktu mutlak dalam UTC, menggantikan `hold_seconds`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_at: Option<String>,
     #[serde(default)]
     pub request_receipt: bool,
     /// "normal", "high", atau "low".
@@ -53,29 +56,12 @@ pub struct Outgoing {
     pub priority: String,
     #[serde(default)]
     pub reply_to: String,
-}
-
-/// Amplop pengiriman dengan penundaan (parameter HOLDFOR).
-pub fn build_envelope(from: &str, recipients: &[String], hold: u32) -> Option<Value> {
-    if hold == 0 {
-        return None;
-    }
-    let mut seen = std::collections::HashSet::new();
-    let mut rcpt = Vec::new();
-    for address in recipients {
-        let key = address.trim().to_lowercase();
-        if key.is_empty() || !seen.insert(key) {
-            continue;
-        }
-        rcpt.push(json!({ "email": address.trim() }));
-    }
-    if rcpt.is_empty() {
-        return None;
-    }
-    Some(json!({
-        "mailFrom": { "email": from, "parameters": { "HOLDFOR": hold.to_string() } },
-        "rcptTo": rcpt,
-    }))
+    /// Balasan undangan (iCalendar METHOD:REPLY) yang dikirim sebagai isi email, akun IMAP.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub calendar: String,
+    /// Tanda tangan dan enkripsi (OpenPGP atau S/MIME).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protect: Option<crate::crypt::seal::Protect>,
 }
 
 /// Header tambahan: permintaan tanda baca dan prioritas.
@@ -162,10 +148,31 @@ pub fn apply_local(store: &mut Store, kind: &str, p: &Value) -> Result<(), Strin
         "event_save" => {
             let input: crate::calendar::EventInput = serde_json::from_value(p.clone()).map_err(|e| e.to_string())?;
             let id = local_id(p);
+            if input.whole_series {
+                return crate::ews_pim::apply_series(store, &id, p);
+            }
             let existing = store.event(&id)?;
+            // Akun JMAP: satu kejadian disimpan di serinya.
+            if existing.is_none() && crate::occurrence::split(&id).is_some() {
+                return crate::occurrence::apply(store, &id, p);
+            }
             store.upsert_events(&[crate::calendar::local_event(&input, &id, existing.as_ref())])
         }
-        "event_delete" => store.delete_events(&[id]),
+        "event_answer" => {
+            let Some(mut e) = store.event(&local_id(p))? else { return Ok(()) };
+            let me = p["mine"].as_array().into_iter().flatten().filter_map(|m| m.as_str()).find_map(|m| e.participants.iter().position(|x| x.email.eq_ignore_ascii_case(m)));
+            if let Some(me) = me {
+                e.participants[me].status = p["status"].as_str().unwrap_or_default().to_string();
+            }
+            store.upsert_events(&[e])
+        }
+        "event_delete" => {
+            if p["series"] == true {
+                return crate::ews_pim::hide_series(store, &id);
+            }
+            crate::occurrence::hide(store, &id)?;
+            store.delete_events(&[id])
+        }
         _ => Ok(()),
     }
 }
@@ -185,7 +192,7 @@ pub fn state_key(kind: &str) -> &'static str {
 }
 
 /// Jenis aksi kontak dan acara yang lewat antrean.
-pub const PIM_KINDS: [&str; 4] = ["contact_save", "contact_delete", "event_save", "event_delete"];
+pub const PIM_KINDS: [&str; 5] = ["contact_save", "contact_delete", "event_save", "event_delete", "event_answer"];
 
 fn patch(kind: &str, p: &Value) -> Value {
     let on = p["value"] == json!(true);
@@ -289,28 +296,49 @@ pub async fn draft_save(s: &Session, drafts: &str, d: &DraftSave<'_>) -> Result<
     if !attachments.is_empty() {
         // Biar klien lain tahu ada lampiran tanpa membuka isinya.
         email["hasAttachment"] = json!(true);
-    } else {
-        email.as_object_mut().map(|o| o.remove("hasAttachment"));
     }
-    match d.id {
-        Some(id) if !id.is_empty() => {
-            let r = s.call("Email/set", json!({ "update": { id: email } })).await?;
-            if r["notUpdated"].get(id).is_some() {
-                return Err(Error::Rejected("Draft gagal diperbarui".into()));
-            }
-            Ok(id.to_string())
-        }
-        _ => {
-            let r = s.call("Email/set", json!({ "create": { "d": email } })).await?;
-            r["created"]["d"]["id"].as_str().map(str::to_string).ok_or_else(|| Error::Rejected("Draft gagal dibuat".into()))
+    let old = d.id.filter(|id| !id.is_empty());
+    if let Some(id) = old {
+        let r = s.call("Email/set", json!({ "update": { id: email.clone() } })).await?;
+        if r["notUpdated"].get(id).is_none() {
+            return Ok(id.to_string());
         }
     }
+    // Isi email di JMAP boleh tidak bisa diubah (RFC 8621), dan draft lama bisa sudah dihapus di klien lain:
+    // buat yang baru dulu, baru buang yang lama.
+    let r = s.call("Email/set", json!({ "create": { "d": email } })).await?;
+    let id = r["created"]["d"]["id"].as_str().map(str::to_string).ok_or_else(|| Error::Rejected("Draft gagal dibuat".into()))?;
+    if let Some(old) = old {
+        let _ = draft_destroy(s, old).await;
+    }
+    Ok(id)
 }
 
 /// Hapus draft di server, mis. setelah terkirim atau dibuang.
 pub async fn draft_destroy(s: &Session, id: &str) -> Result<(), Error> {
     s.call("Email/set", json!({ "destroy": [id] })).await?;
     Ok(())
+}
+
+/// Susun email yang ditandatangani atau dienkripsi, unggah, lalu masukkan ke folder Draft.
+async fn import_protected(s: &Session, drafts: &str, identity: &Value, o: &Outgoing) -> Result<String, Error> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let email = identity["email"].as_str().unwrap_or_default();
+    let mut files = Vec::new();
+    for a in &o.attachments {
+        let data = match a.blob_id.as_deref().filter(|b| !b.is_empty()) {
+            Some(blob) => s.download(blob, &a.name, &a.mime).await?,
+            None => STANDARD.decode(&a.data).map_err(|_| Error::Rejected(format!("Lampiran rusak: {}", a.name)))?,
+        };
+        files.push((a.name.clone(), a.mime.clone(), data, a.cid.clone().filter(|c| !c.is_empty())));
+    }
+    let name = identity["name"].as_str().unwrap_or_default().trim().to_string();
+    let from = lettre::message::Mailbox::new(Some(name).filter(|n| !n.is_empty()), email.parse().map_err(|_| Error::Rejected(format!("Alamat tidak valid: {email}")))?);
+    let raw = crate::crypt::seal::apply_global(crate::smtp::build(from, o, &files)?.formatted(), o, email)?;
+    let blob = s.upload(raw, "message/rfc822").await?;
+    let r = s.call("Email/import", json!({ "emails": { "m": { "blobId": blob, "mailboxIds": { (drafts): true }, "keywords": { "$draft": true, "$seen": true } } } })).await?;
+    rejected(&r, "notCreated", "m")?;
+    r["created"]["m"]["id"].as_str().map(str::to_string).ok_or_else(|| Error::Rejected("Email gagal dibuat".into()))
 }
 
 async fn send(s: &Session, store: &Db, o: &Outgoing) -> Result<(), Error> {
@@ -343,8 +371,11 @@ async fn send(s: &Session, store: &Db, o: &Outgoing) -> Result<(), Error> {
         }
     }
 
+    let protected = o.protect.as_ref().is_some_and(|p| p.active());
     let email_id = match existing {
         Some(id) => id,
+        // Tanda tangan dihitung dari byte email, jadi emailnya disusun di sini, bukan oleh server.
+        None if protected => import_protected(s, &drafts, &identity, o).await?,
         None => {
             let attachments = upload_attachments(s, &o.attachments).await?;
             let mut email = json!({
@@ -380,73 +411,73 @@ async fn send(s: &Session, store: &Db, o: &Outgoing) -> Result<(), Error> {
         }
     };
 
+    let mut submission = json!({ "emailId": email_id, "identityId": identity_id });
+    if protected {
+        // Bcc tidak ada di header email yang disusun sendiri, jadi penerimanya disebut di sini.
+        let to = [parse_addresses(&o.to)?, parse_addresses(&o.cc)?, parse_addresses(&o.bcc)?].concat();
+        submission["envelope"] = json!({ "mailFrom": { "email": identity_email }, "rcptTo": to.iter().map(|a| json!({ "email": a["email"] })).collect::<Vec<_>>() });
+    }
     let mut done = json!({ "keywords/$draft": null });
     if let Some(sent) = &sent {
         done["mailboxIds"] = json!({ (sent.as_str()): true });
-    }
-    // Amplop hanya perlu kalau pengiriman ditunda.
-    let recipients: Vec<String> = [&o.to, &o.cc, &o.bcc]
-        .iter()
-        .flat_map(|list| list.split([',', ';']))
-        .map(|item| match item.rsplit_once('<') {
-            Some((_, email)) => email.trim_end_matches('>').trim().to_string(),
-            None => item.trim().to_string(),
-        })
-        .filter(|email| !email.is_empty())
-        .collect();
-    let envelope = build_envelope(&identity_email, &recipients, o.hold_seconds);
-    let mut submission = json!({ "emailId": email_id, "identityId": identity_id });
-    if let Some(env) = &envelope {
-        submission["envelope"] = env.clone();
     }
     let r = s.call("EmailSubmission/set", json!({
         "create": { "s": submission },
         "onSuccessUpdateEmail": { "#s": done },
     })).await?;
-    rejected(&r, "notCreated", "s")?;
-
-    if envelope.is_some() {
-        let submission_id = r["created"]["s"]["id"].as_str().unwrap_or_default().to_string();
-        let send_at = chrono::Utc::now() + chrono::Duration::seconds(o.hold_seconds as i64);
-        let record = json!({
-            "submissionId": submission_id,
-            "emailId": email_id,
-            "sendAt": send_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-            "subject": o.subject,
-        });
-        db(store).set_meta("lastHeldSubmission", &record.to_string())?;
-    }
-    Ok(())
+    rejected(&r, "notCreated", "s")
 }
 
-/// Batalkan pengiriman tertunda terakhir, lalu kembalikan email ke folder Draft.
-pub async fn undo_held(s: &Session, store: &Db) -> Result<String, Error> {
-    let raw = db(store).meta("lastHeldSubmission")?.ok_or_else(|| Error::Rejected("Tidak ada pengiriman yang bisa dibatalkan".into()))?;
-    let record: Value = serde_json::from_str(&raw).map_err(|e| Error::Rejected(e.to_string()))?;
-    let submission_id = record["submissionId"].as_str().unwrap_or_default().to_string();
-    let email_id = record["emailId"].as_str().unwrap_or_default().to_string();
+/// Sisa waktu tunda kirim. `None` berarti sudah boleh dikirim.
+pub fn held_for(op: &Op) -> Option<std::time::Duration> {
+    let after = chrono::DateTime::parse_from_rfc3339(op.payload["sendAfter"].as_str()?).ok()?;
+    (after.to_utc() - chrono::Utc::now()).to_std().ok()
+}
 
-    let get = s.call("EmailSubmission/get", json!({ "ids": [submission_id] })).await?;
-    let status = get["list"].get(0).and_then(|x| x["undoStatus"].as_str()).unwrap_or_default().to_string();
-    if status != "pending" {
-        return Err(Error::Rejected("Email sudah terkirim dan tidak bisa dibatalkan.".into()));
-    }
-    s.call("EmailSubmission/set", json!({ "update": { submission_id: { "undoStatus": "canceled" } } })).await?;
+/// Antrean untuk putaran sinkron. Email keluar punya jalur sendiri di `outbox::send_due`.
+pub fn ready(st: &Store) -> Result<Vec<Op>, String> {
+    Ok(st.ops()?.into_iter().filter(|o| o.kind != "send").collect())
+}
 
-    let (drafts, sent) = {
-        let st = db(store);
-        (st.mailbox_by_role("drafts")?.map(|m| m.id), st.mailbox_by_role("sent")?.map(|m| m.id))
+/// Masukkan email ke antrean, ditahan dulu selama `hold_seconds` atau sampai `send_at`. Mengembalikan id antreannya.
+pub fn queue_send(st: &Store, account: &str, mut message: Outgoing) -> Result<i64, String> {
+    let hold = chrono::Utc::now() + chrono::Duration::seconds(message.hold_seconds as i64);
+    let stamp = |at: chrono::DateTime<chrono::Utc>| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    message.send_at = match message.send_at.as_deref().filter(|t| !t.is_empty()) {
+        Some(text) => Some(stamp(crate::outbox::send_time(text, chrono::Utc::now())?)),
+        None => None,
     };
-    let mut patch = json!({ "keywords/$draft": true });
-    if let Some(sent_id) = &sent {
-        patch[format!("mailboxIds/{sent_id}")] = Value::Null;
+    let domain = account.split('@').nth(1).unwrap_or("lettra.local");
+    message.message_id = format!("{}@{domain}", crate::auth::pkce::random_token());
+    let original = std::mem::take(&mut message.html);
+    message.html = crate::sanitize::clean(&original, true);
+    let mut payload = serde_json::to_value(&message).map_err(|e| e.to_string())?;
+    payload["account"] = json!(account);
+    // Penanda tanda tangan hilang saat dibersihkan, padahal dipakai kalau email dibuka lagi.
+    payload["draftHtml"] = json!(original);
+    if let Some(at) = &message.send_at {
+        payload["sendAfter"] = json!(at);
+    } else if message.hold_seconds > 0 {
+        payload["sendAfter"] = json!(stamp(hold));
     }
-    if let Some(draft_id) = &drafts {
-        patch[format!("mailboxIds/{draft_id}")] = json!(true);
+    st.push_op("send", &payload)
+}
+
+/// Hentikan email di antrean dan kembalikan isinya untuk jendela tulis. Emailnya tetap di Kotak Keluar
+/// sampai jendela tulis terbuka, supaya tidak hilang kalau aplikasi tertutup di antaranya.
+pub fn cancel_send(st: &Store, id: i64) -> Result<Value, String> {
+    let op = st.ops()?.into_iter().find(|o| o.id == id && o.kind == "send").ok_or("Email sudah terkirim dan tidak bisa dibatalkan")?;
+    if op.error.is_none() {
+        if held_for(&op).is_none() {
+            return Err("Email sudah mulai dikirim dan tidak bisa dibatalkan".into());
+        }
+        st.set_op_error(id, "Pengiriman dibatalkan")?;
     }
-    s.call("Email/set", json!({ "update": { email_id.clone(): patch } })).await?;
-    db(store).remove_meta("lastHeldSubmission")?;
-    Ok(email_id)
+    let mut message = op.payload;
+    if message["draftHtml"].is_string() {
+        message["html"] = message["draftHtml"].take();
+    }
+    Ok(message)
 }
 
 /// Memeriksa jawaban `MDN/send`: ada entri di `notSent` berarti server menolak.
@@ -479,7 +510,7 @@ pub async fn send_mdn(s: &Session, store: &Db, email_id: &str) -> Result<(), Err
     check_mdn_response(&r).map_err(Error::Rejected)
 }
 
-async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
+pub async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
     let id = op.payload["id"].as_str().unwrap_or_default();
     match op.kind.as_str() {
         "label" => {
@@ -527,12 +558,19 @@ async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
         "event_save" => {
             let input: crate::calendar::EventInput = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
             let account = s.account_for(crate::jmap::CALENDARS).unwrap_or(&s.account_id).to_string();
+            if crate::occurrence::split(id).is_some() {
+                return crate::occurrence::save(s, store, &account, &op.payload).await;
+            }
             crate::calendar::save(s, store, &account, &input).await?;
             drop_temp(store, &op.payload)
         }
         "event_delete" => {
             let account = s.account_for(crate::jmap::CALENDARS).unwrap_or(&s.account_id).to_string();
-            crate::calendar::delete(s, store, &account, id, op.payload["notify"].as_bool().unwrap_or(false)).await
+            let tell = op.payload["notify"].as_bool().unwrap_or(false);
+            if crate::occurrence::split(id).is_some() {
+                return crate::occurrence::delete(s, store, &account, id, tell).await;
+            }
+            crate::calendar::delete(s, store, &account, id, tell).await
         }
         other => Err(Error::Rejected(format!("Aksi tidak dikenal: {other}"))),
     }
@@ -605,10 +643,9 @@ pub(crate) fn subject_of(store: &Db, id: &str) -> String {
 }
 
 /// Menjalankan antrean berurutan. Sebelum itu antrean diringkas, dan aksi atas email
-/// yang sudah dihapus di server dibuang. Aksi yang ditolak dibatalkan; email gagal kirim
-/// tetap di Kotak Keluar. Mengembalikan pesan untuk pengguna.
+/// yang sudah dihapus di server dibuang. Aksi yang ditolak dibatalkan. Mengembalikan pesan untuk pengguna.
 pub async fn flush(s: &Session, store: &Db) -> Result<Vec<String>, Error> {
-    let mut queued = db(store).ops()?;
+    let mut queued = ready(&db(store))?;
     if queued.is_empty() {
         return Ok(Vec::new());
     }
@@ -629,10 +666,6 @@ pub async fn flush(s: &Session, store: &Db) -> Result<Vec<String>, Error> {
     // Satu email cukup satu pesan, walau ada beberapa aksi atasnya.
     let mut reported = std::collections::HashSet::new();
     for op in queued {
-        // Email yang sudah ditolak menunggu pengguna: kirim ulang atau buang.
-        if op.kind == "send" && op.error.is_some() {
-            continue;
-        }
         let id = op.payload["id"].as_str().unwrap_or_default();
         if EMAIL_KINDS.contains(&op.kind.as_str()) && gone.contains(id) {
             // Menghapus email yang sudah tidak ada berarti tujuannya sudah tercapai.
@@ -652,13 +685,9 @@ pub async fn flush(s: &Session, store: &Db) -> Result<Vec<String>, Error> {
                 };
                 problems.push(shown);
                 let st = db(store);
-                if op.kind == "send" {
-                    st.set_op_error(op.id, &m)?;
-                } else {
-                    st.delete_op(op.id)?;
-                    // Perubahan lokal dibatalkan dengan sync ulang penuh.
-                    st.remove_meta(state_key(&op.kind))?;
-                }
+                st.delete_op(op.id)?;
+                // Perubahan lokal dibatalkan dengan sync ulang penuh.
+                st.remove_meta(state_key(&op.kind))?;
             }
             Err(other) => return Err(other),
         }
@@ -704,6 +733,34 @@ mod tests {
         assert_eq!(summary(&["a".into(), "b".into(), "c".into()]).unwrap(), "a (dan 2 lainnya)");
     }
     use crate::store::Email;
+
+    #[test]
+    fn tunda_dan_urungkan_kirim() {
+        let st = Store::memory().unwrap();
+        let mail = |subject: &str, hold: u32| Outgoing { to: "budi@x.test".into(), subject: subject.into(), html: "<p>Isi</p><div data-signature>Uji</div>".into(), hold_seconds: hold, ..Default::default() };
+        let a = queue_send(&st, "uji@x.test", mail("A", 10)).unwrap();
+        let b = queue_send(&st, "uji@x.test", mail("B", 10)).unwrap();
+        let c = queue_send(&st, "uji@x.test", mail("C", 0)).unwrap();
+        let ids = || crate::outbox::due(&st).unwrap().iter().map(|o| o.id).collect::<Vec<_>>();
+        assert_eq!(ids(), [c], "yang ditunda belum boleh dikirim");
+
+        // Yang batal hanya yang ditunjuk, isinya utuh, dan tetap tersimpan sampai dibuang.
+        let back = cancel_send(&st, a).unwrap();
+        assert_eq!((back["subject"].as_str(), back["html"].as_str()), (Some("A"), Some("<p>Isi</p><div data-signature>Uji</div>")));
+        assert_eq!(st.ops().unwrap().len(), 3);
+        assert_eq!(cancel_send(&st, a).unwrap()["subject"], "A");
+
+        // Waktunya habis: B dikirim dan tidak bisa dibatalkan lagi, A tidak ikut.
+        for op in st.ops().unwrap() {
+            let mut p = op.payload.clone();
+            p["sendAfter"] = json!("2020-01-01T00:00:00Z");
+            st.set_op_payload(op.id, &p).unwrap();
+        }
+        assert_eq!(ids(), [b, c]);
+        assert!(cancel_send(&st, b).unwrap_err().contains("mulai dikirim"));
+        st.delete_op(b).unwrap();
+        assert!(cancel_send(&st, b).unwrap_err().contains("sudah terkirim"));
+    }
 
     #[test]
     fn alamat() {

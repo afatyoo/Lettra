@@ -106,18 +106,21 @@ export function MailSetup({ onBack, onAdded, initialEmail = "", initialProtocol 
     }
   }
 
-  async function test() {
-    if (!conf) return;
+  async function test(next = conf) {
+    if (!next) return;
     if (!password) { setError(t("Password harus diisi")); return; }
     setBusy("test"); setError(""); setResult(null);
     try {
-      setResult(await testMail(conf, password));
+      setResult(await testMail(next, password));
     } catch (err) {
       setError(String(err));
     } finally {
       setBusy("");
     }
   }
+
+  // Langsung dites lagi, supaya terlihat hasilnya dan server mana yang masih perlu diperiksa.
+  const trust = (next: MailConf) => { edit(next); void test(next); };
 
   async function add() {
     if (!conf || !onAdded) return;
@@ -219,14 +222,14 @@ export function MailSetup({ onBack, onAdded, initialEmail = "", initialProtocol 
                   <span>{conf.protocol === "ews" ? "Exchange" : conf.protocol.toUpperCase()}: {result.incoming ? translateRust(result.incoming) : t("berhasil masuk")}</span>
                 </li>
                 {result.incoming === CERT_ERROR && (
-                  <CertTrust server={conf.incoming} kind={conf.protocol === "ews" ? "imap" : conf.protocol} onTrust={(der) => edit({ ...conf, incoming: { ...conf.incoming, pinnedCert: der } })} />
+                  <CertTrust server={conf.incoming} kind={conf.protocol === "ews" ? "imap" : conf.protocol} onTrust={(der) => trust({ ...conf, incoming: { ...conf.incoming, pinnedCert: der } })} />
                 )}
                 {conf.protocol !== "ews" && <li className={result.smtp ? "bad" : "good"}>
                   {result.smtp ? <IconX size={14} /> : <IconCheck size={14} />}
                   <span>SMTP: {result.smtp ? translateRust(result.smtp) : t("berhasil masuk")}</span>
                 </li>}
                 {result.smtp === CERT_ERROR && (
-                  <CertTrust server={conf.smtp} kind="smtp" onTrust={(der) => edit({ ...conf, smtp: { ...conf.smtp, pinnedCert: der } })} />
+                  <CertTrust server={conf.smtp} kind="smtp" onTrust={(der) => trust({ ...conf, smtp: { ...conf.smtp, pinnedCert: der } })} />
                 )}
               </ul>
             )}
@@ -238,7 +241,7 @@ export function MailSetup({ onBack, onAdded, initialEmail = "", initialProtocol 
             )}
             {ok && onAdded
               ? <button type="button" className="btn-dark" disabled={busy !== ""} onClick={add}>{busy === "add" ? t("Menambahkan akun…") : t("Tambah akun")}</button>
-              : <button type="button" className="btn-dark" disabled={busy !== ""} onClick={test}>{busy === "test" ? t("Mengetes koneksi…") : t("Tes koneksi")}</button>}
+              : <button type="button" className="btn-dark" disabled={busy !== ""} onClick={() => void test()}>{busy === "test" ? t("Mengetes koneksi…") : t("Tes koneksi")}</button>}
           </>
         )}
         {error && <p className="error" role="alert">{error}</p>}

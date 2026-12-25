@@ -1,6 +1,8 @@
 //! Label berwarna (keyword `$label-<slug>`), pencarian tersimpan, dan berhenti berlangganan.
 
+use crate::store::Store;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 const MAX_NAME: usize = 40;
 const MAX_LABELS: usize = 30;
@@ -82,6 +84,40 @@ pub fn validate_label(name: &str, color: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Tolak nama yang sudah dipakai label lain, tanpa membedakan huruf besar dan kecil.
+pub fn check_name_free<'a>(name: &str, mut others: impl Iterator<Item = &'a LabelDef>) -> Result<(), String> {
+    let wanted = name.trim().to_lowercase();
+    if others.any(|l| l.name.to_lowercase() == wanted) {
+        return Err("Label ini sudah ada".into());
+    }
+    Ok(())
+}
+
+/// Ganti nama dan warna satu label. Slug tetap, karena dipakai sebagai keyword di email.
+pub fn rename(list: &mut [LabelDef], slug: &str, name: &str, color: Option<String>) -> Result<LabelDef, String> {
+    let at = list.iter().position(|l| l.id == slug).ok_or("Label tidak ada")?;
+    let color = color.unwrap_or_else(|| list[at].color.clone());
+    validate_label(name, &color)?;
+    // Nama kembar dari versi lama tetap bisa diganti warnanya.
+    if name.trim() != list[at].name {
+        check_name_free(name, list.iter().filter(|l| l.id != slug))?;
+    }
+    list[at].name = name.trim().to_string();
+    list[at].color = color;
+    Ok(list[at].clone())
+}
+
+/// Lepas label dari semua email di cache dan antrekan perubahannya untuk server.
+pub fn remove_from_emails(store: &mut Store, slug: &str) -> Result<(), String> {
+    let ids = store.clear_keyword(&crate::label_clear::keyword(slug))?;
+    store.pim_batch(|st| {
+        for id in &ids {
+            st.push_op("label", &json!({ "id": id, "label": slug, "value": false }))?;
+        }
+        Ok(())
+    })
+}
+
 /// Slug unik; bentrok mendapat akhiran `-2`, `-3`, dan seterusnya.
 pub fn unique_slug(name: &str, existing: &[LabelDef]) -> Result<String, String> {
     let base = slugify(name)?;
@@ -151,6 +187,50 @@ mod tests {
         assert!(validate_label(&"x".repeat(41), "#4f6bed").is_err());
         assert!(validate_label("Proyek", "4f6bed").is_err());
         assert!(validate_label("Proyek", "#GGGGGG").is_err());
+    }
+
+    #[test]
+    fn ganti_nama_mempertahankan_slug() {
+        let mut list = vec![label("proyek"), label("penting")];
+        let done = rename(&mut list, "proyek", "  Klien A ", Some("#d1435b".into())).unwrap();
+        assert_eq!(done, LabelDef { id: "proyek".into(), name: "Klien A".into(), color: "#d1435b".into() });
+        assert_eq!(list, [done, label("penting")]);
+        assert_eq!(rename(&mut list, "proyek", "KLIEN A", None).unwrap().color, "#d1435b");
+    }
+
+    #[test]
+    fn ganti_nama_ditolak_tanpa_mengubah_daftar() {
+        let mut list = vec![label("proyek"), label("penting")];
+        assert_eq!(rename(&mut list, "proyek", " Penting ", None).unwrap_err(), "Label ini sudah ada");
+        assert!(rename(&mut list, "proyek", " ", None).is_err());
+        assert!(rename(&mut list, "proyek", &"x".repeat(41), None).is_err());
+        assert!(rename(&mut list, "lain", "Baru", None).is_err());
+        assert_eq!(list, [label("proyek"), label("penting")]);
+        assert!(check_name_free("PROYEK", list.iter()).is_err());
+        assert!(check_name_free("Proyek 2", list.iter()).is_ok());
+    }
+
+    #[test]
+    fn label_kembar_lama_tetap_bisa_ganti_warna() {
+        let mut list = vec![label("proyek"), LabelDef { id: "proyek-2".into(), ..label("proyek") }];
+        assert_eq!(rename(&mut list, "proyek-2", "proyek", Some("#d1435b".into())).unwrap().color, "#d1435b");
+    }
+
+    #[test]
+    fn hapus_label_membersihkan_cache_dan_mengisi_antrean() {
+        let mut store = Store::memory().unwrap();
+        let mail = |id: &str, keywords: &[&str]| crate::store::Email {
+            id: id.into(),
+            keywords: keywords.iter().map(|k| k.to_string()).collect(),
+            ..Default::default()
+        };
+        store.upsert_emails(&[mail("a", &["$label-proyek", "$label-penting"]), mail("b", &["$label-penting"])]).unwrap();
+        remove_from_emails(&mut store, "proyek").unwrap();
+        assert_eq!(store.email("a").unwrap().unwrap().keywords, ["$label-penting"]);
+        let queued = store.ops().unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].kind, "label");
+        assert_eq!(queued[0].payload, json!({ "id": "a", "label": "proyek", "value": false }));
     }
 
     #[test]

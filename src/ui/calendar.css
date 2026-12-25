@@ -134,3 +134,23 @@
 .calendar .cal-notes-text .link:hover { text-decoration: underline; }
 .calendar .cal-notes > :is(.confirm-row, .error) { grid-column: 2; margin: 0; }
 .calendar .cal-notes .btn-line { width: auto; height: 30px; padding: 0 12px; }
+
+/* Nama acara didahulukan: titik warna menjadi garis tepi, dan judul boleh dua baris bila harinya longgar. */
+.calendar .cal-chip { border-left: 3px solid var(--ev, var(--accent)); border-radius: 4px; padding: 2px 5px; }
+.calendar .cal-chip .cal-dot { display: none; }
+.calendar .longgar .cal-chip { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; max-height: 32px; }
+.calendar .longgar .cal-chip-time { margin-right: 4px; }
+.calendar .longgar .cal-chip-title { white-space: normal; overflow-wrap: anywhere; }
+.calendar .longgar .cal-task { align-items: flex-start; }
+.calendar .longgar .cal-task-title { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+
+/* Acara berikutnya di bawah agenda hari terpilih. */
+.cal-next { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--border); }
+.cal-next h4 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--text-3); }
+.cal-next button { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 7px 8px; border-radius: 8px; text-align: left; }
+.cal-next button:hover { background: var(--hover); }
+.cal-next .cal-dot { width: 8px; height: 8px; margin-top: 5px; }
+.cal-next button > span:last-child { min-width: 0; }
+.cal-next b { display: block; font-weight: 500; overflow-wrap: anywhere; }
+.cal-next small { color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.calendar .cal-empty { padding: 24px 12px; }

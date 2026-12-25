@@ -1,19 +1,27 @@
 import { EMPTY_LIBRARY, signatureBlock, signatureFor, type SignatureLibrary } from "./signatures";
 import { useEffect, useRef, useState } from "react";
-import { IconBold, IconDots, IconItalic, IconLink, IconList, IconMaximize, IconMinus, IconPaperclip, IconSend, IconTrash, IconX } from "@tabler/icons-react";
-import type { Backend, Identity, Upload } from "../data/backend";
-import { extractCidImages, fileSizeLabel, mentionsAttachment } from "./composeHelpers";
+import { IconBold, IconClock, IconDots, IconItalic, IconLink, IconList, IconLock, IconLockOpen, IconMaximize, IconMinus, IconPaperclip, IconSend, IconTemplate, IconTrash, IconX } from "@tabler/icons-react";
+import type { Backend, CryptChoice, CryptMethod, Identity, Outgoing, Upload } from "../data/backend";
+import { methodName } from "./Protection";
+import { Recipients, wrongAddresses } from "./Recipients";
+import { extractCidImages, fileSizeLabel, mentionsAttachment, readBase64 } from "./composeHelpers";
+import { dropDraft, dropServerCopy, newDraftId, pushDraft, saveDraft, serverIdOf, type SaveResult } from "./draftStore";
+import { scheduleLabel } from "./schedule";
+import { ScheduleMenu } from "./ScheduleMenu";
+import { TemplateMenu } from "./TemplateMenu";
+import { insertTemplate, templateBody } from "./templates";
 import { t } from "../i18n";
 
-export type Draft = { to: string; cc: string; bcc?: string; subject: string; html: string; inReplyTo: string | null; files?: Upload[] };
+export type Draft = { to: string; cc: string; bcc?: string; subject: string; html: string; inReplyTo: string | null; files?: Upload[]; /** Akun pengirim bila bukan akun yang sedang dipilih. */ account?: string;
+  /** Kunci draft lokal. */ id?: string; /** Sudah ada di daftar draft lokal. */ saved?: boolean; /** Lampiran yang dulu tidak muat disimpan. */ missingFiles?: string[] }
+  & Partial<Pick<Outgoing, "identityId" | "holdSeconds" | "sendAt" | "requestReceipt" | "priority" | "replyTo" | "protect">>;
 
 export const emptyDraft: Draft = { to: "", cc: "", subject: "", html: "", inReplyTo: null };
-export const draftKey = (account: string) => `lettra.draft.${account}`;
-/** Id email draft di server, disimpan terpisah dari isi draft. */
-export const draftServerKey = (account: string) => `lettra.draft.server.${account}`;
 
 const MAX_ATTACH = 20 * 1024 * 1024;
 const MAX_IMAGE = 2 * 1024 * 1024;
+/** Tunda kirim (detik) selama pengguna belum memilih sendiri. */
+export const DEFAULT_HOLD = 10;
 const HOLDS: { value: number; text: string }[] = [
   { value: 0, text: "Langsung" },
   { value: 10, text: "10 detik" },
@@ -24,40 +32,7 @@ const HOLDS: { value: number; text: string }[] = [
 
 export const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-function readBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result).split(",")[1] ?? "");
-    r.onerror = () => reject(r.error);
-    r.readAsDataURL(file);
-  });
-}
-
-function Recipients({ id, label, value, onChange, addresses, autoFocus, extra }: {
-  id: string; label: string; value: string; onChange: (v: string) => void; addresses: string[]; autoFocus?: boolean; extra?: React.ReactNode;
-}) {
-  const [focus, setFocus] = useState(false);
-  const parts = value.split(",");
-  const last = parts[parts.length - 1].trim().toLowerCase();
-  const hits = focus && last.length > 0 ? addresses.filter((a) => a.toLowerCase().includes(last) && a.toLowerCase() !== last).slice(0, 5) : [];
-  return (
-    <div className="field">
-      <label htmlFor={id}>{label}</label>
-      <input id={id} value={value} autoFocus={autoFocus} autoComplete="off" onChange={(e) => onChange(e.target.value)}
-        onFocus={() => setFocus(true)} onBlur={() => setFocus(false)} />
-      {extra}
-      {hits.length > 0 && (
-        <div className="suggest">
-          {hits.map((a) => (
-            <button key={a} onMouseDown={(e) => { e.preventDefault(); onChange([...parts.slice(0, -1).map((p) => p.trim()), a, ""].join(", ")); }}>{a}</button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function Composer({ draft, backend, addresses, onClose, library = EMPTY_LIBRARY }: { draft: Draft; backend: Backend; addresses: string[]; onClose: () => void; library?: SignatureLibrary }) {
+export function Composer({ draft, backend, addresses, onClose, onHeld, onScheduled, library = EMPTY_LIBRARY, onKeys, keysOpen }: { draft: Draft; backend: Backend; addresses: string[]; onClose: () => void; onHeld?: (id: number, subject: string, until: number) => void; onScheduled?: (id: number, at: string) => void; library?: SignatureLibrary; /** Buka Pengaturan di bagian Enkripsi. */ onKeys?: () => void; /** Pengaturan sedang terbuka; setelah ditutup, kunci diperiksa lagi. */ keysOpen?: boolean }) {
   const signatures = library.list;
   const kind: "new" | "reply" = draft.inReplyTo || /^fwd?:/i.test(draft.subject) ? "reply" : "new";
   const [to, setTo] = useState(draft.to);
@@ -66,60 +41,109 @@ export function Composer({ draft, backend, addresses, onClose, library = EMPTY_L
   const [showCc, setShowCc] = useState(!!draft.cc || !!draft.bcc);
   const [subject, setSubject] = useState(draft.subject);
   const [files, setFiles] = useState<Upload[]>(draft.files ?? []);
-  const [size, setSize] = useState(0);
+  const [size, setSize] = useState(() => (draft.files ?? []).reduce((n, f) => n + Math.floor((f.data.length * 3) / 4), 0));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [min, setMin] = useState(false);
   const [big, setBig] = useState(false);
   const [link, setLink] = useState<string | null>(null);
+  const [panel, setPanel] = useState<"template" | "schedule" | null>(null);
+  const [sendAt, setSendAt] = useState<string | null>(draft.sendAt ?? null);
   const [identities, setIdentities] = useState<Identity[]>([]);
-  const [fromId, setFromId] = useState<string>("");
-  const [hold, setHold] = useState(0);
-  const [receipt, setReceipt] = useState(false);
-  const [priority, setPriority] = useState("normal");
-  const [replyTo, setReplyTo] = useState("");
-  const [showReplyTo, setShowReplyTo] = useState(false);
-  const [showOpts, setShowOpts] = useState(false);
-  const [askAttachment, setAskAttachment] = useState(false);
+  const [fromId, setFromId] = useState<string>(draft.identityId ?? "");
+  const [hold, setHold] = useState(draft.holdSeconds ?? DEFAULT_HOLD);
+  const [receipt, setReceipt] = useState(!!draft.requestReceipt);
+  const [priority, setPriority] = useState(draft.priority || "normal");
+  const [replyTo, setReplyTo] = useState(draft.replyTo ?? "");
+  const [showReplyTo, setShowReplyTo] = useState(!!draft.replyTo);
+  const [showOpts, setShowOpts] = useState(!!draft.requestReceipt || draft.priority === "high");
+  const [choices, setChoices] = useState<CryptChoice[]>([]);
+  const [method, setMethod] = useState<CryptMethod>(draft.protect?.method ?? "pgp");
+  const [sign, setSign] = useState(!!draft.protect?.sign);
+  const [encrypt, setEncrypt] = useState(!!draft.protect?.encrypt);
+  /** Pilihan pengguna atau draft tidak ditimpa setelan bawaan. */
+  const cryptPicked = useRef(!!draft.protect);
+  /** Yang perlu ditanyakan sebelum kirim. Selama ini tampil, Kirim berarti tetap kirim. */
+  const [ask, setAsk] = useState<{ attachment: boolean; subject: boolean } | null>(null);
+  const [dropping, setDropping] = useState(false);
+  useEffect(() => setAsk(null), [subject, files.length]);
   const [images, setImages] = useState<Upload[]>([]);
   const editor = useRef<HTMLDivElement>(null);
   const range = useRef<Range | null>(null);
   const body = useRef(draft.html);
 
-  const save = () => localStorage.setItem(draftKey(backend.account), JSON.stringify({ to, cc, bcc, subject, html: body.current, inReplyTo: draft.inReplyTo }));
-  const discard = () => { localStorage.removeItem(draftKey(backend.account)); onClose(); };
+  const text = useRef("");
+  const [draftId] = useState(() => draft.id ?? newDraftId());
+  const [stored, setStored] = useState<SaveResult>("ok");
+  const [firstFiles] = useState(files);
+  /** Isi email sudah disentuh pengguna. */
+  const typed = useRef(false);
+  /** Terkirim atau dibuang: jangan disimpan lagi. */
+  const done = useRef(false);
 
-  /** Simpan draft ke folder Draft di server supaya muncul di klien lain. */
-  async function saveToServer() {
-    try {
-      const id = await backend.saveDraft({
-        id: localStorage.getItem(draftServerKey(backend.account)),
-        to, cc, bcc, subject,
-        html: editor.current?.innerHTML ?? body.current,
-        text: editor.current?.innerText ?? "",
-        attachments: files,
-      });
-      localStorage.setItem(draftServerKey(backend.account), id);
-    } catch (e) {
-      // Tanpa koneksi draft tetap ada di localStorage; dicoba lagi saat ditutup berikutnya.
-      console.warn("draft server gagal:", e);
+  const cryptTouched = useRef(false);
+  const protect = sign || encrypt ? { method, sign, encrypt } : undefined;
+  const edited = () => typed.current || to !== draft.to || cc !== draft.cc || bcc !== (draft.bcc ?? "") || subject !== draft.subject
+    || files !== firstFiles || replyTo !== (draft.replyTo ?? "") || receipt !== !!draft.requestReceipt || priority !== (draft.priority || "normal")
+    || sendAt !== (draft.sendAt ?? null) || cryptTouched.current;
+  /** Jendela yang belum diisi apa pun tidak meninggalkan draft kosong. */
+  const save = () => {
+    if (done.current || (!draft.saved && !edited())) return;
+    setStored(saveDraft(backend.account, draftId, {
+      to, cc, bcc, subject, html: body.current, inReplyTo: draft.inReplyTo, files,
+      identityId: fromId || null, sendAt, requestReceipt: receipt, priority, replyTo, holdSeconds: holdPicked.current ? hold : undefined, protect,
+    }));
+  };
+  const holdPicked = useRef(draft.holdSeconds !== undefined);
+  const readBody = () => { body.current = editor.current!.innerHTML; text.current = editor.current!.innerText ?? ""; };
+  // Dipakai juga oleh kode yang selesai belakangan, jadi isian lain harus yang terbaru.
+  const latestSave = useRef(save);
+  latestSave.current = save;
+  const touched = () => { typed.current = true; readBody(); latestSave.current(); };
+  const discard = () => { done.current = true; dropDraft(backend, draftId); onClose(); };
+
+  // Jendela bisa hilang karena ditutup, diganti email lain, atau pindah akun: semuanya lewat sini.
+  const leave = useRef(() => {});
+  leave.current = () => {
+    if (done.current || (!draft.saved && !edited())) return;
+    save();
+    // Draft email terenkripsi hanya ada di komputer ini: di server isinya akan terbaca.
+    if (encrypt) { void dropServerCopy(backend, draftId); return; }
+    if (edited() || !serverIdOf(backend.account, draftId)) {
+      void pushDraft(backend, draftId, { to, cc, bcc, subject, html: body.current, text: text.current, attachments: files });
     }
-  }
-
-  async function discardEverywhere() {
-    const id = localStorage.getItem(draftServerKey(backend.account));
-    localStorage.removeItem(draftServerKey(backend.account));
-    if (id) await backend.discardDraft(id).catch(() => {});
-    discard();
-  }
+  };
+  useEffect(() => () => leave.current(), []);
 
   useEffect(() => {
     if (editor.current) {
       editor.current.innerHTML = draft.html;
+      text.current = editor.current.innerText ?? "";
       if (draft.to) editor.current.focus();
     }
   }, [draft]);
-  useEffect(() => { save(); }, [to, cc, bcc, subject]);
+  useEffect(() => { save(); }, [to, cc, bcc, subject, files, fromId, receipt, priority, replyTo, hold, sendAt, sign, encrypt, method]);
+
+  useEffect(() => {
+    if (!backend.cryptCheck) return;
+    let live = true;
+    const wait = setTimeout(() => {
+      backend.cryptCheck!(fromId || null, `${to},${cc}`).then((list) => { if (live) setChoices(list); }).catch(() => {});
+    }, 250);
+    return () => { live = false; clearTimeout(wait); };
+  }, [backend, fromId, to, cc, keysOpen]);
+  const usable = choices.filter((c) => c.canSign || c.canEncrypt);
+  const choice = choices.find((c) => c.method === method);
+  /** Enkripsi diminta tetapi kuncinya belum lengkap. */
+  const noKeys = encrypt && !!choice && (!choice.canEncrypt || choice.missing.length > 0);
+  const [stopped, setStopped] = useState(false);
+  useEffect(() => { if (!noKeys) setStopped(false); }, [noKeys]);
+  useEffect(() => {
+    // Cara yang kuncinya ada; selama belum dipilih sendiri, yang bisa dipakai ke semua penerima didahulukan.
+    if (cryptPicked.current || usable.length === 0) return;
+    const best = usable.find((c) => c.canEncrypt && c.missing.length === 0) ?? usable[0];
+    if (best.method !== method) setMethod(best.method);
+  }, [choices]);
 
   useEffect(() => {
     backend.identities().then((list) => {
@@ -127,11 +151,12 @@ export function Composer({ draft, backend, addresses, onClose, library = EMPTY_L
       if (list.length > 0) setFromId((old) => old || list[0].id);
       // Identitas pertama punya pilihan tanda tangan sendiri: pakai itu, bukan pilihan umum.
       const first = list[0];
-      if (first && library.byIdentity?.[first.id] && !localStorage.getItem(draftKey(backend.account))) gantiBlok(signatureBlock(signatureFor(library, kind, first.id)));
+      if (first && library.byIdentity?.[first.id] && !draft.saved && !typed.current) gantiBlok(signatureBlock(signatureFor(library, kind, first.id)));
     }).catch(() => {});
     backend.settings().then((s) => {
-      const detik = Number(s.holdSeconds ?? 0);
-      if (!Number.isNaN(detik)) setHold(detik);
+      const detik = Number(s.holdSeconds ?? DEFAULT_HOLD);
+      if (draft.holdSeconds === undefined && !Number.isNaN(detik)) setHold(detik);
+      if (s.signAlways === "1" && !draft.saved && !cryptPicked.current) setSign(true);
     }).catch(() => {});
   }, [backend]);
 
@@ -140,17 +165,34 @@ export function Composer({ draft, backend, addresses, onClose, library = EMPTY_L
     const el = editor.current;
     if (!el) return;
     const blok = el.querySelector("[data-signature]");
-    if (!html) { blok?.remove(); body.current = el.innerHTML; return; }
+    if (!html) { blok?.remove(); readBody(); latestSave.current(); return; }
     if (blok) blok.outerHTML = html;
     else el.insertAdjacentHTML("beforeend", `<p><br></p>${html}`);
-    body.current = el.innerHTML;
+    readBody();
+    latestSave.current();
   }
   /** Tanda tangan teks dari identitas server (akun lama tanpa kumpulan tanda tangan). */
   function pasangTandaTangan(teks: string) {
     gantiBlok(teks.trim() ? `<div data-signature>--<br>${escapeHtml(teks.trim()).replace(/\n/g, "<br>")}</div>` : "");
   }
 
-  const format = (cmd: string, value?: string) => { editor.current?.focus(); document.execCommand(cmd, false, value); body.current = editor.current!.innerHTML; save(); };
+  const format = (cmd: string, value?: string) => { editor.current?.focus(); document.execCommand(cmd, false, value); touched(); };
+
+  /** Letak kursor sebelum panel mengambil fokus. */
+  const cursor = useRef<Range | null>(null);
+  function togglePanel(next: "template" | "schedule") {
+    const s = window.getSelection();
+    if (s && s.rangeCount && editor.current?.contains(s.anchorNode)) cursor.current = s.getRangeAt(0).cloneRange();
+    setPanel(panel === next ? null : next);
+  }
+  function putTemplate(html: string) {
+    if (!editor.current) return;
+    insertTemplate(editor.current, html, cursor.current);
+    cursor.current = null;
+    setPanel(null);
+    editor.current.focus();
+    touched();
+  }
 
   function applyLink() {
     const url = link?.trim() ?? "";
@@ -163,30 +205,41 @@ export function Composer({ draft, backend, addresses, onClose, library = EMPTY_L
     format(range.current.collapsed ? "insertHTML" : "createLink", range.current.collapsed ? `<a href="${escapeHtml(url).replace(/"/g, "&quot;")}">${escapeHtml(url)}</a>` : url);
   }
 
-  async function attach(list: FileList | null) {
-    if (!list) return;
-    let total = size;
+  async function attach(list: File[]) {
+    if (!list.length) return;
+    const extra = list.reduce((n, f) => n + f.size, 0);
+    if (size + extra > MAX_ATTACH) { setError(t("Total lampiran maksimal 20 MB.")); return; }
     const added: Upload[] = [];
-    for (const f of Array.from(list)) {
-      total += f.size;
-      if (total > MAX_ATTACH) { setError(t("Total lampiran maksimal 20 MB.")); return; }
-      added.push({ name: f.name, mime: f.type || "application/octet-stream", data: await readBase64(f) });
+    try {
+      for (const f of list) added.push({ name: f.name, mime: f.type || "application/octet-stream", data: await readBase64(f) });
+    } catch {
+      setError(t("Berkas tidak bisa dibaca. Folder tidak bisa dilampirkan, jadikan zip dulu."));
+      return;
     }
-    setSize(total);
+    setError("");
+    setSize((n) => n + extra);
     setFiles((old) => [...old, ...added]);
   }
 
   async function send() {
-    if (!askAttachment && files.length === 0 && images.length === 0 && mentionsAttachment(editor.current?.innerText ?? "")) {
-      setAskAttachment(true);
-      return;
-    }
+    if (busy) return;
+    const wrong = wrongAddresses(to, cc, bcc);
+    if (wrong.length) { setError(t("Alamat ini belum benar: {names}", { names: wrong.join(", ") })); return; }
+    // Penjelasannya sudah tampil di atas tombol, jadi cukup ditegaskan.
+    if (noKeys) { setError(""); setStopped(true); return; }
+    if (sendAt && Date.parse(sendAt) <= Date.now()) { setError(t("Waktu kirim sudah lewat. Pilih waktu lain.")); setPanel("schedule"); return; }
+    const doubt = {
+      attachment: files.length === 0 && images.length === 0 && mentionsAttachment(editor.current?.innerText ?? ""),
+      subject: !subject.trim(),
+    };
+    if (!ask && (doubt.attachment || doubt.subject)) { setAsk(doubt); return; }
     setBusy(true);
     setError("");
-    setAskAttachment(false);
+    setAsk(null);
     try {
       const pecah = extractCidImages(editor.current?.innerHTML ?? "");
-      await backend.send({
+      const until = Date.now() + hold * 1000;
+      const id = await backend.send({
         to, cc, bcc, subject,
         html: pecah.html,
         text: editor.current?.innerText ?? "",
@@ -200,39 +253,68 @@ export function Composer({ draft, backend, addresses, onClose, library = EMPTY_L
         ],
         identityId: fromId || null,
         holdSeconds: hold,
+        sendAt,
         requestReceipt: receipt,
         priority,
         replyTo,
+        protect: protect ?? null,
       });
-      const draftId = localStorage.getItem(draftServerKey(backend.account));
-      localStorage.removeItem(draftServerKey(backend.account));
-      if (draftId) await backend.discardDraft(draftId).catch(() => {});
+      if (sendAt) onScheduled?.(id, sendAt);
+      else if (hold > 0) onHeld?.(id, subject, until);
       discard();
     } catch (e) {
-      setError(String(e));
       setBusy(false);
+      // Kunci hilang setelah pemeriksaan terakhir: periksa lagi, penjelasannya tampil bersama tombolnya.
+      const now = encrypt ? await backend.cryptCheck?.(fromId || null, `${to},${cc}`).catch(() => null) : null;
+      if (now) setChoices(now);
+      const c = now?.find((x) => x.method === method);
+      if (c && (!c.canEncrypt || c.missing.length > 0)) setStopped(true);
+      else setError(String(e));
     }
+  }
+
+  function toggleEncrypt() {
+    cryptPicked.current = true;
+    cryptTouched.current = true;
+    setError("");
+    setEncrypt(!encrypt);
+    if (!encrypt && choice?.canSign) setSign(true);
   }
 
   return (
     <div className={`composer ${min ? "min" : ""} ${big ? "big" : ""}`} role="dialog" aria-label={t("Email baru")}
-      onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") send(); }}>
+      onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDropping(true); } }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false); }}
+      onDrop={(e) => {
+        // Hanya berkas yang diterima; HTML seret tidak melewati sanitasi.
+        e.preventDefault();
+        setDropping(false);
+        void attach(Array.from(e.dataTransfer.files));
+      }}
+      onKeyDown={(e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") send();
+        // Esc menutup yang paling atas dulu: menu, saran alamat, lalu jendelanya (draft tersimpan).
+        if (e.key === "Escape" && !e.defaultPrevented) {
+          if (panel) setPanel(null);
+          else if (!e.currentTarget.querySelector(".suggest")) onClose();
+        }
+      }}>
+      {dropping && <div className="composer-drop"><IconPaperclip size={20} />{t("Lepas untuk melampirkan")}</div>}
       <div className="composer-head">
         <b>{t("Email baru")}<small>{t("dari {account}", { account: backend.account })}</small></b>
         <button className="icon-btn" aria-label={t("Kecilkan")} onClick={() => setMin(!min)}><IconMinus size={16} /></button>
         <button className="icon-btn" aria-label={t("Perbesar")} onClick={() => { setBig(!big); setMin(false); }}><IconMaximize size={15} /></button>
-        <button className="icon-btn" aria-label={t("Tutup, draft disimpan")} title={t("Tutup, draft disimpan")} onClick={() => { save(); void saveToServer(); onClose(); }}><IconX size={16} /></button>
+        <button className="icon-btn" aria-label={t("Tutup, draft disimpan")} title={t("Tutup, draft disimpan")} onClick={onClose}><IconX size={16} /></button>
       </div>
-      <Recipients id="to" label={t("Kepada")} value={to} onChange={setTo} addresses={addresses} autoFocus={!draft.to}
+      <Recipients id="to" locked={encrypt ? choice?.missing : undefined} label={t("Kepada")} value={to} onChange={setTo} addresses={addresses} autoFocus={!draft.to}
         extra={!showCc && <button className="cc" onClick={() => setShowCc(true)}>{t("Cc Bcc")}</button>} />
       {showCc && <>
-        <Recipients id="cc" label={t("Cc")} value={cc} onChange={setCc} addresses={addresses} />
+        <Recipients id="cc" locked={encrypt ? choice?.missing : undefined} label={t("Cc")} value={cc} onChange={setCc} addresses={addresses} />
         <Recipients id="bcc" label={t("Bcc")} value={bcc} onChange={setBcc} addresses={addresses} />
       </>}
       <div className="field"><label htmlFor="subj">{t("Subjek")}</label><input id="subj" value={subject} onChange={(e) => setSubject(e.target.value)} /></div>
       <div ref={editor} className="editor" contentEditable role="textbox" aria-multiline="true" aria-label={t("Isi email")}
-        onInput={() => { body.current = editor.current!.innerHTML; save(); }}
-        onDrop={(e) => e.preventDefault()}
+        onInput={touched}
         onPaste={(e) => {
           const gambar = Array.from(e.clipboardData.items).find((i) => i.type.startsWith("image/"));
           if (gambar) {
@@ -244,7 +326,7 @@ export function Composer({ draft, backend, addresses, onClose, library = EMPTY_L
             void readBase64(berkas).then((data) => {
               const cid = `img-${Date.now()}`;
               document.execCommand("insertHTML", false, `<img data-cid="${cid}" src="data:${berkas.type};base64,${data}">`);
-              body.current = editor.current!.innerHTML;
+              touched();
               setImages((old) => [...old, { name: `gambar-${old.length + 1}.png`, mime: berkas.type, data, cid }]);
               setSize((n) => n + berkas.size);
             });
@@ -265,6 +347,27 @@ export function Composer({ draft, backend, addresses, onClose, library = EMPTY_L
           <input autoFocus placeholder={t("https://")} value={link} onChange={(e) => setLink(e.target.value)} aria-label={t("Alamat tautan")} />
           <button type="submit" className="tool primary">{t("Sisipkan")}</button>
         </form>
+      )}
+      {panel === "template" && (
+        <TemplateMenu backend={backend} onInsert={putTemplate} currentBody={() => templateBody(editor.current!)} onClose={() => setPanel(null)} />
+      )}
+      {panel === "schedule" && <ScheduleMenu value={sendAt} onPick={(at) => { setSendAt(at); setError(""); setPanel(null); }} onClose={() => setPanel(null)} />}
+      {sendAt && (
+        <div className="composer-confirm" role="status">
+          <span>{t("Dikirim {time}. Lettra yang mengirimnya, jadi Lettra harus terbuka saat itu. Kalau tertutup, email dikirim begitu Lettra dibuka lagi.", { time: scheduleLabel(sendAt) })}</span>
+        </div>
+      )}
+      {encrypt && choice && (
+        <div key={stopped ? "stop" : "info"} className={`composer-confirm ${noKeys ? "nokeys" : ""} ${stopped && noKeys ? "stop" : ""}`} role={stopped && noKeys ? "alert" : "status"}>
+          <span>{!choice.canEncrypt ? t("Anda belum punya kunci {method} untuk alamat pengirim ini.", { method: methodName(method) })
+            : choice.missing.length ? t("Belum ada kunci {method} untuk {names}, jadi belum bisa dienkripsi.", { method: methodName(method), names: choice.missing.join(", ") })
+            : t("Isi dan lampiran dienkripsi dengan {method}. Subjeknya tetap terbaca di jalan.", { method: methodName(method) })}</span>
+          {noKeys && onKeys && <button className="btn-line" onClick={onKeys}>{t("Buka Pengaturan Enkripsi")}</button>}
+          {noKeys && <button className="btn-line" onClick={toggleEncrypt}>{t("Matikan enkripsi")}</button>}
+        </div>
+      )}
+      {!encrypt && draft.protect?.encrypt && (
+        <div className="composer-confirm" role="alert"><span>{t("Email yang Anda kutip tadinya dienkripsi. Kalau dikirim begini, isinya bisa dibaca di jalan.")}</span></div>
       )}
       {(showOpts || identities.length > 1 || signatures.length > 1 || images.length > 0) && <div className="composer-options">
         {identities.length > 1 && (
@@ -293,12 +396,20 @@ export function Composer({ draft, backend, addresses, onClose, library = EMPTY_L
         )}
         {showOpts && <>
         <label className="opt">{t("Tunda kirim")}
-          <select value={hold} aria-label={t("Tunda kirim")} onChange={(e) => setHold(Number(e.target.value))}>
+          <select value={hold} aria-label={t("Tunda kirim")} onChange={(e) => { holdPicked.current = true; setHold(Number(e.target.value)); }}>
             {HOLDS.map((h) => <option key={h.value} value={h.value}>{t(h.text)}</option>)}
           </select>
         </label>
         <label className="opt check"><input type="checkbox" checked={receipt} onChange={(e) => setReceipt(e.target.checked)} aria-label={t("Minta tanda baca")} /> {" "}{t("Minta tanda baca")}</label>
         <label className="opt check"><input type="checkbox" checked={priority === "high"} onChange={(e) => setPriority(e.target.checked ? "high" : "normal")} aria-label={t("Prioritas tinggi")} /> {" "}{t("Prioritas tinggi")}</label>
+        {(sign || choice?.canSign) && <label className="opt check"><input type="checkbox" checked={sign} onChange={(e) => { cryptPicked.current = true; cryptTouched.current = true; setSign(e.target.checked); }} aria-label={t("Tanda tangani")} /> {" "}{t("Tanda tangani")}</label>}
+        {usable.length > 1 && (
+          <label className="opt">{t("Cara")}
+            <select value={method} aria-label={t("Cara enkripsi dan tanda tangan")} onChange={(e) => { cryptPicked.current = true; cryptTouched.current = true; setMethod(e.target.value as CryptMethod); }}>
+              {usable.map((c) => <option key={c.method} value={c.method}>{methodName(c.method)}</option>)}
+            </select>
+          </label>
+        )}
         {!showReplyTo && <button type="button" className="link" onClick={() => setShowReplyTo(true)}>{t("Balas ke")}</button>}
         </>}
         {images.length > 0 && <span className="note">{t("{n} gambar ditempel ·", { n: images.length })}{" "}{fileSizeLabel(images.reduce((n, i) => n + Math.floor((i.data.length * 3) / 4), 0))}</span>}
@@ -309,16 +420,19 @@ export function Composer({ draft, backend, addresses, onClose, library = EMPTY_L
           <input id="reply-to" value={replyTo} onChange={(e) => setReplyTo(e.target.value)} placeholder={t("nama@contoh.test")} />
         </div>
       )}
-      {askAttachment && (
+      {ask && (
         <div className="composer-confirm" role="alert">
-          <span>{t("Anda menyebut lampiran tapi belum melampirkan berkas.")}</span>
-          <button className="btn-line" onClick={() => { setAskAttachment(false); void send(); }}>{t("Kirim tanpa lampiran")}</button>
-          <button className="btn-line" onClick={() => setAskAttachment(false)}>{t("Kembali")}</button>
+          <span>{ask.subject && t("Subjeknya masih kosong.")}{ask.subject && ask.attachment && " "}{ask.attachment && t("Anda menyebut lampiran tapi belum melampirkan berkas.")}</span>
+          <button className="btn-line" onClick={() => void send()}>{ask.subject && ask.attachment ? t("Tetap kirim") : ask.subject ? t("Kirim tanpa subjek") : t("Kirim tanpa lampiran")}</button>
+          <button className="btn-line" onClick={() => setAsk(null)}>{t("Kembali")}</button>
         </div>
       )}
+      {!!draft.missingFiles?.length && <p className="note composer-error" role="status">{t("Lampiran ini tidak ikut tersimpan, lampirkan lagi: {names}", { names: draft.missingFiles.join(", ") })}</p>}
+      {stored === "noFiles" && <p className="note composer-error" role="status">{t("Lampiran terlalu besar untuk disimpan bersama draft. Kalau Lettra ditutup sebelum email ini dikirim, lampirkan lagi.")}</p>}
+      {stored === "memory" && <p className="error composer-error" role="alert">{t("Penyimpanan penuh, jadi draft ini belum tersimpan di komputer. Kirim emailnya atau buang draft lain sebelum menutup Lettra.")}</p>}
       {error && <p className="error composer-error" role="alert">{error}</p>}
       <div className="composer-foot">
-        <button className="send" onClick={send} disabled={busy}>{t("Kirim")}{" "}<IconSend size={15} /></button>
+        <button className="send" onClick={send} disabled={busy}>{sendAt ? t("Jadwalkan") : t("Kirim")}{" "}<IconSend size={15} /></button>
         <button className="icon-btn" aria-label={t("Tebal")} onMouseDown={(e) => e.preventDefault()} onClick={() => format("bold")}><IconBold size={17} /></button>
         <button className="icon-btn" aria-label={t("Miring")} onMouseDown={(e) => e.preventDefault()} onClick={() => format("italic")}><IconItalic size={17} /></button>
         <button className="icon-btn" aria-label={t("Daftar")} onMouseDown={(e) => e.preventDefault()} onClick={() => format("insertUnorderedList")}><IconList size={17} /></button>
@@ -328,11 +442,19 @@ export function Composer({ draft, backend, addresses, onClose, library = EMPTY_L
           if (range.current) setLink("");
         }}><IconLink size={17} /></button>
         <label className="icon-btn" aria-label={t("Lampirkan berkas")} title={t("Lampirkan berkas")}>
-          <IconPaperclip size={17} /><input type="file" multiple hidden onChange={(e) => { attach(e.target.files); e.target.value = ""; }} />
+          <IconPaperclip size={17} /><input type="file" multiple hidden onChange={(e) => { void attach(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
         </label>
+        <button className={`icon-btn ${panel === "schedule" || sendAt ? "on" : ""}`} aria-label={t("Jadwalkan kirim")} title={t("Jadwalkan kirim")} aria-expanded={panel === "schedule"}
+          onClick={() => togglePanel("schedule")}><IconClock size={17} /></button>
+        <button className={`icon-btn ${panel === "template" ? "on" : ""}`} aria-label={t("Template")} title={t("Template")} aria-expanded={panel === "template"}
+          onMouseDown={(e) => e.preventDefault()} onClick={() => togglePanel("template")}><IconTemplate size={17} /></button>
+        {(encrypt || usable.length > 0) && (
+          <button className={`icon-btn ${encrypt ? "on" : ""}`} aria-label={t("Enkripsi email ini")} title={encrypt ? t("Dienkripsi") : t("Enkripsi email ini")} aria-pressed={encrypt} onClick={toggleEncrypt}>
+            {encrypt ? <IconLock size={17} /> : <IconLockOpen size={17} />}</button>
+        )}
         <button className={`icon-btn ${showOpts ? "on" : ""}`} aria-label={t("Opsi kirim")} title={t("Opsi kirim")} aria-expanded={showOpts} onClick={() => setShowOpts(!showOpts)}><IconDots size={17} /></button>
         <span className="grow" />
-        <button className="icon-btn" aria-label={t("Buang draft")} title={t("Buang draft")} onClick={() => void discardEverywhere()}><IconTrash size={17} /></button>
+        <button className="icon-btn" aria-label={t("Buang draft")} title={t("Buang draft")} onClick={discard}><IconTrash size={17} /></button>
       </div>
     </div>
   );

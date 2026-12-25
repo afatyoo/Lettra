@@ -28,7 +28,9 @@ const ACTIONS: { value: string; text: string }[] = [
 const emptyCondition = (): RuleCondition => ({ field: "from", op: "contains", value: "" });
 const emptyAction = (): RuleAction => ({ kind: "moveTo", folder: "" });
 
-export function RuleEditor({ rule, folders, labels, onSave, onClose }: {
+export function RuleEditor({ canMove = true, rule, folders, labels, onSave, onClose }: {
+  /** Akun POP3 tidak punya folder untuk dituju. */
+  canMove?: boolean;
   rule: Rule;
   folders: Folder[];
   labels: LabelDef[];
@@ -125,7 +127,7 @@ export function RuleEditor({ rule, folders, labels, onSave, onClose }: {
                   if (kind === "flag") { ubahAksi(index, { kind: "flag" }); return; }
                   ubahAksi(index, { kind: "discard" });
                 }}>
-                {ACTIONS.map((a) => <option key={a.value} value={a.value}>{t(a.text)}</option>)}
+                {ACTIONS.filter((a) => canMove || a.value !== "moveTo").map((a) => <option key={a.value} value={a.value}>{t(a.text)}</option>)}
               </select>
               {aksi.kind === "moveTo" && (
                 <select aria-label={t("Folder tindakan {v0}", { v0: index + 1 })} value={aksi.folder}
@@ -144,7 +146,7 @@ export function RuleEditor({ rule, folders, labels, onSave, onClose }: {
                 onClick={() => setDraft({ ...draft, actions: draft.actions.filter((_, i) => i !== index) })}>×</button>
             </div>
           ))}
-          <button className="link" onClick={() => setDraft({ ...draft, actions: [...draft.actions, emptyAction()] })}>{t("Tambah tindakan")}</button>
+          <button className="link" onClick={() => setDraft({ ...draft, actions: [...draft.actions, canMove ? emptyAction() : { kind: "markRead" }] })}>{t("Tambah tindakan")}</button>
         </div>
 
         <label className="cal-check">

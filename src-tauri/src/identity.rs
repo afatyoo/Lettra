@@ -21,7 +21,6 @@ pub struct Identity {
     pub id: String,
     pub name: String,
     pub email: String,
-    pub reply_to: String,
     pub text_signature: String,
 }
 
@@ -30,12 +29,6 @@ pub fn parse_identity(v: &Value) -> Identity {
         id: v["id"].as_str().unwrap_or_default().to_string(),
         name: v["name"].as_str().unwrap_or_default().to_string(),
         email: v["email"].as_str().unwrap_or_default().to_string(),
-        reply_to: v["replyTo"]
-            .as_array()
-            .and_then(|a| a.first())
-            .and_then(|r| r["email"].as_str())
-            .unwrap_or_default()
-            .to_string(),
         text_signature: v["textSignature"].as_str().unwrap_or_default().to_string(),
     }
 }
@@ -99,7 +92,6 @@ mod tests {
         assert_eq!(i.id, "i1");
         assert_eq!(i.name, "Budi");
         assert_eq!(i.email, "budi@contoh.test");
-        assert_eq!(i.reply_to, "balas@contoh.test");
         assert_eq!(i.text_signature, "Salam");
     }
 
@@ -108,7 +100,6 @@ mod tests {
         let v = json!({ "id": "i1", "name": null, "email": "budi@contoh.test", "replyTo": null, "textSignature": null });
         let i = parse_identity(&v);
         assert!(i.name.is_empty());
-        assert!(i.reply_to.is_empty());
         assert!(i.text_signature.is_empty());
     }
 
