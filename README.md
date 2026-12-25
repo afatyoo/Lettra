@@ -4,13 +4,13 @@
 
 A desktop email client for macOS, Windows and Linux that talks to the server over [JMAP](https://jmap.io), with IMAP, POP3 and Microsoft Exchange (EWS) accounts as well. Developed and tested against [Stalwart](https://stalw.art).
 
-> **Status: beta.** The latest beta is on the [Releases page](https://github.com/afatyoo/Lettra/releases). Do not use it with an important email account yet.
+> **Status: 0.1.0, the first release without a beta label.** Lettra is still young. Exchange support is experimental, and the encryption has not been reviewed by an outside expert. Please report problems in [Issues](https://github.com/afatyoo/Lettra/issues).
 
 ## Download
 
-Get the installer for your system from [Releases](https://github.com/afatyoo/Lettra/releases): `.dmg` for macOS (Apple Silicon and Intel), `-setup.exe` for Windows, and `.deb`, `.rpm` or `.AppImage` for Linux (from beta.14 on).
+Get the installer for your system from [Releases](https://github.com/afatyoo/Lettra/releases): `.dmg` for macOS (Apple Silicon and Intel), `-setup.exe` for Windows, and `.deb`, `.rpm` or `.AppImage` for Linux.
 
-The beta builds are not signed yet, so the system warns you the first time:
+The installers are not signed yet, so the system warns you the first time:
 
 * **macOS:** open Lettra once, then go to **System Settings > Privacy & Security** and click **Open Anyway**. On macOS 14 or older, right-click Lettra in Applications and choose **Open**.
 * **Windows:** when SmartScreen appears, click **More info**, then **Run anyway**.
@@ -41,7 +41,7 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 * Tasks: lists, subtasks, due dates, priority, repeat and reminders, shown in the calendar
 * Notes: formatted text, checklists, images, attachments, labels, pinning and search
 * Tasks and notes sync through mail folders on JMAP, IMAP and Exchange accounts, and can be created from an email
-* Automatic updates from beta.3 on, checked in the background or from Settings > About; on Linux from beta.14 on, where the `.deb` and `.rpm` packages ask for an administrator password
+* Automatic updates, checked in the background or from Settings > About; on Linux the `.deb` and `.rpm` packages ask for an administrator password
 * Contact groups, vCard import and export, duplicate merging
 * Interface in Indonesian or English, chosen in Settings, including tray, notifications and error messages
 * Command palette (Cmd+Shift+P, or Ctrl+Shift+P on Windows and Linux): open folders and screens, act on the open or selected emails, change settings
@@ -50,7 +50,7 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 * Email HTML is sanitized in Rust and rendered in an isolated iframe that runs no script from the email, remote images are blocked by default
 * Light and dark mode
 * IMAP and POP3 accounts with SMTP, including self signed server certificates you choose to trust
-* Exchange accounts over EWS (Exchange 2010 SP2 and later, Stalwart): Autodiscover, mail, contacts and contact groups, calendar, meeting invitation replies and vacation reply
+* Exchange accounts over EWS (Exchange 2010 SP2 and later, Stalwart), experimental because they have only been tested with Stalwart, not with Microsoft Exchange itself: Autodiscover, mail, contacts and contact groups, calendar, meeting invitation replies and vacation reply
 * Import from Outlook data files (.pst, including Outlook 97 to 2002 files): mail with the original folder layout into a folder you choose, skipping messages already there; tasks and notes; contacts and calendar events, including recurring ones, for JMAP and Exchange accounts, and for IMAP accounts with a writable address book or calendar
 
 ## Not done yet

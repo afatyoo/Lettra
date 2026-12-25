@@ -44,6 +44,6 @@ Removing the warning needs an Apple Developer ID (paid yearly) and a Windows cod
 
 ## Updating
 
-From beta.3 on, open **Settings > About > Check for updates**, or wait for the update banner. Older betas need one manual download.
+Open **Settings > About > Check for updates**, or wait for the update banner. Versions 0.1.0-beta.1 and beta.2 have no updater and need one manual download.
 
-On Linux, updates start with beta.14. The `.deb` and `.rpm` packages ask for an administrator password when an update is installed. The `.AppImage` replaces its own file, so keep it in a folder you can write to.
+On Linux, the `.deb` and `.rpm` packages ask for an administrator password when an update is installed. The `.AppImage` replaces its own file, so keep it in a folder you can write to.

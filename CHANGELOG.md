@@ -2,7 +2,9 @@
 
 Full notes and installers for each version are on the [releases page](https://github.com/afatyoo/Lettra/releases).
 
-## Unreleased (0.1.0-beta.14)
+## 0.1.0 (December 2026)
+
+The first release without a beta label.
 
 ### New
 

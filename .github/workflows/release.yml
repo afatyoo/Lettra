@@ -78,7 +78,7 @@ jobs:
           releaseName: Lettra ${{ github.ref_name }}
           releaseBody: See CHANGELOG.md for what is new.
           releaseDraft: true
-          # Versi dengan tanda hubung (0.1.0-beta.14) adalah pre-release, 1.0.0 rilis penuh.
+          # Versi dengan tanda hubung (0.2.0-beta.1) adalah pre-release, 0.1.0 rilis penuh.
           prerelease: ${{ contains(github.ref_name, '-') }}
           args: ${{ matrix.args }}
           uploadUpdaterJson: true
