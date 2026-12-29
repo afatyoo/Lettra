@@ -142,14 +142,17 @@ async fn scenario(make: fn(&std::path::Path) -> Arc<Active>) {
     assert!(!a.db.lock().unwrap().mailboxes().unwrap().iter().any(|m| m.id == folder));
 
     // Tugas berulang: selesai di B membuat tugas berikutnya, A melihat keduanya.
+    // Tanggalnya relatif, karena kemunculan yang sudah lewat dilompati.
+    let yesterday = chrono::Utc::now().date_naive() - chrono::Duration::days(1);
+    let next_week = (yesterday + chrono::Duration::days(7)).to_string();
     let rule = crate::calendar::Rule { frequency: "weekly".into(), interval: 1, ..Default::default() };
-    let r = pim_sync::task_save(&b, Task { title: format!("Berulang {stamp}"), due: Some("2026-12-21".into()), rule: Some(rule), ..Default::default() }).unwrap();
+    let r = pim_sync::task_save(&b, Task { title: format!("Berulang {stamp}"), due: Some(yesterday.to_string()), rule: Some(rule), ..Default::default() }).unwrap();
     pim_sync::task_toggle(&b, &r.uid, true).unwrap();
     sync(&b).await;
     sync(&a).await;
     let mine: Vec<Task> = pim_sync::tasks(&a).unwrap().into_iter().filter(|x| x.title == r.title).collect();
     assert_eq!(mine.len(), 2);
-    assert!(mine.iter().any(|x| x.status == "done") && mine.iter().any(|x| x.due.as_deref() == Some("2026-12-28") && x.status == "todo"));
+    assert!(mine.iter().any(|x| x.status == "done") && mine.iter().any(|x| x.due.as_deref() == Some(next_week.as_str()) && x.status == "todo"));
 
     // Catatan dengan gambar dan lampiran sampai utuh di perangkat lain.
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
