@@ -2,6 +2,19 @@
 
 Full notes and installers for each version are on the [releases page](https://github.com/afatyoo/Lettra/releases).
 
+## 0.1.1 (December 2026)
+
+### New
+
+* Optional post-quantum protection when you create an OpenPGP key (ML-KEM-768 with X25519, RFC 9980). It applies when you and every recipient have such a key, and the compose window says so. Signatures still use Ed25519, and S/MIME is unchanged. Apps without support can still send to your key the usual way. Thunderbird cannot import the backup of such a key yet.
+* Linux: a signed [package repository](https://packages.lettra.afatyo.web.id) for apt, dnf and zypper, so Lettra can be installed and updated like your other apps.
+* The keyboard shortcut list now also shows new email, send and search.
+
+### Changed
+
+* The sign-in page no longer offers sample data.
+* On Linux, a copy of Lettra installed from the package repository leaves updates to the system and says so in Settings > About. The `.AppImage` still updates itself.
+
 ## 0.1.0 (December 2026)
 
 The first release without a beta label.

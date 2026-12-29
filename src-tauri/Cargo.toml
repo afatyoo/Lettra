@@ -1,6 +1,6 @@
 [package]
 name = "lettra"
-version = "0.1.0"
+version = "0.1.1"
 description = "Desktop email client built on JMAP"
 license = "MIT"
 authors = ["Afatyo"]
@@ -56,7 +56,7 @@ utf7-imap = "0.3.2"
 outlook-pst = "1.2.0"
 tauri-plugin-dialog = "2"
 compressed-rtf = "1.0.1"
-pgp = "0.23"
+pgp = { version = "0.23", features = ["pqc"] }
 cms = "0.2"
 p12-keystore = "0.4"
 rustls-native-certs = "0.8"

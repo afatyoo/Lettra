@@ -17,6 +17,19 @@ pub fn badge_text(unread: u64) -> Option<String> {
     }
 }
 
+/// Berkas repo Lettra (apt, dnf, zypper). Kalau ada, update datang dari pengelola paket sistem.
+const REPO_FILES: [&str; 4] = ["etc/apt/sources.list.d/lettra.sources", "etc/apt/sources.list.d/lettra.list", "etc/yum.repos.d/lettra.repo", "etc/zypp/repos.d/lettra.repo"];
+
+fn repo_in(root: &std::path::Path) -> bool {
+    REPO_FILES.iter().any(|f| root.join(f).is_file())
+}
+
+/// AppImage tetap memperbarui dirinya sendiri, karena tidak dipasang oleh pengelola paket.
+#[tauri::command]
+pub fn updates_from_repo() -> bool {
+    cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_none() && repo_in(std::path::Path::new("/"))
+}
+
 /// Jendela disembunyikan ke tray hanya kalau setelannya `on`.
 pub fn should_hide(setting: Option<&str>) -> bool {
     matches!(setting, Some(v) if v == "on")
@@ -201,6 +214,15 @@ pub fn clicked(app: &AppHandle, account: &str, id: &str) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn repo_dikenali_dari_berkasnya() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(!super::repo_in(d.path()));
+        std::fs::create_dir_all(d.path().join("etc/yum.repos.d")).unwrap();
+        std::fs::write(d.path().join("etc/yum.repos.d/lettra.repo"), "").unwrap();
+        assert!(super::repo_in(d.path()));
+    }
 
     #[test]
     fn tooltip_tray() {

@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { checkForUpdate, dueForCheck, inDesktopApp } from "./updater";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { checkForUpdate, dueForCheck, inDesktopApp, updatesFromRepo } from "./updater";
 
 describe("pembaruan otomatis", () => {
   beforeEach(() => localStorage.removeItem("lettra.updateCheckedAt"));
@@ -12,5 +12,14 @@ describe("pembaruan otomatis", () => {
   it("di luar aplikasi desktop tidak memeriksa apa pun", async () => {
     expect(inDesktopApp()).toBe(false);
     await expect(checkForUpdate()).resolves.toBeNull();
+  });
+  it("dipasang dari repo Linux: tidak memeriksa sendiri", async () => {
+    const invoke = vi.fn(async () => true);
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+    try {
+      await expect(updatesFromRepo()).resolves.toBe(true);
+      await expect(checkForUpdate()).resolves.toBeNull();
+      expect(invoke.mock.calls.every((c) => (c as unknown[])[0] === "updates_from_repo")).toBe(true);
+    } finally { vi.unstubAllGlobals(); }
   });
 });

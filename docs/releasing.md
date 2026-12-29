@@ -11,6 +11,7 @@
    `https://github.com/afatyoo/Lettra/releases/download/updater/latest.json`, so they see the new version within 12 hours,
    or right away with Settings > About > Check for updates.
 6. Update the download links on the landing page (macOS, Windows and the three Linux files).
+7. Add the version to the Linux package repository. Only full releases go in, because apt sorts `0.2.0-beta.1` above `0.2.0`.
 
 ## Before publishing 0.1.0
 

@@ -15,8 +15,15 @@ export function inDesktopApp(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+/** Di Linux, Lettra yang dipasang dari repo diperbarui oleh pengelola paket sistem. */
+export async function updatesFromRepo(): Promise<boolean> {
+  if (!inDesktopApp()) return false;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<boolean>("updates_from_repo").catch(() => false);
+}
+
 export async function checkForUpdate(): Promise<AvailableUpdate | null> {
-  if (!inDesktopApp()) return null;
+  if (!inDesktopApp() || await updatesFromRepo()) return null;
   const { check } = await import("@tauri-apps/plugin-updater");
   const update = await check();
   localStorage.setItem(LAST_CHECK, String(Date.now()));

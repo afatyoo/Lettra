@@ -14,11 +14,11 @@ pub fn crypt_keys() -> Result<Vec<KeyInfo>, String> {
 }
 
 #[tauri::command(async)]
-pub fn crypt_generate(name: String, email: String) -> Result<KeyInfo, String> {
+pub fn crypt_generate(name: String, email: String, post_quantum: bool) -> Result<KeyInfo, String> {
     let list = crate::ops::parse_addresses(&email)?;
     let [one] = list.as_slice() else { return Err("Alamat email tidak valid".into()) };
     let address = one["email"].as_str().unwrap_or_default().to_ascii_lowercase();
-    ring::global()?.add_pgp_secret(&pgp::generate(&name, &address)?)
+    ring::global()?.add_pgp_secret(&pgp::generate(&name, &address, post_quantum)?)
 }
 
 #[tauri::command(async)]
@@ -76,6 +76,8 @@ pub struct Choice {
     can_encrypt: bool,
     /// Penerima yang belum punya kunci.
     missing: Vec<String>,
+    /// Semua kunci yang dipakai, termasuk milik pengirim, memakai post-quantum.
+    post_quantum: bool,
 }
 
 /// Apa yang bisa dipakai untuk email ini, per cara. Alamat yang belum selesai diketik dilewati.
@@ -86,6 +88,6 @@ pub fn crypt_check(state: State<'_, AppState>, account: Option<String>, identity
     let r = ring::global()?;
     [Method::Pgp, Method::Smime]
         .into_iter()
-        .map(|method| Ok(Choice { method, can_sign: r.can_sign(method, &from)?, can_encrypt: r.can_encrypt_to(method, &from)?, missing: seal::missing(r, method, &whole.join(","))? }))
+        .map(|method| Ok(Choice { method, post_quantum: method == Method::Pgp && seal::post_quantum(r, &whole.join(","), &from)?, can_sign: r.can_sign(method, &from)?, can_encrypt: r.can_encrypt_to(method, &from)?, missing: seal::missing(r, method, &whole.join(","))? }))
         .collect()
 }

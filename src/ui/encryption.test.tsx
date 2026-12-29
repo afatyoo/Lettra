@@ -169,6 +169,18 @@ describe("tampilan baca", () => {
 });
 
 describe("pengaturan kunci", () => {
+  it("kunci post-quantum dibuat kalau dicentang, dan terlihat di daftar", async () => {
+    const made = key({ postQuantum: true });
+    const cryptKeys = vi.fn(async () => [] as EmailKey[]);
+    const b = fake({ cryptKeys, cryptGenerate: vi.fn(async () => { cryptKeys.mockResolvedValue([made]); return made; }) });
+    render(<KeySettings backend={b} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Buat kunci OpenPGP" }));
+    fireEvent.click(screen.getByLabelText("Tambah perlindungan post-quantum"));
+    fireEvent.click(screen.getByRole("button", { name: "Buat kunci" }));
+    expect(await screen.findByText(/OpenPGP \+ post-quantum/)).toBeTruthy();
+    expect(b.cryptGenerate).toHaveBeenCalledWith("", ME, true);
+  });
+
   it("setelah membuat kunci langsung menawarkan cadangan, dan kata sandinya harus sama", async () => {
     const made = key();
     const cryptKeys = vi.fn(async () => [] as EmailKey[]);
@@ -177,7 +189,7 @@ describe("pengaturan kunci", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Buat kunci OpenPGP" }));
     fireEvent.click(screen.getByRole("button", { name: "Buat kunci" }));
     const pw = await screen.findByLabelText("Kata sandi cadangan");
-    expect(b.cryptGenerate).toHaveBeenCalledWith("", ME);
+    expect(b.cryptGenerate).toHaveBeenCalledWith("", ME, false);
     fireEvent.change(pw, { target: { value: "sandi-panjang" } });
     fireEvent.change(screen.getByLabelText("Ulangi kata sandi"), { target: { value: "beda" } });
     fireEvent.click(screen.getByRole("button", { name: "Simpan cadangan" }));

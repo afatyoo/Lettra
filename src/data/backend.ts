@@ -24,11 +24,11 @@ export type Attachment = { blobId: string; name: string; mime: string; size: num
 export type Opened = { html: string; text: string; hasRemote: boolean; attachments: Attachment[]; messageId: string; receiptRequested?: boolean; unsubscribe?: { url: string; oneClick: boolean } | null; linkPairs?: { text: string; href: string }[]; invitations?: InvitationInfo[]; protection?: Protection | null; /** Subjek asli yang ikut dienkripsi. */ subject?: string | null };
 export type CryptMethod = "pgp" | "smime";
 /** Kunci OpenPGP atau sertifikat S/MIME. `id` adalah sidik jarinya. */
-export type EmailKey = { id: string; kind: CryptMethod; name: string; emails: string[]; created: string; expires: string | null; issuer: string; mine: boolean; revoked: boolean; expired: boolean; canEncrypt: boolean; canSign: boolean };
+export type EmailKey = { id: string; kind: CryptMethod; name: string; emails: string[]; created: string; expires: string | null; issuer: string; mine: boolean; revoked: boolean; expired: boolean; canEncrypt: boolean; canSign: boolean; /** Tahan komputer kuantum. */ postQuantum?: boolean };
 export type Protection = { method: CryptMethod; encrypted: boolean; opened: boolean; signature: "none" | "valid" | "unverified" | "unknownKey" | "mismatch" | "invalid"; signer: string; fingerprint: string; problem: string | null; /** Kunci pengirim yang belum disimpan. */ offer: EmailKey | null };
 export type Protect = { method: CryptMethod; sign: boolean; encrypt: boolean };
 /** Yang bisa dipakai untuk satu email. `missing`: penerima yang belum punya kunci. */
-export type CryptChoice = { method: CryptMethod; canSign: boolean; canEncrypt: boolean; missing: string[] };
+export type CryptChoice = { method: CryptMethod; canSign: boolean; canEncrypt: boolean; missing: string[]; /** Semua kunci untuk email ini tahan komputer kuantum. */ postQuantum?: boolean };
 export type InvitationInfo = { blobId: string; uid: string; title: string; startLocal: string; timeZone: string | null; duration: string; allDay: boolean; location: string; organizer: string; method: string; myStatus: string | null; error: string | null };
 export type Participant = { id: string; name: string; email: string; role: "owner" | "attendee" | string; status: string };
 export type EventAlert = { id: string; offsetSeconds: number; absolute: string | null };
@@ -217,7 +217,7 @@ export interface Backend extends TasksApi, NotesApi {
   /** Izin notifikasi dari macOS; null bila tidak bisa diketahui. `ask` menampilkan pertanyaan izin kalau belum pernah dijawab. */
   notificationPermission(ask: boolean): Promise<NotificationPermission | null>;
   cryptKeys?(): Promise<EmailKey[]>;
-  cryptGenerate?(name: string, email: string): Promise<EmailKey>;
+  cryptGenerate?(name: string, email: string, postQuantum: boolean): Promise<EmailKey>;
   cryptImport?(dataBase64: string, password: string): Promise<EmailKey[]>;
   cryptDelete?(id: string): Promise<void>;
   /** Simpan ke Unduhan: bagian publik, atau cadangan lengkap kalau `password` diisi. */
@@ -240,7 +240,7 @@ export function liveBackend(account: string, server?: string): Backend {
     open: (id, allowRemote) => invoke<Opened>("open_email", { account, id, allowRemote })
       .then((o) => (o.protection?.problem ? { ...o, protection: { ...o.protection, problem: translateRust(o.protection.problem) } } : o)),
     cryptKeys: () => invoke("crypt_keys"),
-    cryptGenerate: (name, email) => invoke("crypt_generate", { name, email }),
+    cryptGenerate: (name, email, postQuantum) => invoke("crypt_generate", { name, email, postQuantum }),
     cryptImport: (dataBase64, password) => invoke("crypt_import", { dataBase64, password }),
     cryptDelete: (id) => invoke("crypt_delete", { id }),
     cryptExport: (id, password) => invoke("crypt_export", { id, password }),
@@ -922,8 +922,8 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     async version() { return "contoh"; },
     async notificationPermission() { return null; },
     async cryptKeys() { return demoKeys; },
-    async cryptGenerate(name, email) {
-      const key = demoKey(name, email, true, Math.random().toString(16).slice(2, 10).toUpperCase().padEnd(8, "0"));
+    async cryptGenerate(name, email, postQuantum) {
+      const key = { ...demoKey(name, email, true, Math.random().toString(16).slice(2, 10).toUpperCase().padEnd(8, "0")), postQuantum };
       demoKeys = [...demoKeys, key];
       return key;
     },

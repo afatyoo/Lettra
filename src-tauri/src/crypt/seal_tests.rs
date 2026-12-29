@@ -22,7 +22,7 @@ fn raw(o: &Outgoing) -> Vec<u8> {
 /// Dua orang dengan OpenPGP, saling menyimpan kunci publik.
 fn pgp_pair() -> ((tempfile::TempDir, Ring), (tempfile::TempDir, Ring)) {
     let (a, b) = (ring(), ring());
-    let (ka, kb) = (pgp::generate("Sari", SARI).unwrap(), pgp::generate("Budi", BUDI).unwrap());
+    let (ka, kb) = (pgp::generate("Sari", SARI, false).unwrap(), pgp::generate("Budi", BUDI, false).unwrap());
     a.1.add_pgp_secret(&ka).unwrap();
     b.1.add_pgp_secret(&kb).unwrap();
     a.1.add_pgp(&kb.to_public_key()).unwrap();
@@ -115,7 +115,7 @@ fn kunci_pengirim_ditawarkan_lalu_dipercaya() {
 fn email_untuk_orang_lain_tidak_terbuka() {
     let ((_x, a), _) = pgp_pair();
     let (_d, stranger) = ring();
-    stranger.add_pgp_secret(&pgp::generate("Lain", "lain@contoh.test").unwrap()).unwrap();
+    stranger.add_pgp_secret(&pgp::generate("Lain", "lain@contoh.test", false).unwrap()).unwrap();
     let o = mail(Method::Pgp, true, true);
     let got = open(&apply(&a, raw(&o), &o, SARI).unwrap(), SARI, &stranger).unwrap();
     assert!(got.inner.is_none() && !got.protection.opened);
@@ -209,7 +209,7 @@ fn gnupg_dan_lettra_saling_membaca() {
             assert!(ok, "{e}");
         }
         let (_d, sari) = ring();
-        let mine = sari.add_pgp_secret(&pgp::generate("Sari", SARI).unwrap()).unwrap();
+        let mine = sari.add_pgp_secret(&pgp::generate("Sari", SARI, false).unwrap()).unwrap();
         assert!(gpg(&["--import"], &sari.export_public(&mine.id).unwrap().1).0);
         let (_, public, _) = gpg(&["--armor", "--export", &who], b"");
         sari.import(&public, "").unwrap();
@@ -253,4 +253,17 @@ fn gnupg_dan_lettra_saling_membaca() {
         assert!(gpg(&["--delete-secret-and-public-key", &fpr], b"").0);
     }
     let _ = Command::new("gpgconf").env("GNUPGHOME", home.path()).args(["--kill", "all"]).status();
+}
+
+#[test]
+fn post_quantum_hanya_kalau_semua_kunci_mendukung() {
+    let (_d, ring) = ring();
+    ring.add_pgp_secret(&pgp::generate("Sari", SARI, true).unwrap()).unwrap();
+    ring.add_pgp(&pgp::generate("Budi", BUDI, true).unwrap().to_public_key()).unwrap();
+    ring.add_pgp(&pgp::generate("Lama", "lama@contoh.test", false).unwrap().to_public_key()).unwrap();
+    assert!(super::post_quantum(&ring, BUDI, SARI).unwrap());
+    assert!(!super::post_quantum(&ring, &format!("{BUDI}, lama@contoh.test"), SARI).unwrap());
+    // Salinan untuk pengirim ikut dihitung.
+    assert!(!super::post_quantum(&ring, BUDI, "lama@contoh.test").unwrap());
+    assert!(!super::post_quantum(&ring, "", SARI).unwrap());
 }

@@ -8,7 +8,7 @@ import { formatBytes } from "./format";
 import { newSignatureId, parseLibrary, SIGNATURES_KEY, signatureText, type SignatureLibrary, type SignatureUse } from "./signatures";
 import { SignatureEditor } from "./SignatureEditor";
 import { TemplateSettings } from "./TemplateSettings";
-import { checkForUpdate, inDesktopApp, type AvailableUpdate } from "../updater";
+import { checkForUpdate, inDesktopApp, updatesFromRepo, type AvailableUpdate } from "../updater";
 import { getLang, setLang, t, useLang, type Lang } from "../i18n";
 
 import { KeySettings } from "./KeySettings";
@@ -56,6 +56,8 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   const [draft, setDraft] = useState(signature);
   /** null = tanda tangan teks biasa; string = HTML dari editor berformat. */
   const [draftHtml, setDraftHtml] = useState<string | null>(null);
+  const [fromRepo, setFromRepo] = useState(false);
+  useEffect(() => { void updatesFromRepo().then(setFromRepo); }, []);
   const [upd, setUpd] = useState<{ state: "idle" | "checking" | "none" | "available" | "installing" | "error"; update?: AvailableUpdate; progress?: number | null; message?: string }>({ state: "idle" });
   const [lib, setLib] = useState<SignatureLibrary>(() => parseLibrary({ signature }, t("Tanda tangan")));
   const [sigId, setSigId] = useState<string | null>(() => parseLibrary({ signature }, t("Tanda tangan")).list[0]?.id ?? null);
@@ -760,7 +762,8 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                 <dt>{t("Kode")}</dt>
                 <dd><button className="link" onClick={() => backend.openLink(REPO).catch((e) => setError(String(e)))}>{t("github.com/afatyoo/Lettra")}</button></dd>
               </dl>
-              {inDesktopApp() && (
+              {fromRepo && <p className="note">{t("Pembaruan Lettra datang lewat pengelola paket sistem Anda, bersama aplikasi lain.")}</p>}
+              {inDesktopApp() && !fromRepo && (
                 <div className="update-box">
                   {upd.state === "available" && upd.update ? (
                     <>

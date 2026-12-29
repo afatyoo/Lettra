@@ -10,6 +10,7 @@ import { scheduleLabel } from "./schedule";
 import { ScheduleMenu } from "./ScheduleMenu";
 import { TemplateMenu } from "./TemplateMenu";
 import { insertTemplate, templateBody } from "./templates";
+import { modKey } from "./commands";
 import { t } from "../i18n";
 
 export type Draft = { to: string; cc: string; bcc?: string; subject: string; html: string; inReplyTo: string | null; files?: Upload[]; /** Akun pengirim bila bukan akun yang sedang dipilih. */ account?: string;
@@ -361,6 +362,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
         <div key={stopped ? "stop" : "info"} className={`composer-confirm ${noKeys ? "nokeys" : ""} ${stopped && noKeys ? "stop" : ""}`} role={stopped && noKeys ? "alert" : "status"}>
           <span>{!choice.canEncrypt ? t("Anda belum punya kunci {method} untuk alamat pengirim ini.", { method: methodName(method) })
             : choice.missing.length ? t("Belum ada kunci {method} untuk {names}, jadi belum bisa dienkripsi.", { method: methodName(method), names: choice.missing.join(", ") })
+            : choice.postQuantum ? t("Isi dan lampiran dienkripsi dengan {method} dan perlindungan post-quantum. Subjeknya tetap terbaca di jalan.", { method: methodName(method) })
             : t("Isi dan lampiran dienkripsi dengan {method}. Subjeknya tetap terbaca di jalan.", { method: methodName(method) })}</span>
           {noKeys && onKeys && <button className="btn-line" onClick={onKeys}>{t("Buka Pengaturan Enkripsi")}</button>}
           {noKeys && <button className="btn-line" onClick={toggleEncrypt}>{t("Matikan enkripsi")}</button>}
@@ -432,7 +434,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
       {stored === "memory" && <p className="error composer-error" role="alert">{t("Penyimpanan penuh, jadi draft ini belum tersimpan di komputer. Kirim emailnya atau buang draft lain sebelum menutup Lettra.")}</p>}
       {error && <p className="error composer-error" role="alert">{error}</p>}
       <div className="composer-foot">
-        <button className="send" onClick={send} disabled={busy}>{sendAt ? t("Jadwalkan") : t("Kirim")}{" "}<IconSend size={15} /></button>
+        <button className="send" onClick={send} disabled={busy} title={modKey("Enter")}>{sendAt ? t("Jadwalkan") : t("Kirim")}{" "}<IconSend size={15} /></button>
         <button className="icon-btn" aria-label={t("Tebal")} onMouseDown={(e) => e.preventDefault()} onClick={() => format("bold")}><IconBold size={17} /></button>
         <button className="icon-btn" aria-label={t("Miring")} onMouseDown={(e) => e.preventDefault()} onClick={() => format("italic")}><IconItalic size={17} /></button>
         <button className="icon-btn" aria-label={t("Daftar")} onMouseDown={(e) => e.preventDefault()} onClick={() => format("insertUnorderedList")}><IconList size={17} /></button>

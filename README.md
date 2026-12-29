@@ -4,11 +4,11 @@
 
 A desktop email client for macOS, Windows and Linux that talks to the server over [JMAP](https://jmap.io), with IMAP, POP3 and Microsoft Exchange (EWS) accounts as well. Developed and tested against [Stalwart](https://stalw.art).
 
-> **Status: 0.1.0, the first release without a beta label.** Lettra is still young. Exchange support is experimental, and the encryption has not been reviewed by an outside expert. Please report problems in [Issues](https://github.com/afatyoo/Lettra/issues).
+> **Status: 0.1.1.** Lettra is still young. Exchange support is experimental, and the encryption has not been reviewed by an outside expert. Please report problems in [Issues](https://github.com/afatyoo/Lettra/issues).
 
 ## Download
 
-Get the installer for your system from [Releases](https://github.com/afatyoo/Lettra/releases): `.dmg` for macOS (Apple Silicon and Intel), `-setup.exe` for Windows, and `.deb`, `.rpm` or `.AppImage` for Linux.
+Get the installer for your system from [Releases](https://github.com/afatyoo/Lettra/releases): `.dmg` for macOS (Apple Silicon and Intel), `-setup.exe` for Windows, and `.deb`, `.rpm` or `.AppImage` for Linux. On Linux you can also add the [package repository](https://packages.lettra.afatyo.web.id) and install Lettra with apt, dnf or zypper.
 
 The installers are not signed yet, so the system warns you the first time:
 
@@ -41,7 +41,7 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 * Tasks: lists, subtasks, due dates, priority, repeat and reminders, shown in the calendar
 * Notes: formatted text, checklists, images, attachments, labels, pinning and search
 * Tasks and notes sync through mail folders on JMAP, IMAP and Exchange accounts, and can be created from an email
-* Automatic updates, checked in the background or from Settings > About; on Linux the `.deb` and `.rpm` packages ask for an administrator password
+* Automatic updates, checked in the background or from Settings > About; on Linux the `.deb` and `.rpm` packages ask for an administrator password, and a copy from the package repository is updated by the system
 * Contact groups, vCard import and export, duplicate merging
 * Interface in Indonesian or English, chosen in Settings, including tray, notifications and error messages
 * Command palette (Cmd+Shift+P, or Ctrl+Shift+P on Windows and Linux): open folders and screens, act on the open or selected emails, change settings
@@ -68,7 +68,7 @@ pnpm install
 pnpm tauri dev
 ```
 
-To only look at the interface, run `pnpm dev`, open `http://localhost:1420`, and choose **Try with sample data**.
+To only look at the interface, run `pnpm dev`, and open `http://localhost:1420`. In a browser, Lettra opens with sample data.
 
 ### Server requirements
 
