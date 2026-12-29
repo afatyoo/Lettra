@@ -2,6 +2,12 @@
 
 Full notes and installers for each version are on the [releases page](https://github.com/afatyoo/Lettra/releases).
 
+## Unreleased
+
+### Fixed
+
+* The Settings menu scrolls when it does not fit, so About can always be reached, and the window is a little taller.
+
 ## 0.1.1 (December 2026)
 
 ### New

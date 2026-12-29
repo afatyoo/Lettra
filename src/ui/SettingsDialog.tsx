@@ -93,6 +93,8 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   const [quotas, setQuotas] = useState<QuotaInfo[] | null>(null);
   const [quotaError, setQuotaError] = useState("");
   const dialog = useRef<HTMLDivElement>(null);
+  // Di jendela pendek, bagian yang sedang dibuka bisa berada di luar daftar yang terlihat.
+  useEffect(() => { dialog.current?.querySelector(".dialog-nav [aria-selected=true]")?.scrollIntoView?.({ block: "nearest" }); }, [section]);
 
   const muatAkun = () => { backend.accounts().then(setAccountList).catch((e) => setError(String(e))); };
   useEffect(() => {
