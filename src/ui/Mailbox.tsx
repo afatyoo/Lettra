@@ -1357,6 +1357,9 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
           <div className="cal-dialog" role="dialog" aria-modal="true" data-shortcuts aria-label={t("Pintasan keyboard")} onClick={(e) => e.stopPropagation()}>
             <h3>{t("Pintasan keyboard")}</h3>
             <dl className="facts">
+              <dt>{modKey("N")}</dt><dd>{t("Email baru")}</dd>
+              <dt>{modKey("Enter")}</dt><dd>{t("Kirim email")}</dd>
+              <dt>{modKey("K")}</dt><dd>{t("Cari email")}</dd>
               <dt>{t("j / ↓")}</dt><dd>{t("Email berikutnya")}</dd>
               <dt>{t("k / ↑")}</dt><dd>{t("Email sebelumnya")}</dd>
               <dt>{t("x")}</dt><dd>{t("Pilih email")}</dd>

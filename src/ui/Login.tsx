@@ -5,11 +5,10 @@ import { setLang, t, useLang } from "../i18n";
 import { MailSetup } from "./MailSetup";
 import type { AddedAccount, Protocol } from "../data/mailSetup";
 
-export function Login({ onLogin, onDemo, onMailAdded, initialError }: {
+export function Login({ onLogin, onMailAdded, initialError }: {
   initialError?: string;
   onMailAdded?: (a: AddedAccount) => void;
   onLogin: (email: string, server: string | null) => Promise<void>;
-  onDemo: () => void;
 }) {
   const [email, setEmail] = useState(import.meta.env.DEV ? "uji@lettra.test" : "");
   const [server, setServer] = useState(import.meta.env.DEV ? "http://127.0.0.1:8080" : "");
@@ -53,8 +52,6 @@ export function Login({ onLogin, onDemo, onMailAdded, initialError }: {
         )}
         {error && <p className="error" role="alert">{error}</p>}
         <button className="btn-dark" disabled={busy}>{busy ? t("Menunggu login di browser…") : t("Masuk")}</button>
-        <div className="divider">{t("atau")}</div>
-        <button type="button" className="btn-line" onClick={onDemo}>{t("Lihat dengan data contoh")}</button>
         <p className="login-kinds-label">{t("Atau tambah akun dengan")}</p>
         <div className="login-kinds" role="group" aria-label={t("Jenis akun lain")}>
           <button type="button" onClick={() => setImap("imap")}><IconMail size={16} stroke={1.75} /><span>IMAP</span></button>

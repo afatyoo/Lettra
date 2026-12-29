@@ -198,7 +198,6 @@ input, textarea { font: inherit; color: inherit; }
 .login-field input { height: 38px; border: 1px solid var(--border); border-radius: 8px; padding: 0 10px; background: var(--surface); }
 .link { color: var(--accent); font-size: 12px; margin-bottom: 14px; }
 .error { color: var(--danger); font-size: 12px; margin: 0 0 12px; }
-.divider { text-align: center; color: var(--text-3); font-size: 12px; margin: 14px 0; }
 .btn-dark { width: 100%; height: 38px; border-radius: 8px; background: var(--ink); color: var(--on-ink); font-weight: 600; }
 .btn-line { width: 100%; height: 38px; border-radius: 8px; border: 1px solid var(--border); }
 .btn-line:hover:not(:disabled) { background: var(--hover); }

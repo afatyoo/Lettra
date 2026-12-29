@@ -68,7 +68,7 @@ pnpm install
 pnpm tauri dev
 ```
 
-To only look at the interface, run `pnpm dev`, open `http://localhost:1420`, and choose **Try with sample data**.
+To only look at the interface, run `pnpm dev`, and open `http://localhost:1420`. In a browser, Lettra opens with sample data.
 
 ### Server requirements
 

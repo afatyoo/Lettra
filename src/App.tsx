@@ -17,7 +17,8 @@ export default function App() {
     document.documentElement.lang = lang;
     if (isTauri()) invoke("set_lang", { lang }).catch(() => {});
   }, [lang]);
-  const [backend, setBackend] = useState<Backend | null>(null);
+  // Di browser tidak ada server yang bisa dihubungi, jadi langsung buka data contoh (demo di landing page).
+  const [backend, setBackend] = useState<Backend | null>(() => (isTauri() ? null : demoBackend()));
   const [checking, setChecking] = useState(isTauri());
   const [error, setError] = useState("");
   // Layar pembuka tampil minimal sampai animasinya selesai, supaya tidak berkedip.
@@ -52,11 +53,10 @@ export default function App() {
     return (
       <Login
         initialError={error}
-        onDemo={() => setBackend(demoBackend())}
         onMailAdded={(a) => setBackend(liveBackend(a.email, a.server))}
         onLogin={async (email, server) => {
           if (!isTauri()) {
-            throw t("Login hanya bisa dari aplikasi Lettra. Jalankan pnpm tauri dev, atau pakai data contoh di browser.");
+            throw t("Login hanya bisa dari aplikasi Lettra.");
           }
           const a = await invoke<AccountInfo>("login", { email, server }).catch((e: unknown) => { throw errorText(e); });
           setBackend(liveBackend(a.email, a.server));
