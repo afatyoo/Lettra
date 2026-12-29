@@ -28,7 +28,9 @@ xattr -dr com.apple.quarantine /Applications/lettra.app
 
 ## Linux
 
-Lettra needs WebKitGTK 4.1, which Ubuntu 22.04, Debian 12, Fedora 38 and newer releases have. The packages are for 64-bit Intel and AMD computers (x86_64). Pick one file:
+Lettra needs WebKitGTK 4.1, which Ubuntu 22.04, Debian 12, Fedora 38 and newer releases have. The packages are for 64-bit Intel and AMD computers (x86_64).
+
+The easiest way is the [package repository](https://packages.lettra.afatyo.web.id): add it once, and new versions arrive with your system updates. Or pick one file:
 
 * **Debian, Ubuntu, Mint:** `sudo apt install ./lettra_..._amd64.deb`
 * **Fedora, openSUSE:** `sudo dnf install ./lettra-...x86_64.rpm`, or `sudo zypper install ./lettra-...x86_64.rpm`
@@ -46,4 +48,4 @@ Removing the warning needs an Apple Developer ID (paid yearly) and a Windows cod
 
 Open **Settings > About > Check for updates**, or wait for the update banner. Versions 0.1.0-beta.1 and beta.2 have no updater and need one manual download.
 
-On Linux, the `.deb` and `.rpm` packages ask for an administrator password when an update is installed. The `.AppImage` replaces its own file, so keep it in a folder you can write to.
+On Linux, the `.deb` and `.rpm` packages ask for an administrator password when an update is installed. The `.AppImage` replaces its own file, so keep it in a folder you can write to. If you added the package repository, updates come from apt, dnf or zypper instead.
