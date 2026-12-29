@@ -244,6 +244,7 @@ export const en: Record<string, string> = {
   "Perbarui dan mulai ulang": "Update and restart",
   "Mengunduh pembaruan…": "Downloading update…",
   "Memeriksa…": "Checking…",
+  "Pembaruan Lettra datang lewat pengelola paket sistem Anda, bersama aplikasi lain.": "Lettra updates arrive through your system's package manager, along with your other apps.",
   "Periksa pembaruan": "Check for updates",
   "Lettra sudah versi terbaru.": "Lettra is up to date.",
   "Gagal memeriksa pembaruan: {m}": "Could not update: {m}",

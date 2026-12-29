@@ -121,6 +121,7 @@ pub fn run() {
             commands::mail_cert,
             commands::mail_password,
             commands::set_lang,
+            desktop::updates_from_repo,
             commands::restore,
             commands::logout,
             commands::accounts_list,
