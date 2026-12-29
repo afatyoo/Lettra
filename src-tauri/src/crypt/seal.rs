@@ -36,6 +36,12 @@ pub fn missing(ring: &Ring, method: Method, list: &str) -> Result<Vec<String>, S
     Ok(out)
 }
 
+/// Email ini tahan komputer kuantum hanya kalau setiap salinan kuncinya dibungkus ML-KEM, juga yang untuk pengirim.
+pub fn post_quantum(ring: &Ring, list: &str, from: &str) -> Result<bool, String> {
+    let to = addresses(list)?;
+    Ok(!to.is_empty() && to.iter().map(String::as_str).chain([from]).all(|a| ring.post_quantum_to(a)))
+}
+
 /// Periksa sebelum masuk antrean, supaya masalahnya terlihat saat jendela tulis masih terbuka.
 pub fn check(ring: &Ring, o: &Outgoing, from: &str) -> Result<(), String> {
     let Some(p) = o.protect.as_ref().filter(|p| p.active()) else { return Ok(()) };

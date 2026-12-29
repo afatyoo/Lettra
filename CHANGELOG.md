@@ -2,6 +2,17 @@
 
 Full notes and installers for each version are on the [releases page](https://github.com/afatyoo/Lettra/releases).
 
+## Unreleased
+
+### New
+
+* Optional post-quantum protection when you create an OpenPGP key (ML-KEM-768 with X25519, RFC 9980). It applies when you and every recipient have such a key, and the compose window says so. Signatures still use Ed25519, and S/MIME is unchanged. Apps without support can still send to your key the usual way. Thunderbird cannot import the backup of such a key yet.
+* The keyboard shortcut list now also shows new email, send and search.
+
+### Changed
+
+* The sign-in page no longer offers sample data.
+
 ## 0.1.0 (December 2026)
 
 The first release without a beta label.

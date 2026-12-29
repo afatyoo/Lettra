@@ -5,7 +5,7 @@ use ::pgp::composed::{
     ArmorOptions, Deserializable, DetachedSignature, EncryptionCaps, KeyType, Message, MessageBuilder, SecretKeyParamsBuilder,
     SignedPublicKey, SignedSecretKey, SubkeyParamsBuilder,
 };
-use ::pgp::crypto::{ecc_curve::ECCCurve, hash::HashAlgorithm, sym::SymmetricKeyAlgorithm};
+use ::pgp::crypto::{ecc_curve::ECCCurve, hash::HashAlgorithm, public_key::PublicKeyAlgorithm, sym::SymmetricKeyAlgorithm};
 use ::pgp::packet::{PublicKey, PublicSubkey, Signature, SignatureType};
 use ::pgp::types::{CompressionAlgorithm, KeyDetails, Password, SigningKey, Tag};
 use chrono::{DateTime, Utc};
@@ -26,7 +26,7 @@ pub struct Checked {
     pub created: DateTime<Utc>,
     pub expires: Option<DateTime<Utc>>,
     pub revoked: bool,
-    /// Subkunci enkripsi yang masih berlaku, terbaru dulu.
+    /// Subkunci enkripsi yang masih berlaku: post-quantum dulu, lalu terbaru dulu.
     encrypt: Vec<PublicSubkey>,
     /// Kunci utama boleh menandatangani.
     primary_signs: bool,
@@ -41,9 +41,17 @@ impl Checked {
     pub fn can_encrypt(&self, now: DateTime<Utc>) -> bool {
         !self.revoked && !self.expired(now) && !self.encrypt.is_empty()
     }
+    /// Email ke kunci ini memakai ML-KEM bersama X25519 (RFC 9980).
+    pub fn post_quantum(&self, now: DateTime<Utc>) -> bool {
+        self.can_encrypt(now) && self.encrypt.first().is_some_and(is_post_quantum)
+    }
     pub fn can_sign(&self, now: DateTime<Utc>) -> bool {
         !self.revoked && !self.expired(now) && (self.primary_signs || self.sign.iter().any(|(_, end)| end.is_none_or(|e| e > now)))
     }
+}
+
+fn is_post_quantum(k: &PublicSubkey) -> bool {
+    matches!(k.algorithm(), PublicKeyAlgorithm::MlKem768X25519 | PublicKeyAlgorithm::MlKem1024X448)
 }
 
 /// Tanda tangan sah terbaru dari daftar, menurut pemeriksa `ok`.
@@ -118,7 +126,7 @@ pub fn check(k: &SignedPublicKey, now: DateTime<Utc>) -> Checked {
             out.sign.push((s.key.clone(), end));
         }
     }
-    enc.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+    enc.sort_by_key(|(t, k)| std::cmp::Reverse((is_post_quantum(k), *t)));
     out.encrypt = enc.into_iter().map(|(_, k)| k).collect();
     out
 }
@@ -128,16 +136,20 @@ pub fn fingerprint(k: &SignedPublicKey) -> String {
 }
 
 /// Buat kunci baru: Ed25519 untuk tanda tangan, Curve25519 untuk enkripsi. Bentuk v4 dikenali semua aplikasi.
-pub fn generate(name: &str, email: &str) -> Result<SignedSecretKey, String> {
+/// `post_quantum` menambah subkunci ML-KEM-768 + X25519 (RFC 9980). Subkunci biasa tetap ada, supaya aplikasi
+/// yang belum mengenal ML-KEM masih bisa mengirim ke kunci ini. Tanda tangannya tetap Ed25519.
+pub fn generate(name: &str, email: &str, post_quantum: bool) -> Result<SignedSecretKey, String> {
     let fail = |e: String| format!("Kunci gagal dibuat: {e}");
     let clean: String = name.chars().filter(|c| !c.is_control() && !"<>".contains(*c)).collect();
     let uid = if clean.trim().is_empty() { format!("<{email}>") } else { format!("{} <{email}>", clean.trim()) };
-    let sub = SubkeyParamsBuilder::default()
-        .key_type(KeyType::ECDH(ECCCurve::Curve25519Legacy))
-        .can_sign(false)
-        .can_encrypt(EncryptionCaps::All)
-        .can_authenticate(false)
-        .build()
+    let mut kinds = vec![KeyType::ECDH(ECCCurve::Curve25519Legacy)];
+    if post_quantum {
+        kinds.push(KeyType::MlKem768X25519);
+    }
+    let subs = kinds
+        .into_iter()
+        .map(|kind| SubkeyParamsBuilder::default().key_type(kind).can_sign(false).can_encrypt(EncryptionCaps::All).can_authenticate(false).build())
+        .collect::<Result<Vec<_>, _>>()
         .map_err(|e| fail(e.to_string()))?;
     let params = SecretKeyParamsBuilder::default()
         .key_type(KeyType::Ed25519Legacy)
@@ -149,7 +161,7 @@ pub fn generate(name: &str, email: &str) -> Result<SignedSecretKey, String> {
         .preferred_symmetric_algorithms(vec![SymmetricKeyAlgorithm::AES256, SymmetricKeyAlgorithm::AES128].into())
         .preferred_compression_algorithms(vec![CompressionAlgorithm::ZLIB, CompressionAlgorithm::ZIP].into())
         .primary_user_id(uid)
-        .subkeys(vec![sub])
+        .subkeys(subs)
         .build()
         .map_err(|e| fail(e.to_string()))?;
     params.generate(&mut rand10::rng()).map_err(|e| fail(e.to_string()))
@@ -411,7 +423,7 @@ mod tests {
     use super::*;
 
     fn key(n: &str) -> (SignedSecretKey, SignedPublicKey) {
-        let k = generate(n, &format!("{n}@contoh.test")).unwrap();
+        let k = generate(n, &format!("{n}@contoh.test"), false).unwrap();
         let p = k.to_public_key();
         (k, p)
     }
@@ -466,6 +478,39 @@ mod tests {
         assert!(unlock(back.clone(), "salah").is_err());
         let open = unlock(back, "sandi uji").unwrap();
         assert!(sign(&open, b"x").is_ok());
+    }
+
+    /// Algoritma pembungkus kunci pesan, satu per penerima.
+    fn wrapped_with(text: &str) -> Vec<PublicKeyAlgorithm> {
+        let Message::Encrypted { esk, .. } = Message::from_armor(text.as_bytes()).unwrap().0 else { panic!("tidak terenkripsi") };
+        esk.iter().filter_map(|e| match e { ::pgp::composed::Esk::PublicKeyEncryptedSessionKey(p) => p.algorithm().ok(), _ => None }).collect()
+    }
+
+    #[test]
+    fn kunci_post_quantum_dipakai_dan_kunci_biasa_tetap_ada() {
+        let now = Utc::now();
+        let sari = generate("Sari", "sari@contoh.test", true).unwrap();
+        let sari_p = sari.to_public_key();
+        let (budi, budi_p) = key("budi");
+        let kinds: Vec<_> = sari_p.public_subkeys.iter().map(|s| s.key.algorithm()).collect();
+        assert_eq!(kinds, [PublicKeyAlgorithm::ECDH, PublicKeyAlgorithm::MlKem768X25519]);
+        assert!(check(&sari_p, now).post_quantum(now));
+        assert!(!check(&budi_p, now).post_quantum(now));
+        // Kunci yang punya keduanya hanya dipakai lewat ML-KEM. Lewat kunci biasa juga, perlindungannya hilang.
+        let one = encrypt(b"rahasia", &[sari_p.clone()], Some(&sari)).unwrap();
+        assert_eq!(wrapped_with(&one), [PublicKeyAlgorithm::MlKem768X25519]);
+        let open = decrypt(one.as_bytes(), &[sari.clone()], &[sari_p.clone()]).unwrap();
+        assert_eq!((open.data.as_slice(), open.verdict), (&b"rahasia"[..], Verdict::Good(fingerprint(&sari_p))));
+        assert!(decrypt(one.as_bytes(), &[budi.clone()], &[]).is_err());
+        let both = encrypt(b"rahasia", &[sari_p, budi_p], None).unwrap();
+        assert_eq!(wrapped_with(&both), [PublicKeyAlgorithm::MlKem768X25519, PublicKeyAlgorithm::ECDH]);
+        for k in [&sari, &budi] {
+            assert_eq!(decrypt(both.as_bytes(), &[k.clone()], &[]).unwrap().data, b"rahasia");
+        }
+        // Cadangan berkata sandi membawa bagian ML-KEM juga.
+        let text = armor_secret(&lock(sari, "sandi uji").unwrap()).unwrap();
+        let back = unlock(secret_from(&text).unwrap(), "sandi uji").unwrap();
+        assert_eq!(decrypt(one.as_bytes(), &[back], &[]).unwrap().data, b"rahasia");
     }
 
     #[test]

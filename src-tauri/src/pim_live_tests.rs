@@ -2121,7 +2121,7 @@ fn crypt_keys() -> &'static crate::crypt::ring::Ring {
         let dir = tempfile::tempdir().unwrap();
         let ring = crate::crypt::ring::Ring::global_for_test(dir.path());
         for email in [var("LETTRA_LIVE_USER"), var("LETTRA_LIVE_GUEST")] {
-            ring.add_pgp_secret(&crate::crypt::pgp::generate("Uji", &email).unwrap()).unwrap();
+            ring.add_pgp_secret(&crate::crypt::pgp::generate("Uji", &email, false).unwrap()).unwrap();
             let at = |n: &str| dir.path().join(n).display().to_string();
             let ssl = |args: &[&str]| {
                 let o = Command::new("openssl").args(args).output().unwrap();

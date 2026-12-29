@@ -362,6 +362,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
         <div key={stopped ? "stop" : "info"} className={`composer-confirm ${noKeys ? "nokeys" : ""} ${stopped && noKeys ? "stop" : ""}`} role={stopped && noKeys ? "alert" : "status"}>
           <span>{!choice.canEncrypt ? t("Anda belum punya kunci {method} untuk alamat pengirim ini.", { method: methodName(method) })
             : choice.missing.length ? t("Belum ada kunci {method} untuk {names}, jadi belum bisa dienkripsi.", { method: methodName(method), names: choice.missing.join(", ") })
+            : choice.postQuantum ? t("Isi dan lampiran dienkripsi dengan {method} dan perlindungan post-quantum. Subjeknya tetap terbaca di jalan.", { method: methodName(method) })
             : t("Isi dan lampiran dienkripsi dengan {method}. Subjeknya tetap terbaca di jalan.", { method: methodName(method) })}</span>
           {noKeys && onKeys && <button className="btn-line" onClick={onKeys}>{t("Buka Pengaturan Enkripsi")}</button>}
           {noKeys && <button className="btn-line" onClick={toggleEncrypt}>{t("Matikan enkripsi")}</button>}

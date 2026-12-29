@@ -29,6 +29,7 @@ export function KeySettings({ backend }: { backend: Backend }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
+  const [quantum, setQuantum] = useState(false);
   const [always, setAlways] = useState(false);
   const file = useRef<HTMLInputElement>(null);
 
@@ -50,7 +51,7 @@ export function KeySettings({ backend }: { backend: Backend }) {
   }
 
   const create = () => run(async () => {
-    const key = await backend.cryptGenerate!(name, email);
+    const key = await backend.cryptGenerate!(name, email, quantum);
     await load();
     show({ kind: "backup", key });
     setNote(t("Kunci sudah dibuat. Simpan cadangannya sekarang: kalau kunci ini hilang, email yang dienkripsi untuknya tidak bisa dibuka lagi."));
@@ -89,7 +90,7 @@ export function KeySettings({ backend }: { backend: Backend }) {
       <div className="key-text">
         <b>{k.name || k.emails[0]}</b>
         <span>{k.emails.join(", ")}</span>
-        <small>{methodName(k.kind)}, {state(k)}{k.issuer && `, ${t("diterbitkan {issuer}", { issuer: k.issuer })}`}</small>
+        <small>{methodName(k.kind)}{k.postQuantum && " + post-quantum"}, {state(k)}{k.issuer && `, ${t("diterbitkan {issuer}", { issuer: k.issuer })}`}</small>
         <small className="key-id">{fingerprintLabel(k.id)}</small>
         {k.mine && !k.canEncrypt && !k.expired && !k.revoked && <small>{t("Hanya bisa untuk tanda tangan.")}</small>}
       </div>
@@ -140,6 +141,8 @@ export function KeySettings({ backend }: { backend: Backend }) {
         <form className="key-form" onSubmit={(e) => { e.preventDefault(); void create(); }}>
           <div className="setting-row"><label htmlFor="key-name">{t("Nama")}</label><input id="key-name" value={name} onChange={(e) => setName(e.target.value)} /></div>
           <div className="setting-row"><label htmlFor="key-email">{t("Alamat email")}</label><input id="key-email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></div>
+          <label className="cal-check"><input type="checkbox" checked={quantum} onChange={(e) => setQuantum(e.target.checked)} />{t("Tambah perlindungan post-quantum")}</label>
+          <p className="note">{t("Melindungi isi email dari komputer kuantum di masa depan, kalau semua penerima juga memakai kunci seperti ini. Aplikasi lain yang belum mendukungnya tetap bisa mengirim ke kunci Anda dengan cara biasa. Cadangan kunci ini belum bisa diimpor ke Thunderbird.")}</p>
           <div className="confirm-row"><button className="btn-dark inline" disabled={busy}>{t("Buat kunci")}</button><button type="button" className="btn-line" onClick={() => show(null)}>{t("Batal")}</button></div>
         </form>
       )}

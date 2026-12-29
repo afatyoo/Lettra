@@ -47,6 +47,8 @@ pub struct KeyInfo {
     pub expired: bool,
     pub can_encrypt: bool,
     pub can_sign: bool,
+    /// Email ke kunci ini tahan komputer kuantum.
+    pub post_quantum: bool,
 }
 
 pub fn pgp_info(k: &SignedPublicKey, mine: bool, now: DateTime<Utc>) -> KeyInfo {
@@ -56,6 +58,7 @@ pub fn pgp_info(k: &SignedPublicKey, mine: bool, now: DateTime<Utc>) -> KeyInfo 
         kind: Method::Pgp,
         can_encrypt: c.can_encrypt(now),
         can_sign: c.can_sign(now),
+        post_quantum: c.post_quantum(now),
         expired: c.expired(now),
         revoked: c.revoked,
         name: c.name,
@@ -83,6 +86,7 @@ pub fn smime_info(cert: &[u8], mine: bool, now: DateTime<Utc>) -> Result<KeyInfo
         expired: !live,
         can_encrypt: live && i.can_encrypt,
         can_sign: live && i.can_sign,
+        post_quantum: false,
     })
 }
 
@@ -407,6 +411,12 @@ impl Ring {
         pgp::public_from(&e.public)
     }
 
+    /// Kunci yang akan dipakai untuk alamat ini memakai post-quantum.
+    pub fn post_quantum_to(&self, email: &str) -> bool {
+        let now = Utc::now();
+        self.pgp_to(email).is_ok_and(|k| pgp::check(&k, now).post_quantum(now))
+    }
+
     pub fn smime_to(&self, email: &str) -> Result<Vec<u8>, String> {
         let e = self.pick(Method::Smime, email, |i| i.can_encrypt)?.ok_or_else(|| format!("Belum ada kunci untuk {email}"))?;
         smime::read_certs(e.public.as_bytes()).into_iter().next().ok_or_else(|| "Sertifikat tidak bisa dibaca".into())
@@ -432,7 +442,7 @@ mod tests {
     fn kunci_tersimpan_tersegel_dan_bisa_dicadangkan() {
         let dir = tempfile::tempdir().unwrap();
         let r = Ring::for_test(dir.path());
-        let k = pgp::generate("Sari", "sari@contoh.test").unwrap();
+        let k = pgp::generate("Sari", "sari@contoh.test", false).unwrap();
         let i = r.add_pgp_secret(&k).unwrap();
         assert!(i.mine && i.can_encrypt && i.can_sign);
         let raw = std::fs::read_to_string(dir.path().join("email-keys.json")).unwrap();
