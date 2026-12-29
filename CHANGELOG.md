@@ -4,6 +4,10 @@ Full notes and installers for each version are on the [releases page](https://gi
 
 ## Unreleased
 
+### New
+
+* Move the Settings window by its top, and drag any edge or corner to resize it. Lettra remembers the size and place. Double-click the top to put it back in the middle.
+
 ### Fixed
 
 * The Settings menu scrolls when it does not fit, so About can always be reached, and the window is a little taller.

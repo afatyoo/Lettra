@@ -326,9 +326,21 @@ input, textarea { font: inherit; color: inherit; }
 
 /* Dialog pengaturan */
 .overlay { position: fixed; inset: 0; z-index: 30; background: rgba(0, 0, 0, 0.35); display: grid; place-items: center; padding: 24px; }
-.dialog { width: min(720px, 100%); height: min(580px, 100%); background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 24px 70px rgba(0, 0, 0, 0.28); display: grid; grid-template-columns: 200px 1fr; grid-template-rows: minmax(0, 1fr); overflow: hidden; outline: 0; }
+.dialog { width: min(720px, 100%); height: min(580px, 100%); background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 24px 70px rgba(0, 0, 0, 0.28); position: relative; display: grid; grid-template-columns: 200px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); outline: 0; }
 .dialog-nav { background: var(--bg); border-right: 1px solid var(--border); padding: 18px 12px; overflow-y: auto; }
 .dialog-nav h2 { margin: 0 6px 14px; font-size: 15px; }
+/* Dialog Pengaturan digeser lewat bagian atasnya dan ditarik tepinya (movableDialog.ts).
+   Pegangannya menonjol keluar tepi, jadi isi dialog yang membulatkan sudutnya sendiri. */
+.dialog-nav { border-radius: 13px 0 0 13px; }
+.dialog-main { border-radius: 0 13px 13px 0; }
+.dialog-nav h2, .dialog-main > section > h3 { cursor: grab; user-select: none; }
+.dialog-edge { position: absolute; z-index: 2; }
+.dialog-edge.n, .dialog-edge.s { left: 0; right: 0; height: 9px; cursor: ns-resize; }
+.dialog-edge.e, .dialog-edge.w { top: 0; bottom: 0; width: 9px; cursor: ew-resize; }
+.dialog-edge.n { top: -6px; } .dialog-edge.s { bottom: -6px; } .dialog-edge.e { right: -6px; } .dialog-edge.w { left: -6px; }
+.dialog-edge.ne, .dialog-edge.nw, .dialog-edge.se, .dialog-edge.sw { z-index: 3; width: 18px; height: 18px; }
+.dialog-edge.ne { top: -6px; right: -6px; cursor: nesw-resize; } .dialog-edge.sw { bottom: -6px; left: -6px; cursor: nesw-resize; }
+.dialog-edge.nw { top: -6px; left: -6px; cursor: nwse-resize; } .dialog-edge.se { bottom: -6px; right: -6px; cursor: nwse-resize; }
 .dialog-main { position: relative; padding: 22px 28px; overflow-y: auto; }
 .dialog-main h3 { margin: 0 0 14px; font-size: 17px; }
 .dialog-close { position: absolute; top: 12px; right: 12px; }
@@ -343,7 +355,7 @@ input, textarea { font: inherit; color: inherit; }
 .confirm-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .confirm-row .note { flex: 1 0 100%; margin: 0; }
 .dialog-main .btn-line { width: auto; padding: 0 16px; }
-@media (max-width: 640px) { .dialog { grid-template-columns: 1fr; grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); } .dialog-nav { border-right: 0; border-bottom: 1px solid var(--border); } }
+@media (max-width: 640px) { .dialog-edge { display: none; } .dialog-nav h2, .dialog-main > section > h3 { cursor: default; } .dialog { grid-template-columns: 1fr; grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); } .dialog-nav { border-right: 0; border-bottom: 1px solid var(--border); border-radius: 13px 13px 0 0; } .dialog-main { border-radius: 0 0 13px 13px; } }
 
 /* Kontak */
 .contacts { display: flex; flex: 1; min-width: 0; }

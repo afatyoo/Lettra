@@ -6,6 +6,7 @@ import { DEFAULT_HOLD } from "./Composer";
 import { RuleEditor } from "./RuleEditor";
 import { formatBytes } from "./format";
 import { newSignatureId, parseLibrary, SIGNATURES_KEY, signatureText, type SignatureLibrary, type SignatureUse } from "./signatures";
+import { EDGES, useMovableDialog } from "./movableDialog";
 import { SignatureEditor } from "./SignatureEditor";
 import { TemplateSettings } from "./TemplateSettings";
 import { checkForUpdate, inDesktopApp, updatesFromRepo, type AvailableUpdate } from "../updater";
@@ -93,6 +94,9 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   const [quotas, setQuotas] = useState<QuotaInfo[] | null>(null);
   const [quotaError, setQuotaError] = useState("");
   const dialog = useRef<HTMLDivElement>(null);
+  const movable = useMovableDialog("lettra.settingsBox");
+  // Tarikan yang mulai di dalam dialog lalu dilepas di luar tidak boleh menutupnya.
+  const pressedInside = useRef(false);
   // Di jendela pendek, bagian yang sedang dibuka bisa berada di luar daftar yang terlihat.
   useEffect(() => { dialog.current?.querySelector(".dialog-nav [aria-selected=true]")?.scrollIntoView?.({ block: "nearest" }); }, [section]);
 
@@ -308,8 +312,12 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   );
 
   return (
-    <div className="overlay" data-testid="settings-overlay" onClick={onClose}>
-      <div ref={dialog} className="dialog" role="dialog" aria-modal="true" aria-label={t("Pengaturan")} tabIndex={-1} onClick={(e) => e.stopPropagation()}>
+    <div className="overlay" data-testid="settings-overlay" onPointerDown={(e) => { pressedInside.current = e.target !== e.currentTarget; }}
+      onClick={() => { if (!pressedInside.current) onClose(); pressedInside.current = false; }}>
+      <div ref={dialog} className="dialog" role="dialog" aria-modal="true" aria-label={t("Pengaturan")} tabIndex={-1}
+        style={movable.style} onPointerDown={movable.onPointerDown} onDoubleClick={movable.onDoubleClick}
+        onClick={(e) => { e.stopPropagation(); pressedInside.current = false; }}>
+        {EDGES.map((edge) => <div key={edge} className={`dialog-edge ${edge}`} aria-hidden="true" onPointerDown={(e) => { e.stopPropagation(); pressedInside.current = true; movable.startResize(e, edge); }} />)}
         <aside className="dialog-nav">
           <h2>{t("Pengaturan")}</h2>
           <div role="tablist" aria-orientation="vertical">
