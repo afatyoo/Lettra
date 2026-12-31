@@ -169,8 +169,8 @@ describe("Tasks", () => {
       fireEvent.click(screen.getByRole("button", { name: "Ya, hapus" }));
       await waitFor(() => expect(screen.queryByText(name)).toBeNull());
     }
-    expect(screen.getByRole("button", { name: "Menu Kerja" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Menu Rumah" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Menu Kerja" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Menu Rumah" })).toBeTruthy();
   });
 
   it("simpanan satu tugas berurutan: jawaban lama tidak menimpa teks baru", async () => {
