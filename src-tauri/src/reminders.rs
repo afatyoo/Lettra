@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 pub const FIRED_KEY: &str = "firedReminders";
 pub const CHECK_KEY: &str = "reminderCheck";
 pub const MAX_FIRED: usize = 500;
-/// Saat aplikasi baru dibuka, pengingat yang lewat lebih lama dari ini tidak dimunculkan lagi.
+/// Pengingat yang lewat lebih lama dari ini hanya dimunculkan bila acaranya belum selesai.
 pub const CATCH_UP_MINUTES: i64 = 10;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,7 +46,13 @@ pub fn due_alerts(
             if when <= last_check || when > now {
                 continue;
             }
-            let key = format!("{}|{}|{}", occ.event_id, occ.local_start, alert.id);
+            // Komputer baru bangun atau Lettra baru dibuka: acara yang sudah selesai tidak perlu diingatkan.
+            if when < now - Duration::minutes(CATCH_UP_MINUTES) && utc(&occ.end_utc).unwrap_or(start).max(start) <= now {
+                continue;
+            }
+            // Id pengingat sering tetap sama ("a1") walau waktunya diganti, jadi waktunya ikut di kunci.
+            let set = alert.absolute.clone().unwrap_or_else(|| alert.offset_seconds.to_string());
+            let key = format!("{}|{}|{}|{set}", occ.event_id, occ.local_start, alert.id);
             if fired.contains(&key) {
                 continue;
             }
@@ -54,6 +60,15 @@ pub fn due_alerts(
         }
     }
     out
+}
+
+/// Batas bawah pemeriksaan acara: sejak Lettra terakhir memeriksa, paling jauh sejauh pengingat terawal (7 hari).
+/// Tanpa catatan pemeriksaan (akun baru) atau jam komputer mundur, sama dengan `start_from`.
+pub fn catch_up_from(stored: Option<DateTime<Utc>>, now: DateTime<Utc>) -> DateTime<Utc> {
+    match stored {
+        Some(t) if t <= now => t.max(now - Duration::days(7)),
+        _ => start_from(None, now),
+    }
 }
 
 /// Batas bawah pemeriksaan: tidak lebih jauh dari `CATCH_UP_MINUTES` ke belakang.
@@ -203,15 +218,42 @@ mod tests {
         let o = [occ("e1", "2026-12-03T03:00:00Z", "2026-12-03T10:00:00")];
         let due = due_alerts(&o, &map("e1", vec![offset("a1", -900)]), at("2026-12-03T02:44:00Z"), at("2026-12-03T02:45:30Z"), &HashSet::new());
         assert_eq!(due.len(), 1);
-        assert_eq!(due[0].key, "e1|2026-12-03T10:00:00|a1");
+        assert_eq!(due[0].key, "e1|2026-12-03T10:00:00|a1|-900");
     }
 
     #[test]
     fn sudah_dimunculkan_tidak_muncul_lagi() {
         let o = [occ("e1", "2026-12-03T03:00:00Z", "2026-12-03T10:00:00")];
-        let fired = HashSet::from(["e1|2026-12-03T10:00:00|a1".to_string()]);
+        let fired = HashSet::from(["e1|2026-12-03T10:00:00|a1|-900".to_string()]);
         let due = due_alerts(&o, &map("e1", vec![offset("a1", -900)]), at("2026-12-03T02:44:00Z"), at("2026-12-03T02:46:00Z"), &fired);
         assert!(due.is_empty());
+    }
+
+    #[test]
+    fn pengingat_yang_waktunya_diganti_muncul_lagi() {
+        let o = [occ("e1", "2026-12-03T03:00:00Z", "2026-12-03T10:00:00")];
+        let fired = HashSet::from(["e1|2026-12-03T10:00:00|a1|-900".to_string()]);
+        let due = due_alerts(&o, &map("e1", vec![offset("a1", -300)]), at("2026-12-03T02:54:30Z"), at("2026-12-03T02:55:00Z"), &fired);
+        assert_eq!(due.len(), 1);
+    }
+
+    #[test]
+    fn sesudah_tidur_hanya_acara_yang_belum_selesai() {
+        let mut o = [occ("e1", "2026-12-03T03:00:00Z", "2026-12-03T10:00:00")];
+        o[0].end_utc = "2026-12-03T04:00:00Z".into();
+        let m = map("e1", vec![offset("a1", -3600)]);
+        let last = at("2026-12-02T10:00:00Z");
+        let due = |now: &str| due_alerts(&o, &m, last, at(now), &HashSet::new()).len();
+        assert_eq!((due("2026-12-03T02:40:00Z"), due("2026-12-03T03:30:00Z"), due("2026-12-03T04:00:00Z")), (1, 1, 0));
+    }
+
+    #[test]
+    fn acara_diperiksa_sejak_lettra_terakhir_berjalan() {
+        let now = at("2026-12-03T10:00:00Z");
+        assert_eq!(catch_up_from(Some(at("2026-12-03T06:00:00Z")), now), at("2026-12-03T06:00:00Z"));
+        assert_eq!(catch_up_from(Some(at("2026-10-01T00:00:00Z")), now), at("2026-11-26T10:00:00Z"));
+        assert_eq!(catch_up_from(None, now), at("2026-12-03T09:50:00Z"));
+        assert_eq!(catch_up_from(Some(at("2026-12-03T11:00:00Z")), now), at("2026-12-03T09:50:00Z"));
     }
 
     #[test]
@@ -238,17 +280,17 @@ mod tests {
         let o = [occ("e1", "2026-12-03T03:00:00Z", "2026-12-03T10:00:00")];
         let alerts = vec![offset("a1", -600), offset("a2", -300), Alert { id: "a3".into(), offset_seconds: 0, absolute: Some("2026-12-03T02:56:00Z".into()) }, offset("a4", -3600)];
         let due = due_alerts(&o, &map("e1", alerts), at("2026-12-03T02:49:00Z"), at("2026-12-03T02:57:00Z"), &HashSet::new());
-        let ids: Vec<&str> = due.iter().map(|d| d.key.rsplit('|').next().unwrap()).collect();
+        let ids: Vec<&str> = due.iter().map(|d| d.key.rsplit('|').nth(1).unwrap()).collect();
         assert_eq!(ids, ["a1", "a2", "a3"]);
     }
 
     #[test]
     fn kemunculan_berulang_punya_kunci_sendiri() {
         let o = [occ("e1", "2026-12-03T03:00:00Z", "2026-12-03T10:00:00"), occ("e1", "2026-12-10T03:00:00Z", "2026-12-10T10:00:00")];
-        let fired = HashSet::from(["e1|2026-12-03T10:00:00|a1".to_string()]);
+        let fired = HashSet::from(["e1|2026-12-03T10:00:00|a1|-900".to_string()]);
         let due = due_alerts(&o, &map("e1", vec![offset("a1", -900)]), at("2026-12-10T02:40:00Z"), at("2026-12-10T02:46:00Z"), &fired);
         assert_eq!(due.len(), 1);
-        assert_eq!(due[0].key, "e1|2026-12-10T10:00:00|a1");
+        assert_eq!(due[0].key, "e1|2026-12-10T10:00:00|a1|-900");
     }
 
     #[test]

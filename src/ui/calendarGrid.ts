@@ -88,6 +88,22 @@ export function dayRangeUtc(date: Date): { from: string; to: string } {
   return { from: start.toISOString(), to: end.toISOString() };
 }
 
+/** Tanggal lokal ("YYYY-MM-DD") yang dilewati acara. Akhirnya eksklusif, dan dipotong ke rentang yang dimuat. */
+export function daysOf(startUtc: string, endUtc: string, range: { from: string; to: string }): string[] {
+  const start = new Date(startUtc);
+  // Rentang baru belum dimuat: acara lama tetap di harinya sendiri.
+  if (Date.parse(endUtc) <= Date.parse(range.from) || start.getTime() >= Date.parse(range.to)) return [toDateInput(start)];
+  const end = Math.min(Date.parse(endUtc), Date.parse(range.to));
+  const first = new Date(Math.max(start.getTime(), Date.parse(range.from)));
+  const out: string[] = [];
+  let day = new Date(first.getFullYear(), first.getMonth(), first.getDate());
+  do {
+    out.push(toDateInput(day));
+    day = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
+  } while (day.getTime() < end);
+  return out;
+}
+
 export type Timed = { startUtc: string; endUtc: string; allDay: boolean };
 export type Placed<T> = { item: T; top: number; height: number; column: number; columns: number };
 

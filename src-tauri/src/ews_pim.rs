@@ -36,17 +36,20 @@ fn phone_label(key: &str) -> Option<String> {
     }
 }
 
+/// Isi `EmailAddresses` atau `PhoneNumbers`: kunci dan nilainya, tanpa yang kosong.
+fn entries(n: &Node, field: &str) -> Vec<(String, String)> {
+    let value = |e: &Node| e.text.trim().trim_start_matches("SMTP:").trim_start_matches("smtp:").to_string();
+    n.child(field).map(|c| c.all("Entry").map(|e| (e.attr("Key").unwrap_or_default().to_string(), value(e))).filter(|(_, v)| !v.is_empty()).collect()).unwrap_or_default()
+}
+
 pub fn contact_of(n: &Node, book: &str) -> Option<Contact> {
     let id = n.child("ItemId")?.attr("Id")?.to_string();
-    let entries = |field: &str| -> Vec<(String, String)> {
-        n.child(field).map(|c| c.all("Entry").map(|e| (e.attr("Key").unwrap_or_default().to_string(), e.text.trim().to_string())).filter(|(_, v)| !v.is_empty()).collect()).unwrap_or_default()
-    };
-    let mut emails: Vec<(String, String)> = entries("EmailAddresses");
+    let mut emails: Vec<(String, String)> = entries(n, "EmailAddresses");
     emails.sort();
-    let emails: Vec<Labeled> = emails.into_iter().map(|(_, v)| Labeled { value: v.trim_start_matches("SMTP:").trim_start_matches("smtp:").to_string(), label: None }).collect();
+    let emails: Vec<Labeled> = emails.into_iter().map(|(_, v)| Labeled { value: v, label: None }).collect();
     // Anggota grup Exchange berupa alamat email, jadi uid kontak dibuat dari email pertamanya.
     let uid = emails.first().map(|e| member_uid(&e.value)).unwrap_or_else(|| id.clone());
-    let phones = entries("PhoneNumbers").into_iter().map(|(k, v)| Labeled { value: v, label: phone_label(&k) }).collect();
+    let phones = entries(n, "PhoneNumbers").into_iter().map(|(k, v)| Labeled { value: v, label: phone_label(&k) }).collect();
     let mut name = n.text_of("DisplayName");
     if name.is_empty() {
         name = n.text_of("FileAs");
@@ -176,8 +179,8 @@ fn duration_text(minutes: i64, all_day: bool) -> String {
     }
 }
 
-/// Waktu dinding dan zonanya untuk satu saat UTC. Zona selalu disertakan: tanpa zona, kalender
-/// menganggap waktunya UTC. Cadangannya UTC, juga untuk jam ganda saat DST berakhir.
+/// Waktu dinding dan zonanya untuk satu saat UTC. Zona selalu disertakan: tanpa zona, waktunya
+/// ikut bergeser bila zona komputer berubah. Cadangannya UTC, juga untuk jam ganda saat DST berakhir.
 fn wall_time(utc: chrono::DateTime<Utc>, zone: Option<chrono_tz::Tz>) -> (NaiveDateTime, String) {
     if let Some(tz) = zone {
         let local = utc.with_timezone(&tz).naive_local();
@@ -447,11 +450,11 @@ fn relative_days(by_day: &[String]) -> String {
 fn is_lossy(rule: &crate::calendar::Rule, start: NaiveDateTime) -> bool {
     use chrono::Datelike;
     if !matches!(rule.frequency.as_str(), "monthly" | "yearly") {
-        return false;
+        return rule.frequency == "daily" && !rule.by_day.is_empty();
     }
     match rule.nth {
         Some(k) if !rule.by_day.is_empty() => !(matches!(k, 1..=4) || k == -1) || exact_relative_days(&rule.by_day).is_none(),
-        _ => start.day() > 28,
+        _ => start.day() > 28 || (rule.frequency == "monthly" && !rule.by_day.is_empty()),
     }
 }
 
@@ -794,12 +797,140 @@ async fn erase(ews: &Ews, target: &str, cancel: Option<&str>) -> Result<(), Erro
     }
 }
 
-async fn save_contact(ews: &Ews, input: &ContactInput) -> Result<(), Error> {
+fn contact_field(field: &str, change: Option<&str>) -> String {
+    match change {
+        Some(inner) => format!(r#"<t:SetItemField>{field}<t:Contact>{inner}</t:Contact></t:SetItemField>"#),
+        None => format!("<t:DeleteItemField>{field}</t:DeleteItemField>"),
+    }
+}
+
+fn plain_field(uri: &str, tag: &str, value: &str) -> String {
+    let inner = format!("<t:{tag}>{}</t:{tag}>", esc(value));
+    contact_field(&format!(r#"<t:FieldURI FieldURI="{uri}"/>"#), (!value.is_empty()).then_some(inner.as_str()))
+}
+
+/// Pasangkan perubahan baris dengan kunci entri di server. Nilai None berarti entrinya dihapus.
+/// `fits`: kunci lama masih cocok untuk isi barunya. `free`: kunci kosong untuk satu baris.
+fn entry_changes(
+    server: Vec<(String, String)>,
+    (gone, fresh): crate::contacts::RowChanges,
+    fits: impl Fn(&str, &Labeled) -> bool,
+    free: impl Fn(&Labeled, &[&str]) -> Option<&'static str>,
+) -> Result<std::collections::BTreeMap<String, Option<String>>, Error> {
+    let mut left = server;
+    let mut out = std::collections::BTreeMap::new();
+    let mut put: Vec<(Option<String>, Labeled)> = Vec::new();
+    for (old, next) in gone {
+        let key = left.iter().position(|(_, v)| v == old.value.trim()).map(|i| left.remove(i).0);
+        let Some(new) = next else {
+            if let Some(k) = key {
+                out.insert(k, None);
+            }
+            continue;
+        };
+        match key {
+            Some(k) if fits(&k, &new) => put.push((Some(k), new)),
+            Some(k) => {
+                out.insert(k, None);
+                put.push((None, new));
+            }
+            None => put.push((None, new)),
+        }
+    }
+    put.extend(fresh.into_iter().map(|row| (None, row)));
+    let mut used: Vec<String> = left.iter().map(|(k, _)| k.clone()).chain(put.iter().filter_map(|(k, _)| k.clone())).collect();
+    for (key, row) in put {
+        let value = row.value.trim();
+        // Sudah ada di server, misalnya dari percobaan sebelumnya.
+        if left.iter().any(|(_, v)| v == value) {
+            if let Some(k) = key {
+                out.insert(k, None);
+            }
+            continue;
+        }
+        let key = match key {
+            Some(k) => k,
+            None => {
+                let taken: Vec<&str> = used.iter().map(String::as_str).collect();
+                free(&row, &taken).map(str::to_string).ok_or_else(|| Error::Rejected(format!("Exchange tidak punya tempat lagi di kontak ini untuk {value}")))?
+            }
+        };
+        used.push(key.clone());
+        out.insert(key, Some(value.to_string()));
+    }
+    Ok(out)
+}
+
+/// Isi `Updates` untuk kontak lama: hanya yang diubah pengguna. `server` adalah kontak di Exchange sekarang.
+/// Tanpa `before` (antrean versi lama) yang tidak ada di isian dibiarkan.
+fn contact_updates(server: &Node, before: Option<&Contact>, input: &ContactInput) -> Result<String, Error> {
+    let guess = || {
+        let mut c = contact_of(server, "").unwrap_or_default();
+        c.emails.retain(|a| input.emails.iter().any(|b| crate::contacts::same_row(a, b)));
+        c.phones.retain(|a| input.phones.iter().any(|b| crate::contacts::same_row(a, b)));
+        if input.name.trim().is_empty() {
+            c.name = String::new();
+        }
+        if input.organization.trim().is_empty() {
+            c.organization = String::new();
+        }
+        c
+    };
+    let before = before.cloned().unwrap_or_else(guess);
+    let mut u = String::new();
+    let name = input.name.trim();
+    if name != before.name.trim() {
+        u.push_str(&plain_field("contacts:FileAs", "FileAs", name));
+        u.push_str(&plain_field("contacts:DisplayName", "DisplayName", name));
+    }
+    let organization = input.organization.trim();
+    if organization != before.organization.trim() {
+        u.push_str(&plain_field("contacts:CompanyName", "CompanyName", organization));
+    }
+    let emails = entry_changes(
+        entries(server, "EmailAddresses"),
+        crate::contacts::row_changes(&before.emails, &input.emails),
+        |_, _| true,
+        |_, used| ["EmailAddress1", "EmailAddress2", "EmailAddress3"].into_iter().find(|k| !used.contains(k)),
+    )?;
+    let phones = entry_changes(
+        entries(server, "PhoneNumbers"),
+        crate::contacts::row_changes(&before.phones, &input.phones),
+        |key, row| crate::contacts::same_row(row, &Labeled { value: row.value.clone(), label: phone_label(key) }),
+        |row, used| phone_key(row.label.as_deref(), used),
+    )?;
+    for (uri, list, changes) in [("contacts:EmailAddress", "EmailAddresses", emails), ("contacts:PhoneNumber", "PhoneNumbers", phones)] {
+        for (key, value) in changes {
+            let inner = value.map(|v| format!(r#"<t:{list}><t:Entry Key="{key}">{}</t:Entry></t:{list}>"#, esc(&v)));
+            u.push_str(&contact_field(&format!(r#"<t:IndexedFieldURI FieldURI="{uri}" FieldIndex="{key}"/>"#), inner.as_deref()));
+        }
+    }
+    Ok(u)
+}
+
+/// Ubah kontak lama di tempatnya, supaya foto, alamat, ulang tahun, dan isi lain yang tidak ditampilkan Lettra tetap ada.
+async fn update_contact(ews: &Ews, id: &str, before: Option<&Contact>, input: &ContactInput) -> Result<(), Error> {
+    let target = format!(r#"<t:ItemId Id="{}"/>"#, esc(id));
+    let root = ews.tree(&format!(r#"<m:GetItem><m:ItemShape><t:BaseShape>AllProperties</t:BaseShape></m:ItemShape><m:ItemIds>{target}</m:ItemIds></m:GetItem>"#)).await?;
+    let server = root.find("Contact").ok_or_else(|| Error::Rejected("Kontak ini tidak bisa dibaca".into()))?;
+    let u = contact_updates(server, before, input)?;
+    if u.is_empty() {
+        return Ok(());
+    }
+    let body = format!(r#"<m:UpdateItem ConflictResolution="AlwaysOverwrite"><m:ItemChanges><t:ItemChange>{target}<t:Updates>{u}</t:Updates></t:ItemChange></m:ItemChanges></m:UpdateItem>"#);
+    ews.tree(&body).await.map(|_| ())
+}
+
+async fn save_contact(ews: &Ews, input: &ContactInput, before: Option<&Contact>) -> Result<(), Error> {
+    let old = input.id.as_deref().filter(|i| !i.is_empty() && !i.starts_with("local-"));
+    if let (Some(id), false) = (old, input.is_group()) {
+        return update_contact(ews, id, before, input).await;
+    }
     let item = if input.kind == "group" { group_xml(input) } else { contact_xml(input) };
     let body = format!(r#"<m:CreateItem><m:SavedItemFolderId><t:DistinguishedFolderId Id="contacts"/></m:SavedItemFolderId><m:Items>{item}</m:Items></m:CreateItem>"#);
     ews.tree(&body).await?;
-    // Ubah = buat yang baru dulu, baru hapus yang lama (tidak ada data hilang bila gagal di tengah).
-    if let Some(old) = input.id.as_deref().filter(|i| !i.is_empty() && !i.starts_with("local-")) {
+    // Grup: buat yang baru dulu, baru hapus yang lama (tidak ada data hilang bila gagal di tengah).
+    if let Some(old) = old {
         delete(ews, old, None).await?;
     }
     Ok(())
@@ -811,7 +942,8 @@ pub async fn execute(ews: &Ews, op: &crate::store::Op) -> Result<(), Error> {
     match op.kind.as_str() {
         "contact_save" => {
             let input: ContactInput = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
-            save_contact(ews, &input).await
+            let before = serde_json::from_value::<Contact>(op.payload["before"].clone()).ok();
+            save_contact(ews, &input, before.as_ref()).await
         }
         "contact_delete" => delete(ews, id, None).await,
         "event_save" => {
@@ -1238,6 +1370,45 @@ mod tests {
         assert!(x.contains("<t:DisplayName>A&lt;B</t:DisplayName>"));
         assert!(x.contains(r#"Key="EmailAddress1">a@x.test"#));
         assert!(x.contains(r#"Key="BusinessPhone">1"#) && x.contains(r#"Key="BusinessPhone2">2"#));
+    }
+
+    #[test]
+    fn kontak_lama_hanya_diubah_di_bagian_yang_disunting() {
+        let xml = r#"<R><t:Contact xmlns:t="t"><t:ItemId Id="C1"/><t:FileAs>Santoso, Budi</t:FileAs><t:DisplayName>Budi</t:DisplayName><t:CompanyName>Contoh</t:CompanyName><t:EmailAddresses><t:Entry Key="EmailAddress1">SMTP:a@x.test</t:Entry><t:Entry Key="EmailAddress3">c@x.test</t:Entry></t:EmailAddresses><t:PhoneNumbers><t:Entry Key="BusinessFax">021</t:Entry><t:Entry Key="MobilePhone">0812</t:Entry></t:PhoneNumbers></t:Contact></R>"#;
+        let root = parse_tree(xml);
+        let server = root.find("Contact").unwrap();
+        let before = contact_of(server, "B").unwrap();
+        let same = ContactInput { id: Some("C1".into()), name: before.name.clone(), emails: before.emails.clone(), phones: before.phones.clone(), organization: before.organization.clone(), kind: "individual".into(), members: vec![] };
+        let row = |v: &str, l: Option<&str>| Labeled { value: v.into(), label: l.map(str::to_string) };
+        let run = |i: &ContactInput| contact_updates(server, Some(&before), i).unwrap();
+        assert_eq!(run(&same), "");
+
+        // Nomor diganti: tetap di kunci faksnya, tidak menyentuh yang lain.
+        let mut i = same.clone();
+        i.phones[0].value = "022".into();
+        assert_eq!(run(&i), r#"<t:SetItemField><t:IndexedFieldURI FieldURI="contacts:PhoneNumber" FieldIndex="BusinessFax"/><t:Contact><t:PhoneNumbers><t:Entry Key="BusinessFax">022</t:Entry></t:PhoneNumbers></t:Contact></t:SetItemField>"#);
+
+        // Label diganti: pindah kunci.
+        let mut i = same.clone();
+        i.phones[1].label = Some("private".into());
+        let u = run(&i);
+        assert!(u.contains(r#"<t:DeleteItemField><t:IndexedFieldURI FieldURI="contacts:PhoneNumber" FieldIndex="MobilePhone"/></t:DeleteItemField>"#) && u.contains(r#"<t:Entry Key="HomePhone">0812<"#), "{u}");
+
+        // Email ditambah mengisi kunci kosong, email dihapus mengosongkan kuncinya saja.
+        let mut i = same.clone();
+        i.emails.push(row("b@x.test", Some("work")));
+        assert!(run(&i).contains(r#"<t:Entry Key="EmailAddress2">b@x.test<"#) && !run(&i).contains("EmailAddress1"));
+        i.emails.push(row("d@x.test", None));
+        assert!(contact_updates(server, Some(&before), &i).is_err(), "tidak ada tempat keempat");
+        let mut i = same.clone();
+        i.emails.remove(0);
+        i.organization = String::new();
+        assert_eq!(run(&i), r#"<t:DeleteItemField><t:FieldURI FieldURI="contacts:CompanyName"/></t:DeleteItemField><t:DeleteItemField><t:IndexedFieldURI FieldURI="contacts:EmailAddress" FieldIndex="EmailAddress1"/></t:DeleteItemField>"#);
+
+        // Antrean versi lama tanpa keadaan semula: hanya menambah, tidak pernah menghapus.
+        let i = ContactInput { id: Some("C1".into()), name: "Budi S".into(), emails: vec![row("b@x.test", None)], kind: "individual".into(), ..Default::default() };
+        let u = contact_updates(server, None, &i).unwrap();
+        assert!(u.contains("<t:DisplayName>Budi S<") && u.contains("EmailAddress2") && !u.contains("DeleteItemField"), "{u}");
     }
 
     #[test]

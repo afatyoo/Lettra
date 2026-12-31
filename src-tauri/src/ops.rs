@@ -611,7 +611,8 @@ pub async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
         "contact_save" => {
             let input: crate::contacts::ContactInput = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
             let account = s.account_for(crate::jmap::CONTACTS).unwrap_or(&s.account_id).to_string();
-            crate::contacts::save(s, store, &account, &input).await?;
+            let before = serde_json::from_value::<crate::contacts::Contact>(op.payload["before"].clone()).ok();
+            crate::contacts::save(s, store, &account, &input, before.as_ref()).await?;
             drop_temp(store, &op.payload)
         }
         "contact_delete" => {

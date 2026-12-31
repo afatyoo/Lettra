@@ -1,7 +1,7 @@
 //! Kalender dan acara (JSCalendar) dari server, disimpan di cache lokal.
 
 use crate::jmap::{Error, Session, CALENDARS};
-use crate::recurrence::{parse_duration, parse_local};
+use crate::recurrence::{parse_duration, parse_local, read_duration};
 use crate::store::Store;
 use chrono::Duration;
 use serde::{Deserialize, Serialize};
@@ -278,7 +278,7 @@ fn organizer_of(v: &Value, participants: &[Participant]) -> String {
 }
 
 pub fn parse_alerts(v: &Value, duration: &str) -> Vec<Alert> {
-    let length = parse_duration(duration).map(|d| d.num_seconds()).unwrap_or(0);
+    let length = read_duration(duration).map(|d| d.num_seconds()).unwrap_or(0);
     let mut out: Vec<Alert> = Vec::new();
     for (id, a) in v["alerts"].as_object().into_iter().flatten() {
         let t = &a["trigger"];
@@ -307,12 +307,7 @@ fn signed_duration(s: &str) -> Option<i64> {
         Some(r) => (true, r),
         None => (false, t.strip_prefix('+').unwrap_or(t)),
     };
-    // parse_duration menolak nol; "PT0S" sah untuk pengingat saat mulai.
-    let secs = if rest.eq_ignore_ascii_case("PT0S") || rest.eq_ignore_ascii_case("PT0M") || rest.eq_ignore_ascii_case("P0D") {
-        0
-    } else {
-        parse_duration(rest)?.num_seconds()
-    };
+    let secs = read_duration(rest)?.num_seconds();
     Some(if neg { -secs } else { secs })
 }
 
@@ -686,6 +681,11 @@ pub fn build_patch(input: &EventInput) -> Value {
         }
         if input.location_changed && input.location.trim().is_empty() {
             m.insert("locations".into(), Value::Null);
+        }
+        // Tempat yang tidak diubah bisa punya koordinat, tautan, atau tempat lain yang tidak dikenal Lettra.
+        // Antrean versi lama tidak punya penanda apa pun, jadi tempatnya tetap dikirim.
+        if !input.location_changed && input.alert_changed.is_some() {
+            m.remove("locations");
         }
         if input.alert_changed == Some(false) {
             m.remove("alerts");
@@ -1289,6 +1289,25 @@ mod tests {
         // change_key dikosongkan: isi cache bukan lagi versi server.
         assert_eq!((e.description_loaded, e.series_part, e.change_key.as_str()), (Some(false), true, ""));
         assert_eq!(serde_json::from_value::<Event>(json!({ "id": "a", "calendarId": "b", "title": "", "start": "", "duration": "", "allDay": false })).unwrap().description_loaded, None);
+    }
+
+    #[test]
+    fn tempat_yang_tidak_diubah_tidak_ditulis_ulang() {
+        let place = |extra: Value| {
+            let mut v = json!({ "location": "Ruang 2" });
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            build_patch(&ubahan(v))["locations"]["l1"]["name"].as_str().map(str::to_string)
+        };
+        assert_eq!(place(json!({ "locationChanged": false, "alertChanged": false })), None);
+        assert_eq!(place(json!({ "locationChanged": true, "alertChanged": false })).as_deref(), Some("Ruang 2"));
+        // Antrean versi lama tanpa penanda.
+        assert_eq!(place(json!({})).as_deref(), Some("Ruang 2"));
+    }
+
+    #[test]
+    fn pengingat_dalam_minggu_dan_detik_terbaca() {
+        let v = json!({ "alerts": { "a": { "trigger": { "offset": "-P1W" } }, "b": { "trigger": { "offset": "PT30S", "relativeTo": "end" } }, "c": { "trigger": { "offset": "PT0S" } } } });
+        assert_eq!(parse_alerts(&v, "PT0S").iter().map(|a| a.offset_seconds).collect::<Vec<_>>(), [-604_800, 30, 0]);
     }
 
     #[test]

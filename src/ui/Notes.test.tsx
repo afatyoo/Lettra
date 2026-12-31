@@ -7,6 +7,9 @@ import en from "../locales/en-notes";
 import { Notes } from "./Notes";
 import { htmlToText, NOTE_MAX_BYTES } from "./noteEditor";
 
+const tauri = vi.hoisted(() => ({ value: false, invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke, isTauri: () => tauri.value }));
+
 const PNG = "iVBORw0KGgo=";
 
 function note(uid: string, html: string, extra: Partial<Note> = {}): Note {
@@ -423,6 +426,21 @@ describe("editor", () => {
     fireEvent.paste(body(), { clipboardData: { files: [], getData: (k: string) => (k === "text/html" ? `<p onclick="x()">aman<img src="https://x.test/a.gif"><script>x()</script></p>` : "aman") } });
     expect(body().textContent).toContain("aman");
     expect(body().innerHTML).not.toMatch(/onclick|script|x\.test/);
+  });
+
+  it("lampiran di aplikasi disimpan ke Unduhan dan lokasinya ditampilkan", async () => {
+    tauri.value = true;
+    tauri.invoke.mockResolvedValue("/Unduhan/a.csv");
+    try {
+      await show(server(samples()));
+      await open("Rapat");
+      fireEvent.click(screen.getByLabelText("Unduh a.csv"));
+      await tick();
+      expect(tauri.invoke).toHaveBeenCalledWith("save_file", { name: "a.csv", dataBase64: "YQ==" });
+      expect(screen.getByText("Disimpan di /Unduhan/a.csv")).toBeTruthy();
+    } finally {
+      tauri.value = false;
+    }
   });
 
   it("lampiran: tampil dengan ukuran, bisa dihapus, batas 25 MB", async () => {

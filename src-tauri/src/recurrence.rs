@@ -6,10 +6,10 @@ use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime
 use chrono_tz::Tz;
 use std::collections::HashSet;
 
-/// Batas aman jumlah kemunculan yang dibuat sekali panggil.
-pub const MAX_OCCURRENCES: usize = 2000;
+/// Batas aman jumlah kemunculan yang dibuat sekali panggil: harian selama lebih dari 130 tahun.
+pub const MAX_OCCURRENCES: usize = 50_000;
 /// Batas perulangan langkah pencarian, supaya tidak berputar tanpa akhir.
-const MAX_STEPS: i64 = 5000;
+const MAX_STEPS: i64 = 100_000;
 
 /// "YYYY-MM-DDTHH:MM:SS" (boleh berakhiran Z) menjadi waktu lokal.
 pub fn parse_local(s: &str) -> Option<NaiveDateTime> {
@@ -20,44 +20,42 @@ pub fn format_local(t: NaiveDateTime) -> String {
     t.format("%Y-%m-%dT%H:%M:%S").to_string()
 }
 
-/// ISO 8601 sederhana: PnD, PTnH, PTnM, dan gabungannya. Harus lebih dari nol.
-pub fn parse_duration(s: &str) -> Option<Duration> {
-    let rest = s.trim().strip_prefix('P')?;
-    if rest.is_empty() {
+/// Lama paling panjang yang dipahami, supaya angka rusak tidak meluap saat dijumlahkan ke tanggal.
+const MAX_DURATION_SECONDS: i64 = 100 * 366 * 86_400;
+
+/// Durasi ISO 8601 dari server atau berkas: minggu, hari, jam, menit, detik, dan nol.
+pub fn read_duration(s: &str) -> Option<Duration> {
+    let text = s.trim().to_ascii_uppercase();
+    let rest = text.strip_prefix('P')?;
+    let (date, time) = rest.split_once('T').unwrap_or((rest, ""));
+    if rest.is_empty() || rest.ends_with('T') {
         return None;
     }
-    let (date_part, time_part) = match rest.split_once('T') {
-        Some((d, t)) => (d, Some(t)),
-        None => (rest, None),
-    };
-    let mut minutes: i64 = 0;
-    let mut seen = false;
-    if !date_part.is_empty() {
-        let days: i64 = date_part.strip_suffix('D')?.parse().ok()?;
-        minutes += days * 24 * 60;
-        seen = true;
-    }
-    if let Some(time) = time_part {
-        if time.is_empty() {
+    let date_units: [(char, i64); 2] = [('W', 604_800), ('D', 86_400)];
+    let time_units: [(char, i64); 3] = [('H', 3_600), ('M', 60), ('S', 1)];
+    let mut total: i64 = 0;
+    for (part, units) in [(date, &date_units[..]), (time, &time_units[..])] {
+        let mut left = part;
+        for (unit, seconds) in units {
+            let Some((number, after)) = left.split_once(*unit) else { continue };
+            // Pecahan hanya sah untuk detik, dan tidak berarti di kalender.
+            let number = if *unit == 'S' { number.split('.').next().unwrap_or(number) } else { number };
+            if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            total = total.checked_add(number.parse::<i64>().ok()?.checked_mul(*seconds)?)?;
+            left = after;
+        }
+        if !left.is_empty() {
             return None;
         }
-        let mut rem = time;
-        if let Some(index) = rem.find('H') {
-            let hours: i64 = rem[..index].parse().ok()?;
-            minutes += hours * 60;
-            seen = true;
-            rem = &rem[index + 1..];
-        }
-        if !rem.is_empty() {
-            let mins: i64 = rem.strip_suffix('M')?.parse().ok()?;
-            minutes += mins;
-            seen = true;
-        }
     }
-    if !seen || minutes <= 0 {
-        return None;
-    }
-    Some(Duration::minutes(minutes))
+    (total <= MAX_DURATION_SECONDS).then(|| Duration::seconds(total))
+}
+
+/// Durasi dari isian form: harus lebih dari nol.
+pub fn parse_duration(s: &str) -> Option<Duration> {
+    read_duration(s).filter(|d| *d > Duration::zero())
 }
 
 /// Waktu lokal menjadi UTC. Waktu ambigu memakai yang paling awal, waktu yang
@@ -107,21 +105,16 @@ fn weekday_from_code(code: &str) -> Option<Weekday> {
 
 fn add_months(start: NaiveDateTime, months: i64) -> Option<NaiveDateTime> {
     let total = start.year() as i64 * 12 + start.month0() as i64 + months;
-    let year = total.div_euclid(12) as i32;
+    let year = i32::try_from(total.div_euclid(12)).ok()?;
     let month = total.rem_euclid(12) as u32 + 1;
     NaiveDate::from_ymd_opt(year, month, start.day())?.and_hms_opt(start.hour(), start.minute(), start.second())
-}
-
-fn add_years(start: NaiveDateTime, years: i64) -> Option<NaiveDateTime> {
-    NaiveDate::from_ymd_opt(start.year() + years as i32, start.month(), start.day())?
-        .and_hms_opt(start.hour(), start.minute(), start.second())
 }
 
 fn with_time_of(day: NaiveDate, like: NaiveDateTime) -> NaiveDateTime {
     day.and_hms_opt(like.hour(), like.minute(), like.second()).unwrap_or(like)
 }
 
-/// Kemunculan ke-n (n = -1 terakhir) dari hari-hari `wds` dalam bulan yang memuat `first` (tanggal 1).
+/// Kemunculan ke-n (n = -1 terakhir, -2 kedua dari akhir) dari hari-hari `wds` dalam bulan yang memuat `first` (tanggal 1).
 fn nth_weekday(first: NaiveDate, wds: &[Weekday], n: i32) -> Option<NaiveDate> {
     let days: Vec<NaiveDate> = (0..31)
         .map_while(|i| Some(first + Duration::days(i)).filter(|d| d.month() == first.month()))
@@ -130,96 +123,80 @@ fn nth_weekday(first: NaiveDate, wds: &[Weekday], n: i32) -> Option<NaiveDate> {
     if n > 0 {
         days.get(n as usize - 1).copied()
     } else {
-        days.last().copied()
+        days.len().checked_sub(n.min(-1).unsigned_abs() as usize).and_then(|i| days.get(i)).copied()
     }
 }
 
-/// Kumpulkan waktu lokal semua kemunculan satu aturan.
-fn collect_rule(rule: &Rule, start: NaiveDateTime, out: &mut Vec<NaiveDateTime>) {
+/// Kumpulkan waktu lokal kemunculan satu aturan sejak `start` sampai `last` (termasuk).
+pub(crate) fn collect_rule(rule: &Rule, start: NaiveDateTime, last: NaiveDateTime, out: &mut Vec<NaiveDateTime>) {
     let interval = rule.interval.max(1) as i64;
-    let until = rule.until.as_deref().and_then(parse_local);
+    let last = rule.until.as_deref().and_then(parse_local).map_or(last, |u| u.min(last));
     let count = rule.count.filter(|c| *c > 0);
     let by_day: Vec<Weekday> = rule.by_day.iter().filter_map(|c| weekday_from_code(c)).collect();
     let mut pushed: u32 = 0;
-    let mut step: i64 = 0;
-    let mut produced_any = false;
 
-    while step <= MAX_STEPS {
-        if out.len() >= MAX_OCCURRENCES {
-            return;
-        }
+    for step in 0..=MAX_STEPS {
         let mut candidates: Vec<NaiveDateTime> = Vec::new();
+        // Tanggal di luar jangkauan kalender berarti aturannya sudah habis.
         match rule.frequency.as_str() {
-            "daily" => candidates.push(start + Duration::days(step * interval)),
+            "daily" => {
+                let Some(day) = Duration::try_days(step * interval).and_then(|d| start.checked_add_signed(d)) else { return };
+                if day > last {
+                    return;
+                }
+                if by_day.is_empty() || by_day.contains(&day.weekday()) {
+                    candidates.push(day);
+                }
+            }
             "weekly" => {
+                let Some(same_day) = Duration::try_weeks(step * interval).and_then(|d| start.checked_add_signed(d)) else { return };
                 if by_day.is_empty() {
-                    candidates.push(start + Duration::weeks(step * interval));
+                    candidates.push(same_day);
                 } else {
-                    let offset = start.weekday().num_days_from_monday() as i64;
-                    let week_start = with_time_of(start.date() - Duration::days(offset), start);
-                    let base = week_start + Duration::weeks(step * interval);
-                    for day in &by_day {
-                        let candidate = base + Duration::days(day.num_days_from_monday() as i64);
-                        if candidate >= start {
-                            candidates.push(candidate);
-                        }
+                    let monday = same_day - Duration::days(start.weekday().num_days_from_monday() as i64);
+                    if monday > last {
+                        return;
                     }
+                    candidates.extend(by_day.iter().map(|day| monday + Duration::days(day.num_days_from_monday() as i64)));
                     candidates.sort();
                 }
             }
-            "monthly" | "yearly" if rule.nth.is_some() && !by_day.is_empty() => {
-                let months = if rule.frequency == "monthly" { step * interval } else { step * interval * 12 };
-                let first = add_months(with_time_of(start.date().with_day(1).unwrap(), start), months);
-                let n = rule.nth.unwrap_or(1);
-                if let Some(day) = first.and_then(|f| nth_weekday(f.date(), &by_day, n)) {
-                    candidates.push(with_time_of(day, start));
+            "monthly" | "yearly" => {
+                let monthly = rule.frequency == "monthly";
+                let months = step * interval * if monthly { 1 } else { 12 };
+                let Some(first) = start.with_day(1).and_then(|f| add_months(f, months)) else { return };
+                if first > last {
+                    return;
                 }
-            }
-            "monthly" => {
-                if let Some(c) = add_months(start, step * interval) {
-                    candidates.push(c);
-                }
-            }
-            "yearly" => {
-                if let Some(c) = add_years(start, step * interval) {
-                    candidates.push(c);
+                if let (Some(n), false) = (rule.nth, by_day.is_empty()) {
+                    candidates.extend(nth_weekday(first.date(), &by_day, n).map(|day| with_time_of(day, start)));
+                } else if monthly && !by_day.is_empty() {
+                    candidates.extend((0..31).map(|i| first + Duration::days(i)).filter(|d| d.month() == first.month() && by_day.contains(&d.weekday())));
+                } else {
+                    // Bulan atau tahun yang tidak punya tanggal itu dilewati.
+                    candidates.extend(first.with_day(start.day()));
                 }
             }
             _ => return,
         }
 
-        let mut hit_until = false;
         for candidate in candidates {
             if candidate < start {
                 continue;
             }
-            if let Some(limit) = until {
-                if candidate > limit {
-                    hit_until = true;
-                    break;
-                }
+            if candidate > last {
+                return;
             }
             out.push(candidate);
             pushed += 1;
-            produced_any = true;
-            if out.len() >= MAX_OCCURRENCES {
+            if out.len() >= MAX_OCCURRENCES || count.is_some_and(|max| pushed >= max) {
                 return;
             }
-            if let Some(max) = count {
-                if pushed >= max {
-                    return;
-                }
-            }
         }
-        if hit_until {
+        // Aturan yang tidak pernah cocok dengan tanggal mana pun tidak perlu dicari terus.
+        if pushed == 0 && step > 480 {
             return;
         }
-        // Bulan atau tahun yang tidak punya tanggal itu dilewati; berhenti kalau
-        // sudah bergerak lebih jauh dari batas atas yang masuk akal.
-        if !produced_any && step > 480 {
-            return;
-        }
-        step += 1;
     }
 }
 
@@ -246,7 +223,7 @@ pub(crate) fn one(event: &Event, patch: &serde_json::Value, original: NaiveDateT
     One {
         title: text("title").unwrap_or_else(|| event.title.clone()),
         start: patch["start"].as_str().and_then(parse_local).unwrap_or(original),
-        duration: text("duration").filter(|d| parse_duration(d).is_some()).unwrap_or_else(|| event.duration.clone()),
+        duration: text("duration").filter(|d| read_duration(d).is_some()).unwrap_or_else(|| event.duration.clone()),
         zone: if patch["timeZone"].is_null() { event.time_zone.clone() } else { text("timeZone") },
         all_day: patch["showWithoutTime"].as_bool().unwrap_or(event.all_day),
         location: location.map(str::to_string),
@@ -255,45 +232,53 @@ pub(crate) fn one(event: &Event, patch: &serde_json::Value, original: NaiveDateT
 
 /// Semua kemunculan sebuah acara yang beririsan dengan jendela `[from, to)`.
 pub fn expand(event: &Event, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Occurrence> {
-    let machine = if event.all_day { iana_time_zone::get_timezone().ok().and_then(|z| z.parse().ok()) } else { None };
+    let floating = event.time_zone.as_deref().and_then(|z| z.parse::<Tz>().ok()).is_none();
+    let machine = if event.all_day || floating { iana_time_zone::get_timezone().ok().and_then(|z| z.parse().ok()) } else { None };
     expand_in(event, from, to, machine)
 }
 
 /// `machine`: zona komputer. Acara seharian adalah tanggal, bukan saat: 24 Desember tetap 24 Desember di
-/// mana pun dilihat, jadi dihitung dari tengah malam setempat.
+/// mana pun dilihat, jadi dihitung dari tengah malam setempat. Acara tanpa zona (jam 9 pagi di mana pun) juga.
 pub(crate) fn expand_in(event: &Event, from: DateTime<Utc>, to: DateTime<Utc>, machine: Option<Tz>) -> Vec<Occurrence> {
     let Some(start_local) = parse_local(&event.start) else {
         return Vec::new();
     };
-    if parse_duration(&event.duration).is_none() {
+    let Some(usual) = read_duration(&event.duration) else {
         return Vec::new();
-    }
+    };
+    // Waktu lokal dibanding dengan jendela UTC, jadi dilonggarkan melebihi selisih zona mana pun.
+    let slack = Duration::days(2);
+    let last = to.naive_utc().checked_add_signed(slack).unwrap_or(NaiveDateTime::MAX);
 
     let mut locals: Vec<NaiveDateTime> = Vec::new();
     if event.rules.is_empty() {
         locals.push(start_local);
     } else {
         for rule in &event.rules {
-            collect_rule(rule, start_local, &mut locals);
+            collect_rule(rule, start_local, last, &mut locals);
         }
     }
-    // Kunci di luar aturan adalah kejadian tambahan (RDATE).
-    let known: HashSet<NaiveDateTime> = locals.iter().copied().collect();
-    let extra = event.overrides.as_object().into_iter().flatten().filter_map(|(k, _)| parse_local(k));
-    locals.extend(extra.filter(|k| !known.contains(k)).collect::<HashSet<_>>());
+    // Kunci di luar aturan adalah kejadian tambahan (RDATE), atau kejadian sesudah jendela yang bisa dipindah ke dalamnya.
+    let changed: HashSet<NaiveDateTime> = event.overrides.as_object().into_iter().flatten().filter_map(|(k, _)| parse_local(k)).collect();
+    let known: HashSet<NaiveDateTime> = locals.iter().copied().filter(|t| changed.contains(t)).collect();
+    locals.extend(changed.difference(&known));
 
     let excluded: HashSet<&str> = event.excluded.iter().map(String::as_str).collect();
     let recurring = !event.rules.is_empty() || locals.len() > 1;
     let mut out = Vec::new();
     for original in locals {
+        // Seri lama punya ribuan kejadian sebelum jendela ini.
+        if original + usual + slack < from.naive_utc() && !changed.contains(&original) {
+            continue;
+        }
         let key = format_local(original);
         if excluded.contains(key.as_str()) || event.overrides[&key]["excluded"].as_bool() == Some(true) {
             continue;
         }
         let one = one(event, &event.overrides[&key], original);
         let own = one.zone.as_deref().and_then(|name| name.parse::<Tz>().ok());
-        let tz = if one.all_day && one.start.time() == chrono::NaiveTime::MIN { machine.or(own) } else { own };
-        let Some(length) = parse_duration(&one.duration) else { continue };
+        let tz = if one.all_day && one.start.time() == chrono::NaiveTime::MIN { machine.or(own) } else { own.or(machine) };
+        let Some(length) = read_duration(&one.duration) else { continue };
         let begin = local_to_utc(tz, one.start);
         // Hari pergantian DST tidak tepat 24 jam.
         let end = if one.all_day { local_to_utc(tz, one.start + length) } else { begin + length };
@@ -327,6 +312,17 @@ mod tests {
 
     fn at(s: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    }
+
+    /// Tanpa zona komputer, supaya hasil uji sama di mesin mana pun.
+    fn expand(event: &Event, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Occurrence> {
+        expand_in(event, from, to, None)
+    }
+
+    fn dates(rule: &Rule, start: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        collect_rule(rule, parse_local(start).unwrap(), NaiveDateTime::MAX, &mut out);
+        out.iter().map(|t| t.format("%Y-%m-%d").to_string()).collect()
     }
 
     fn event(start: &str, duration: &str, tz: Option<&str>, rules: Vec<Rule>) -> Event {
@@ -546,20 +542,74 @@ mod tests {
 
         let floating = event("2026-12-03T00:00:00", "P2D", None, vec![]);
         let out = expand_in(&floating, at("2026-12-01T00:00:00Z"), at("2026-12-10T00:00:00Z"), Some(chrono_tz::Asia::Jakarta));
-        assert_eq!(out[0].start_utc, "2026-12-03T00:00:00Z");
-        assert_eq!(out[0].end_utc, "2026-12-05T00:00:00Z");
+        assert_eq!((out[0].start_utc.as_str(), out[0].end_utc.as_str()), ("2026-12-02T17:00:00Z", "2026-12-04T17:00:00Z"), "memakai zona komputer");
+    }
+
+    fn plain(frequency: &str) -> Rule {
+        Rule { frequency: frequency.into(), interval: 1, count: None, until: None, by_day: vec![], nth: None }
     }
 
     #[test]
-    fn batas_dua_ribu_kemunculan() {
-        let e = event(
-            "2000-01-01T09:00:00",
-            "PT1H",
-            None,
-            vec![Rule { frequency: "daily".into(), interval: 1, count: None, until: None, by_day: vec![], nth: None }],
-        );
-        let out = expand(&e, at("1999-01-01T00:00:00Z"), at("2100-01-01T00:00:00Z"));
-        assert_eq!(out.len(), MAX_OCCURRENCES);
+    fn seri_harian_yang_sudah_lama_tetap_tampil() {
+        let year = |rule: Rule| expand(&event("2000-01-01T09:00:00", "PT1H", None, vec![rule]), at("2026-01-01T00:00:00Z"), at("2027-01-01T00:00:00Z"));
+        let out = year(plain("daily"));
+        assert_eq!((out.len(), out[0].local_start.as_str(), out[364].local_start.as_str()), (365, "2026-01-01T09:00:00", "2026-12-31T09:00:00"));
+        // Hitungan dan batas akhir dihitung dari awal seri: 1 Januari 2026 adalah kejadian ke 9.498.
+        assert_eq!(year(Rule { count: Some(9_499), ..plain("daily") }).last().unwrap().local_start, "2026-01-02T09:00:00");
+        assert_eq!(year(Rule { until: Some("2026-01-03T09:00:00".into()), ..plain("daily") }).len(), 3);
+        // Batas aman tetap ada.
+        let e = event("1800-01-01T09:00:00", "PT1H", None, vec![plain("daily")]);
+        assert_eq!(expand(&e, at("1799-01-01T00:00:00Z"), at("2100-01-01T00:00:00Z")).len(), MAX_OCCURRENCES);
+    }
+
+    #[test]
+    fn kejadian_sesudah_jendela_yang_dimajukan_tetap_tampil() {
+        let mut e = event("2026-12-01T09:00:00", "PT1H", None, vec![plain("daily")]);
+        e.overrides = serde_json::json!({ "2027-02-01T09:00:00": { "start": "2026-12-03T15:00:00" }, "2027-02-02T09:00:00": { "excluded": true } });
+        let out = expand(&e, at("2026-12-03T00:00:00Z"), at("2026-12-04T00:00:00Z"));
+        assert_eq!(out.iter().map(|o| o.local_start.as_str()).collect::<Vec<_>>(), ["2026-12-03T09:00:00", "2027-02-01T09:00:00"]);
+    }
+
+    #[test]
+    fn harian_dengan_hari_tertentu_disaring() {
+        // 2026-12-03 adalah Kamis. Yang dilewati tidak memakai jatah hitungan.
+        let days: Vec<String> = ["mo", "tu", "we", "th", "fr"].map(String::from).to_vec();
+        let r = Rule { by_day: days, count: Some(4), ..plain("daily") };
+        assert_eq!(dates(&r, "2026-12-03T09:00:00"), ["2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08"]);
+        assert_eq!(dates(&Rule { interval: 2, ..r }, "2026-12-03T09:00:00"), ["2026-12-03", "2026-12-07", "2026-12-09", "2026-12-11"]);
+    }
+
+    #[test]
+    fn bulanan_dengan_hari_tanpa_urutan_berarti_setiap_hari_itu() {
+        let r = Rule { by_day: vec!["mo".into()], count: Some(5), ..plain("monthly") };
+        assert_eq!(dates(&r, "2026-12-14T09:00:00"), ["2026-12-14", "2026-12-21", "2026-12-28", "2027-01-04", "2027-01-11"]);
+        let r = Rule { by_day: vec!["fr".into()], count: Some(2), nth: Some(-2), ..plain("monthly") };
+        assert_eq!(dates(&r, "2026-12-01T09:00:00"), ["2026-12-18", "2027-01-22"]);
+    }
+
+    #[test]
+    fn aturan_aneh_tidak_membuat_macet_atau_panik() {
+        for frequency in ["daily", "weekly", "monthly", "yearly"] {
+            let r = Rule { interval: u32::MAX, ..plain(frequency) };
+            assert_eq!(dates(&r, "2026-12-01T09:00:00"), ["2026-12-01"], "{frequency}");
+        }
+        // Setiap 7 hari sejak Selasa tidak pernah jatuh di hari Senin.
+        assert!(dates(&Rule { interval: 7, by_day: vec!["mo".into()], ..plain("daily") }, "2026-12-01T09:00:00").is_empty());
+    }
+
+    #[test]
+    fn durasi_minggu_detik_dan_nol_tetap_tampil() {
+        assert_eq!(read_duration("P1W"), Some(Duration::days(7)));
+        assert_eq!(read_duration("PT1H0M30S"), Some(Duration::seconds(3630)));
+        assert_eq!(read_duration("PT0S"), Some(Duration::zero()));
+        assert_eq!(read_duration("pt90.5s"), Some(Duration::seconds(90)));
+        for bad in ["", "P", "PT", "P1DT", "1H", "PT-5M", "P1H", "PT1D", "P1X", "P99999999999D"] {
+            assert_eq!(read_duration(bad), None, "{bad}");
+        }
+        for (duration, end) in [("PT0S", "2026-12-03T10:00:00Z"), ("PT90S", "2026-12-03T10:01:30Z"), ("P1W", "2026-12-10T10:00:00Z")] {
+            let out = expand(&event("2026-12-03T10:00:00", duration, None, vec![]), at("2026-12-03T00:00:00Z"), at("2026-12-04T00:00:00Z"));
+            assert_eq!(out.iter().map(|o| o.end_utc.as_str()).collect::<Vec<_>>(), [end], "{duration}");
+        }
     }
 
     #[test]
@@ -585,14 +635,14 @@ mod tests {
         let start = parse_local("2026-01-13T09:00:00").unwrap();
         let rule = Rule { frequency: "monthly".into(), interval: 1, count: Some(3), until: None, by_day: vec!["tu".into()], nth: Some(2) };
         let mut out = Vec::new();
-        collect_rule(&rule, start, &mut out);
+        collect_rule(&rule, start, NaiveDateTime::MAX, &mut out);
         let s: Vec<String> = out.iter().map(|t| t.format("%Y-%m-%d").to_string()).collect();
         assert_eq!(s, ["2026-01-13", "2026-02-10", "2026-03-10"]);
 
         let start = parse_local("2026-01-30T09:00:00").unwrap();
         let rule = Rule { frequency: "monthly".into(), interval: 1, count: Some(3), until: None, by_day: vec!["fr".into()], nth: Some(-1) };
         let mut out = Vec::new();
-        collect_rule(&rule, start, &mut out);
+        collect_rule(&rule, start, NaiveDateTime::MAX, &mut out);
         let s: Vec<String> = out.iter().map(|t| t.format("%Y-%m-%d").to_string()).collect();
         assert_eq!(s, ["2026-01-30", "2026-02-27", "2026-03-27"]);
     }
@@ -602,7 +652,7 @@ mod tests {
         let start = parse_local("2026-01-30T09:00:00").unwrap();
         let rule = Rule { frequency: "monthly".into(), interval: 1, count: Some(3), until: None, by_day: ["mo", "tu", "we", "th", "fr"].map(String::from).to_vec(), nth: Some(-1) };
         let mut out = Vec::new();
-        collect_rule(&rule, start, &mut out);
+        collect_rule(&rule, start, NaiveDateTime::MAX, &mut out);
         let s: Vec<String> = out.iter().map(|t| t.format("%Y-%m-%d").to_string()).collect();
         assert_eq!(s, ["2026-01-30", "2026-02-27", "2026-03-31"]);
     }

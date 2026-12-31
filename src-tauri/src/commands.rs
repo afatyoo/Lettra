@@ -1309,6 +1309,28 @@ pub async fn save_attachment(app: AppHandle, state: State<'_, AppState>, account
     Ok(path.display().to_string())
 }
 
+const MAX_SAVE_BYTES: usize = 50 * 1024 * 1024;
+
+/// Simpan data dari UI (ekspor kontak, lampiran catatan) ke folder Unduhan. Webview tidak bisa mengunduh sendiri.
+#[tauri::command]
+pub async fn save_file(app: AppHandle, name: String, data_base64: String) -> Result<String, String> {
+    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    let path = save_base64(&dir, &name, &data_base64)?;
+    let _ = app.opener().reveal_item_in_dir(&path);
+    Ok(path.display().to_string())
+}
+
+fn save_base64(dir: &std::path::Path, name: &str, data: &str) -> Result<PathBuf, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    if data.len() > MAX_SAVE_BYTES * 4 / 3 + 8 {
+        return Err("Berkas paling besar 50 MB".into());
+    }
+    let data = STANDARD.decode(data.trim()).map_err(|_| "Berkas tidak bisa dibaca".to_string())?;
+    let path = unique_download_path(dir, &safe_name(name));
+    write_download(&path, &data)?;
+    Ok(path)
+}
+
 #[tauri::command]
 pub fn open_link(app: AppHandle, url: String) -> Result<(), String> {
     let parsed = url::Url::parse(&url).map_err(|_| "Tautan tidak valid")?;
@@ -2290,7 +2312,6 @@ pub async fn import_ics_data(app: AppHandle, state: State<'_, AppState>, data_ba
 
 /// Satu putaran pemeriksaan pengingat untuk satu akun, dari cache saja.
 fn check_reminders(app: &AppHandle, a: &Active, last_check: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) {
-    crate::task_alerts::check(app, a, last_check, now);
     let (events, fired_raw) = {
         let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
         (db.events().unwrap_or_default(), db.meta(reminders::FIRED_KEY).ok().flatten())
@@ -2338,10 +2359,13 @@ fn check_reminders(app: &AppHandle, a: &Active, last_check: chrono::DateTime<chr
 async fn reminder_loop(app: AppHandle, a: Arc<Active>) {
     let stored = a.db.lock().unwrap_or_else(|p| p.into_inner()).meta(reminders::CHECK_KEY).ok().flatten();
     let stored = stored.and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok()).map(|d| d.with_timezone(&chrono::Utc));
-    let mut last = reminders::start_from(stored, chrono::Utc::now());
+    let mut last = reminders::catch_up_from(stored, chrono::Utc::now());
+    let mut last_tasks = reminders::start_from(stored, chrono::Utc::now());
     loop {
         let now = chrono::Utc::now();
+        crate::task_alerts::check(&app, &a, last_tasks, now);
         check_reminders(&app, &a, last, now);
+        last_tasks = now;
         check_snoozed(&app, &a, now);
         last = now;
         let wait = crate::snooze::next_check(&a_db(&a), chrono::Utc::now(), Duration::from_secs(30));
@@ -2522,8 +2546,8 @@ pub(crate) fn queue_save(a: &Active, kind: &str, input: Value) -> Result<String,
     } else {
         given
     };
-    if a.is_imap() && kind == "contact_save" {
-        // CardDAV mengirim selisihnya saja, jadi keadaan sebelum disunting ikut disimpan.
+    if kind == "contact_save" {
+        // Hanya selisihnya yang dikirim ke server, jadi keadaan sebelum disunting ikut disimpan.
         let before = db.contacts(None)?.into_iter().find(|c| c.id == id);
         if before.as_ref().is_some_and(|c| c.read_only) {
             return Err("Buku alamat di server ini hanya bisa dibaca".into());
@@ -2762,6 +2786,9 @@ pub(crate) fn merge_queued(a: &Active, primary: &str, others: &[String]) -> Resu
     let mut payload = serde_json::to_value(contact_tools::merge_contacts(first, &rest)).map_err(|e| e.to_string())?;
     payload["alsoDelete"] = json!(others);
     let id = queue_save(a, "contact_save", payload)?;
+    for (_, group) in contact_tools::regroup(&all, first, &rest) {
+        queue_save(a, "contact_save", serde_json::to_value(&group).map_err(|e| e.to_string())?)?;
+    }
     a_db(a).contacts(None)?.into_iter().find(|c| c.id == id).ok_or_else(|| "Kontak tidak ditemukan".into())
 }
 
@@ -3915,6 +3942,19 @@ mod tests {
         assert_eq!(safe_name("a/b\\c.pdf"), "abc.pdf");
         assert_eq!(safe_name(".."), "lampiran");
         assert_eq!(safe_name("faktur\u{202e}fdp.app"), "fakturfdp.app");
+    }
+
+    #[test]
+    fn berkas_dari_ui_disimpan_dengan_nama_aman_tanpa_menimpa() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = save_base64(dir.path(), "../kontak.vcf", "YWJj").unwrap();
+        let second = save_base64(dir.path(), "../kontak.vcf", "ZGVm").unwrap();
+        assert_eq!(first, dir.path().join("kontak.vcf"));
+        assert_eq!(second, dir.path().join("1-kontak.vcf"));
+        assert_eq!(std::fs::read(&first).unwrap(), b"abc");
+        assert_eq!(std::fs::read(&second).unwrap(), b"def");
+        assert!(save_base64(dir.path(), "a", "bukan base64!").is_err());
+        assert!(save_base64(dir.path(), "a", &"A".repeat(MAX_SAVE_BYTES * 4 / 3 + 9)).is_err());
     }
 
     #[test]

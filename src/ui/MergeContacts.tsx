@@ -3,6 +3,9 @@ import { IconGitMerge } from "@tabler/icons-react";
 import type { Backend, Contact } from "../data/backend";
 import { t } from "../i18n";
 
+/** Daftar kelompok menyusut setelah digabung, jadi pilihan diingat per isi kelompok, bukan per urutan. */
+const groupKey = (group: Contact[]) => group.map((c) => c.id).join("|");
+
 /** Dialog gabung kontak ganda: pilih kontak utama per kelompok, lalu gabungkan (dua langkah). */
 export function MergeContacts({ backend, groups, onClose, onMerged }: {
   backend: Backend;
@@ -10,8 +13,8 @@ export function MergeContacts({ backend, groups, onClose, onMerged }: {
   onClose: () => void;
   onMerged: () => void;
 }) {
-  const [primary, setPrimary] = useState<Record<number, string>>({});
-  const [confirm, setConfirm] = useState<number | null>(null);
+  const [primary, setPrimary] = useState<Record<string, string>>({});
+  const [confirm, setConfirm] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -21,9 +24,8 @@ export function MergeContacts({ backend, groups, onClose, onMerged }: {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose]);
 
-  async function gabung(index: number) {
-    const group = groups[index];
-    const main = primary[index] ?? group[0].id;
+  async function gabung(group: Contact[]) {
+    const main = primary[groupKey(group)] ?? group[0].id;
     setBusy(true);
     setError("");
     try {
@@ -43,14 +45,15 @@ export function MergeContacts({ backend, groups, onClose, onMerged }: {
         <h3>{t("Gabungkan duplikat")}</h3>
         {groups.length === 0 && <div className="contacts-empty"><IconGitMerge size={26} stroke={1.4} /><p>{t("Tidak ada kontak ganda.")}</p></div>}
         {groups.map((group, index) => {
-          const main = primary[index] ?? group[0].id;
+          const key = groupKey(group);
+          const main = primary[key] ?? group[0].id;
           return (
-            <div key={group.map((c) => c.id).join("|")} className="merge-group" role="radiogroup" aria-label={t("Kelompok {v0}", { v0: index + 1 })}>
+            <div key={key} className="merge-group" role="radiogroup" aria-label={t("Kelompok {v0}", { v0: index + 1 })}>
               <p className="note">{t("Pilih kontak utama. Email dan telepon yang lain disatukan ke kontak ini.")}</p>
               <div className="merge-people">
                 {group.map((c) => (
                   <label key={c.id} className={`merge-person ${main === c.id ? "on" : ""}`}>
-                    <input type="radio" name={`utama-${index}`} checked={main === c.id} onChange={() => { setPrimary({ ...primary, [index]: c.id }); setConfirm(null); }} />
+                    <input type="radio" name={`utama-${index}`} checked={main === c.id} onChange={() => { setPrimary({ ...primary, [key]: c.id }); setConfirm(null); }} />
                     <b>{c.name || t("(tanpa nama)")}</b>
                     {c.emails.map((e) => <small key={e.value}>{e.value}</small>)}
                     {c.phones.map((p) => <small key={p.value}>{p.value}</small>)}
@@ -59,14 +62,14 @@ export function MergeContacts({ backend, groups, onClose, onMerged }: {
                 ))}
               </div>
               <div className="cal-dialog-foot">
-                {confirm === index ? (
+                {confirm === key ? (
                   <>
                     <span className="note">{group.length - 1} {" "}{t("kontak lain akan dihapus. Lanjut?")}</span>
-                    <button className="btn-dark" disabled={busy} onClick={() => void gabung(index)}>{t("Ya, gabungkan")}</button>
+                    <button className="btn-dark" disabled={busy} onClick={() => void gabung(group)}>{t("Ya, gabungkan")}</button>
                     <button className="btn-line" onClick={() => setConfirm(null)}>{t("Batal")}</button>
                   </>
                 ) : (
-                  <button className="btn-line" onClick={() => setConfirm(index)}>{t("Gabungkan")}</button>
+                  <button className="btn-line" onClick={() => setConfirm(key)}>{t("Gabungkan")}</button>
                 )}
               </div>
             </div>

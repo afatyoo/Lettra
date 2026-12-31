@@ -6,6 +6,7 @@ import {
   IconLock, IconNotes, IconPaperclip, IconPhoto, IconPin, IconPinFilled, IconPlus, IconSearch, IconStrikethrough, IconTag, IconTrash, IconUnderline, IconUnlink, IconX,
 } from "@tabler/icons-react";
 import type { Note, NoteFile, NotesApi } from "../data/pim";
+import { saveFile } from "../data/saveFile";
 import { locale, t } from "../i18n";
 import { errorText, isRustError } from "../locales/errors";
 import { fileToBase64 } from "./Contacts";
@@ -436,19 +437,6 @@ async function openLink(url: string): Promise<void> {
   if (!/^(https?:|mailto:)/i.test(url)) return;
   if (isTauri()) await invoke("open_link", { url });
   else window.open(url, "_blank", "noopener,noreferrer");
-}
-
-function download(file: NoteFile) {
-  const bytes = Uint8Array.from(atob(file.data ?? ""), (c) => c.charCodeAt(0));
-  // Tipe umum, supaya berkas HTML atau SVG tidak pernah dibuka di dalam aplikasi.
-  const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = file.name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 export function Notes({ backend, accountNote, refresh, initialUid, empty }: { /** Isi panel kanan selama belum ada catatan dipilih. */ empty?: ReactNode; backend: NotesApi; accountNote?: string; refresh: number; initialUid?: string | null }) {
@@ -1095,7 +1083,10 @@ function htmlToInsert(html: string, images: Map<string, NoteFile>): string {
 
 function NoteFiles({ store, session: s }: { store: NoteStore; session: Session }) {
   const [preview, setPreview] = useState<NoteFile | null>(null);
+  const [said, setSaid] = useState("");
   if (!s.attachments.length) return null;
+  const download = (f: NoteFile) => void saveFile(f.name, f.data ?? "")
+    .then((path) => setSaid(path ? t("Disimpan di {p}", { p: path }) : "")).catch((e) => setSaid(errorText(e)));
   return (
     <div className="notes-files" role="group" aria-label={t("Lampiran catatan")}>
       {s.attachments.map((f, i) => {
@@ -1116,6 +1107,7 @@ function NoteFiles({ store, session: s }: { store: NoteStore; session: Session }
         <ImagePreview preview={{ kind: "image", data: `data:${preview.mime};base64,${preview.data}` }} name={preview.name}
           onDownload={() => { download(preview); setPreview(null); }} onClose={() => setPreview(null)} />
       )}
+      {said && <p className="note" role="status">{said}</p>}
     </div>
   );
 }
