@@ -5,12 +5,12 @@ import type { Backend, CryptChoice, CryptMethod, Identity, Outgoing, Upload } fr
 import { KeyLookup } from "./KeyLookup";
 import { methodName } from "./Protection";
 import { Recipients, wrongAddresses, parseAddress } from "./Recipients";
-import { extractCidImages, fileSizeLabel, mentionsAttachment, readBase64 } from "./composeHelpers";
+import { extractCidImages, fileSizeLabel, linkUrl, mentionsAttachment, readBase64 } from "./composeHelpers";
 import { dropDraft, dropServerCopy, newDraftId, pushDraft, saveDraft, serverIdOf, type SaveResult } from "./draftStore";
 import { scheduleLabel } from "./schedule";
 import { ScheduleMenu } from "./ScheduleMenu";
 import { TemplateMenu } from "./TemplateMenu";
-import { insertTemplate, templateBody } from "./templates";
+import { insertTemplate, quoteStart, templateBody } from "./templates";
 import { modKey } from "./commands";
 import { t } from "../i18n";
 
@@ -98,7 +98,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
     if (done.current || (!draft.saved && !edited())) return;
     setStored(saveDraft(backend.account, draftId, {
       to, cc, bcc, subject, html: body.current, inReplyTo: draft.inReplyTo, files,
-      identityId: fromId || null, sendAt, requestReceipt: receipt, priority, replyTo, holdSeconds: holdPicked.current ? hold : undefined, protect,
+      identityId: fromId || null, sendAt, requestReceipt: receipt, priority, replyTo, holdSeconds: holdPicked.current ? hold : undefined, protect, missingFiles: draft.missingFiles,
     }));
   };
   const holdPicked = useRef(draft.holdSeconds !== undefined);
@@ -148,6 +148,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
   const noKeys = encrypt && !!choice && (!choice.canEncrypt || choice.missing.length > 0);
   const unfinished = [typing.to, typing.cc].map((a) => parseAddress(a).email.toLowerCase());
   const toFind = (choice?.missing ?? []).filter((a) => !unfinished.includes(a));
+  const missingFiles = (draft.missingFiles ?? []).filter((n) => !files.some((f) => f.name === n));
   const [stopped, setStopped] = useState(false);
   useEffect(() => { if (!noKeys) setStopped(false); }, [noKeys]);
   useEffect(() => {
@@ -161,8 +162,8 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
     backend.identities().then((list) => {
       setIdentities(list);
       if (list.length > 0) setFromId((old) => old || list[0].id);
-      // Identitas pertama punya pilihan tanda tangan sendiri: pakai itu, bukan pilihan umum.
-      const first = list[0];
+      // Identitas pengirim punya pilihan tanda tangan sendiri: pakai itu, bukan pilihan umum.
+      const first = list.find((i) => i.id === draft.identityId) ?? list[0];
       if (first && library.byIdentity?.[first.id] && !draft.saved && !typed.current) gantiBlok(signatureBlock(signatureFor(library, kind, first.id)));
     }).catch(() => {});
     backend.settings().then((s) => {
@@ -179,7 +180,11 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
     const blok = el.querySelector("[data-signature]");
     if (!html) { blok?.remove(); readBody(); latestSave.current(); return; }
     if (blok) blok.outerHTML = html;
-    else el.insertAdjacentHTML("beforeend", `<p><br></p>${html}`);
+    else {
+      const quote = quoteStart(el);
+      if (quote) quote.insertAdjacentHTML("beforebegin", `${html}<p><br></p>`);
+      else el.insertAdjacentHTML("beforeend", `<p><br></p>${html}`);
+    }
     readBody();
     latestSave.current();
   }
@@ -207,9 +212,11 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
   }
 
   function applyLink() {
-    const url = link?.trim() ?? "";
+    const url = linkUrl(link ?? "");
+    if (!url && link?.trim()) { setError(t("Alamat tautan ini belum benar.")); return; }
     setLink(null);
-    if (!/^(https?:\/\/|mailto:)\S+$/i.test(url) || !range.current) return;
+    setError("");
+    if (!url || !range.current) return;
     const sel = window.getSelection()!;
     editor.current?.focus();
     sel.removeAllRanges();
@@ -235,7 +242,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
 
   async function send() {
     if (busy) return;
-    const wrong = wrongAddresses(to, cc, bcc);
+    const wrong = wrongAddresses(to, cc, bcc, replyTo);
     if (wrong.length) { setError(t("Alamat ini belum benar: {names}", { names: wrong.join(", ") })); return; }
     // Penjelasannya sudah tampil di atas tombol, jadi cukup ditegaskan.
     if (noKeys) { setError(""); setStopped(true); return; }
@@ -441,7 +448,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
           <button className="btn-line" onClick={() => setAsk(null)}>{t("Kembali")}</button>
         </div>
       )}
-      {!!draft.missingFiles?.length && <p className="note composer-error" role="status">{t("Lampiran ini tidak ikut tersimpan, lampirkan lagi: {names}", { names: draft.missingFiles.join(", ") })}</p>}
+      {missingFiles.length > 0 && <p className="note composer-error" role="status">{t("Lampiran ini tidak ikut tersimpan, lampirkan lagi: {names}", { names: missingFiles.join(", ") })}</p>}
       {stored === "noFiles" && <p className="note composer-error" role="status">{t("Lampiran terlalu besar untuk disimpan bersama draft. Kalau Lettra ditutup sebelum email ini dikirim, lampirkan lagi.")}</p>}
       {stored === "memory" && <p className="error composer-error" role="alert">{t("Penyimpanan penuh, jadi draft ini belum tersimpan di komputer. Kirim emailnya atau buang draft lain sebelum menutup Lettra.")}</p>}
       {error && <p className="error composer-error" role="alert">{error}</p>}

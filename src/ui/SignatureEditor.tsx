@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { IconBold, IconItalic, IconLink, IconPhoto, IconSeparatorHorizontal, IconUnderline, IconClearFormatting } from "@tabler/icons-react";
 import { t } from "../i18n";
+import { linkUrl } from "./composeHelpers";
 import { sanitizeSignatureHtml } from "./signatures";
 
 /** Batas ukuran logo setelah diperkecil, supaya kumpulan tanda tangan tetap kecil. */
@@ -34,6 +35,7 @@ export function SignatureEditor({ value, onChange, label = t("Isi tanda tangan b
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [link, setLink] = useState<string | null>(null);
+  const [badLink, setBadLink] = useState(false);
   const saved = useRef<Range | null>(null);
   const file = useRef<HTMLInputElement>(null);
 
@@ -88,16 +90,22 @@ export function SignatureEditor({ value, onChange, label = t("Isi tanda tangan b
       {link !== null && (
         <form className="sig-rich-link" onSubmit={(e) => {
           e.preventDefault();
-          const url = link.trim();
+          const typed = link.trim();
+          const url = /^tel:\S+$/i.test(typed) ? typed : linkUrl(typed);
+          // Isian awal yang tidak diubah berarti batal.
+          const empty = !typed || typed === "https://";
+          setBadLink(!url && !empty);
+          if (!url && !empty) return;
           setLink(null);
-          if (!/^(https?:|mailto:|tel:)/i.test(url)) return;
+          if (!url) return;
           box.current?.focus();
           restore();
           cmd("createLink", url);
         }}>
           <input autoFocus value={link} aria-label={t("Alamat tautan")} onChange={(e) => setLink(e.target.value)} />
           <button type="submit" className="btn-line inline">{t("Sisipkan")}</button>
-          <button type="button" className="btn-line inline" onClick={() => setLink(null)}>{t("Batal")}</button>
+          <button type="button" className="btn-line inline" onClick={() => { setLink(null); setBadLink(false); }}>{t("Batal")}</button>
+          {badLink && <p className="error" role="alert">{t("Alamat tautan ini belum benar.")}</p>}
         </form>
       )}
       <div ref={box} className="sig-rich-box" contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true"

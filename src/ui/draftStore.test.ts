@@ -125,3 +125,15 @@ describe("draft di server", () => {
     expect(localStorage.getItem(`lettra.drafts.${A}|g|server`)).toBeNull();
   });
 });
+
+describe("lampiran yang tidak muat", () => {
+  it("tetap diperingatkan setiap kali dibuka, sampai dilampirkan lagi", () => {
+    saveDraft(A, "m", { ...kosong, files: [berkas(10)] });
+    localStorage.removeItem(`lettra.drafts.${A}|m|files`);
+    saveDraft(A, "m", { ...kosong, files: [], missingFiles: ["besar.pdf"] });
+    const lagi = loadDraft(A, "m")!;
+    expect(lagi.missingFiles).toEqual(["besar.pdf"]);
+    saveDraft(A, "m", { ...lagi, files: [berkas(10)] });
+    expect(loadDraft(A, "m")!.missingFiles).toBeUndefined();
+  });
+});

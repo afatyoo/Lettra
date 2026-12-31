@@ -51,3 +51,13 @@ export function readBase64(file: File): Promise<string> {
     r.readAsDataURL(file);
   });
 }
+
+/** Alamat tautan dari ketikan pengguna: domain diberi https, alamat email diberi mailto. Skema lain ditolak. */
+export function linkUrl(text: string): string | null {
+  const s = text.trim();
+  if (/^(https?:\/\/|mailto:)\S+$/i.test(s)) return s;
+  const domain = String.raw`(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+(?:xn--[a-z0-9-]+|\p{L}{2,})`;
+  if (new RegExp(`^[^\\s@:/?#<>"]+@${domain}$`, "iu").test(s)) return `mailto:${s}`;
+  if (new RegExp(`^${domain}(?::\\d+)?(?:[/?#]\\S*)?$`, "iu").test(s)) return `https://${s}`;
+  return null;
+}

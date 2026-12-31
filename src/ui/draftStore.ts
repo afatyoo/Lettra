@@ -56,8 +56,10 @@ function putFiles(key: string, files: Upload[]): boolean {
 
 export function saveDraft(account: string, id: string, d: Draft): SaveResult {
   const key = base(account, id);
-  const { id: _id, account: _account, html, files = [], saved: _saved, missingFiles: _missing, ...rest } = d;
-  const meta: Meta = { ...rest, savedAt: new Date().toISOString(), ...(files.length ? { fileNames: files.map((f) => f.name) } : {}) };
+  const { id: _id, account: _account, html, files = [], saved: _saved, missingFiles = [], ...rest } = d;
+  // Lampiran yang dulu tidak muat tetap dicatat, supaya peringatannya muncul lagi sampai dilampirkan ulang.
+  const fileNames = [...new Set([...files.map((f) => f.name), ...missingFiles])];
+  const meta: Meta = { ...rest, savedAt: new Date().toISOString(), ...(fileNames.length ? { fileNames } : {}) };
   const value = `${JSON.stringify(meta)}\n${html}`;
   let filesOk = putFiles(key, files);
   let ok = put(key, value);
