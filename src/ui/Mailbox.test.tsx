@@ -236,3 +236,39 @@ describe("Mailbox, jendela sempit", () => {
     await waitFor(() => expect(document.querySelector(".app.collapsed")).toBeNull());
   });
 });
+
+describe("Mailbox, balas dan teruskan", () => {
+  const bagian = async (over: Partial<Email>) => {
+    const backend = demoBackend();
+    const asli = backend.snapshot;
+    backend.snapshot = async (...a) => { const s = await asli.apply(backend, a); return { ...s, emails: s.emails.map((m, i) => (i === 0 ? { ...m, ...over } : m)) }; };
+    return backend;
+  };
+  const isi = async () => {
+    const box = await screen.findByRole("dialog", { name: "Email baru" });
+    return [...box.querySelectorAll(".rcpt-name")].map((x) => x.textContent);
+  };
+
+  it("teruskan sebelum isi email termuat tetap membawa lampirannya", async () => {
+    const backend = demoBackend();
+    const buka = backend.open.bind(backend);
+    let lepas = () => {};
+    const tahan = new Promise<void>((ok) => { lepas = ok; });
+    backend.open = async (...a) => { await tahan; return { ...(await buka(...a)), attachments: [{ name: "penawaran.pdf", mime: "application/pdf", size: 10, blobId: "b1" }] } as Awaited<ReturnType<Backend["open"]>>; };
+    render(<Mailbox backend={backend} onAccount={() => {}} />);
+    fireEvent.click(await screen.findByText("Penawaran proyek migrasi email"));
+    fireEvent.keyDown(document.body, { key: "f" });
+    lepas();
+    const box = await screen.findByRole("dialog", { name: "Email baru" });
+    expect(within(box).getByText(/penawaran\.pdf/)).toBeTruthy();
+  });
+
+  it("balas semua: alamat mirip milik orang lain tetap ikut, dan tidak ada yang dobel", async () => {
+    const me = demoBackend().account;
+    const backend = await bagian({ fromEmail: "budi@contoh.test", replyTo: "", to: `Uji <${me}>, Abu <abu${me}>, Budi <budi@contoh.test>`, cc: "sari@contoh.test, Sari <SARI@contoh.test>" });
+    render(<Mailbox backend={backend} onAccount={() => {}} />);
+    fireEvent.click(await screen.findByText("Penawaran proyek migrasi email"));
+    fireEvent.keyDown(document.body, { key: "a" });
+    expect(await isi()).toEqual(["budi@contoh.test", "Abu", "sari@contoh.test"]);
+  });
+});

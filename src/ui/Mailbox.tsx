@@ -20,6 +20,7 @@ import { ConfirmDialog, type Asking } from "./ConfirmDialog";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { clear as clearSelection, prune, range, selectAll, toggle, type Selection } from "./selection";
 import { shortcutAction } from "./shortcuts";
+import { parseAddress, splitAddresses } from "./Recipients";
 import { LabelMenu } from "./LabelMenu";
 import { LabelRow } from "./LabelRow";
 import { SnoozeDialog } from "./SnoozeDialog";
@@ -79,7 +80,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   /** Pencarian lanjutan di server (akun IMAP dan Exchange) masih berjalan. */
   const [searching, setSearching] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [content, setContent] = useState<Opened | null>(null);
+  /** Isi email yang tampil. Pemiliknya dicatat: email bisa berganti (notifikasi, tombol panah) sebelum isi barunya datang. */
+  const [content, setContent] = useState<{ id: string; mail: Opened } | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   /** Tanda tangan untuk jendela tulis, bila pengirimnya bukan akun yang dipilih. */
   const [draftLib, setDraftLib] = useState<SignatureLibrary | null>(null);
@@ -429,7 +431,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   }
   /** Isi email untuk tugas atau catatan: yang sudah terbuka, atau dimuat dulu. */
   async function opened(m: Email): Promise<Opened> {
-    if (selected?.id === m.id && content) return content;
+    if (content?.id === m.id) return content.mail;
     return backend.open(m.id, false);
   }
   async function makeTask(m: Email) {
@@ -580,6 +582,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
 
   function flagIds(kind: "flag" | "seen", ids: string[], value: boolean) {
     if (!ids.length) return;
+    const done = (m: Email) => (!ids.includes(m.id) ? m : kind === "flag" ? { ...m, flagged: value } : { ...m, unread: !value });
+    setResults((old) => old && old.map(done));
     backend.actionBulk(kind, ids, value).catch(fail);
     setSelection(clearSelection());
   }
@@ -674,16 +678,19 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     if (!m) return;
     try {
       const account = ownerOf(m.id);
-      const here = m.id === selected?.id;
-      // Akun yang dipilih dan email yang terbuka sudah termuat, jadi jendela tulis langsung muncul.
       const lib = account ? await libraryOf(account) : sigLib;
-      const o = here ? content : await opened(m);
+      // Isinya mungkin belum selesai dimuat: tanpa itu balasan kehilangan percakapan dan enkripsinya.
+      const o = await opened(m);
       const me = (account ?? backend.account).toLowerCase();
-      const notMe = (s: string) => s.split(",").map((x) => x.trim()).filter((x) => x && !x.toLowerCase().includes(me));
       const mine = m.fromEmail.toLowerCase() === me;
+      const to = mine ? m.to : m.replyTo || m.fromEmail;
+      const emailOf = (x: string) => parseAddress(x).email.toLowerCase();
+      const taken = new Set([me, ...splitAddresses(to).map(emailOf)]);
+      // Tiap orang cukup sekali, walau alamatnya ada di Kepada dan Cc.
+      const rest = splitAddresses(`${mine ? "" : m.to},${m.cc}`).filter((x) => !taken.has(emailOf(x)) && taken.add(emailOf(x)));
       openDraft({
-        to: mine ? m.to : m.replyTo || m.fromEmail,
-        cc: all ? [...(mine ? [] : notMe(m.to)), ...notMe(m.cc)].join(", ") : "",
+        to,
+        cc: all ? rest.join(", ") : "",
         subject: /^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`,
         html: signatureHtml("reply", lib) + quoted(m, o?.text ?? ""),
         inReplyTo: o?.messageId || null,
@@ -697,7 +704,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     try {
       const account = ownerOf(m.id);
       const lib = account ? await libraryOf(account) : sigLib;
-      const o = m.id === selected?.id ? content : await opened(m);
+      const o = await opened(m);
       // Lampiran asli ikut diteruskan. Blob-nya sudah ada di akun yang sama,
       // jadi cukup kirim blobId-nya dan server memakai ulang tanpa upload lagi.
       const files = (o?.attachments ?? []).map((a) => ({ name: a.name, mime: a.mime, data: "", blobId: a.blobId }));
@@ -1280,7 +1287,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
           </div>
         ) : selected ? (
           <Reader key={selected.id} backend={mailer(ownerOf(selected.id))} email={selected} thread={thread} onSelect={open} onRead={(m) => act("seen", m, true)}
-            onStar={() => act("flag", selected, !selected.flagged)} onLoaded={setContent}
+            onStar={() => act("flag", selected, !selected.flagged)} onLoaded={(mail) => setContent(mail && { id: selected.id, mail })}
             onReply={() => void reply(false)} onReplyAll={() => void reply(true)} onForward={() => void forward()}
             onShowCalendar={!caps?.calendars || ownerOf(selected.id) ? undefined : (dateLocal) => { setCalendarRequest({ date: dateLocal, seq: Date.now() }); setSection("calendar"); }}
             onCreateEvent={readOnly || !caps?.calendars || ownerOf(selected.id) ? undefined : (d) => { setCalendarRequest({ draft: d, seq: Date.now() }); setSection("calendar"); }}
