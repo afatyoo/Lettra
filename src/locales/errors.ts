@@ -33,6 +33,7 @@ export const RUST_EN: [string, string][] = [
   ["Kontak ini sudah dihapus di server", "This contact was already deleted on the server"],
   ["Kontak ini tidak bisa dibaca", "This contact cannot be read"],
   ["Kontak ini juga diubah di tempat lain; isi dari server yang dipakai", "This contact was also changed elsewhere; the server version was kept"],
+  ["Exchange tidak punya tempat lagi di kontak ini untuk {x}", "Exchange has no room left in this contact for {x}"],
   ["Kontak ini sedang diubah di tempat lain", "This contact is being changed elsewhere"],
   ["Alamat server harus memakai https", "The server address must use https"],
   ["Jangan tulis password di alamat server", "Do not put a password in the server address"],

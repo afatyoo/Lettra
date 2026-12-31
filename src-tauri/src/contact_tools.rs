@@ -285,7 +285,30 @@ pub async fn import_vcf(s: &Session, store: &Db, account: &str, data: Vec<u8>) -
     Ok(ImportResult { created, skipped })
 }
 
-/// Gabungkan di server: perbarui kontak utama, hapus yang lain, lalu sinkronkan.
+/// Grup yang memuat kontak yang akan hilang karena digabung: anggotanya diganti dengan kontak utama.
+/// Mengembalikan grup sebelum diubah dan isian barunya.
+pub fn regroup(all: &[Contact], primary: &Contact, others: &[Contact]) -> Vec<(Contact, ContactInput)> {
+    if primary.uid.is_empty() {
+        return Vec::new();
+    }
+    let lost = |uid: &String| others.iter().any(|o| !o.uid.is_empty() && o.uid == *uid);
+    let groups = all.iter().filter(|g| g.kind == "group" && !g.read_only && g.members.iter().any(&lost));
+    groups
+        .map(|g| {
+            let mut members: Vec<String> = Vec::new();
+            for uid in &g.members {
+                let uid = if lost(uid) { &primary.uid } else { uid };
+                if !members.contains(uid) {
+                    members.push(uid.clone());
+                }
+            }
+            let input = ContactInput { id: Some(g.id.clone()), name: g.name.clone(), emails: g.emails.clone(), phones: g.phones.clone(), organization: g.organization.clone(), kind: "group".into(), members };
+            (g.clone(), input)
+        })
+        .collect()
+}
+
+/// Gabungkan di server: perbarui kontak utama dan grupnya, hapus yang lain, lalu sinkronkan.
 pub async fn merge_remote(s: &Session, store: &Db, account: &str, primary_id: &str, other_ids: &[String]) -> Result<Contact, Error> {
     if other_ids.is_empty() || other_ids.iter().any(|o| o == primary_id) {
         return Err(Error::Rejected("Pilih kontak lain untuk digabung".into()));
@@ -297,7 +320,10 @@ pub async fn merge_remote(s: &Session, store: &Db, account: &str, primary_id: &s
         return Err(Error::Rejected("Ada kontak yang tidak ditemukan".into()));
     }
     let input = merge_contacts(&primary, &others);
-    let saved = contacts::save(s, store, account, &input).await?;
+    let saved = contacts::save(s, store, account, &input, Some(&primary)).await?;
+    for (group, input) in regroup(&all, &primary, &others) {
+        contacts::save(s, store, account, &input, Some(&group)).await?;
+    }
     for o in &others {
         contacts::delete(s, store, account, &o.id).await?;
     }
@@ -317,6 +343,19 @@ mod tests {
             kind: "individual".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn gabungan_menggantikan_anggota_grup_tanpa_ganda() {
+        let grup = |id: &str, members: &[&str]| Contact { kind: "group".into(), members: members.iter().map(|m| m.to_string()).collect(), ..orang(id, id, &[]) };
+        let all = vec![
+            orang("1", "Budi", &[]), orang("2", "Budi", &[]), orang("3", "Budi", &[]),
+            grup("g1", &["uid-9", "uid-2", "uid-1", "uid-3"]), grup("g2", &["uid-3"]), grup("g3", &["uid-1", "uid-9"]),
+            Contact { read_only: true, ..grup("g4", &["uid-2"]) },
+        ];
+        let out = regroup(&all, &all[0], &all[1..3]);
+        let short: Vec<_> = out.iter().map(|(g, i)| (g.id.as_str(), i.id.as_deref().unwrap(), i.members.join(","))).collect();
+        assert_eq!(short, [("g1", "g1", "uid-9,uid-1".to_string()), ("g2", "g2", "uid-1".to_string())]);
     }
 
     #[test]

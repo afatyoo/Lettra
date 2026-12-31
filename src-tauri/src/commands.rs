@@ -2449,8 +2449,8 @@ pub(crate) fn queue_save(a: &Active, kind: &str, input: Value) -> Result<String,
     } else {
         given
     };
-    if a.is_imap() && kind == "contact_save" {
-        // CardDAV mengirim selisihnya saja, jadi keadaan sebelum disunting ikut disimpan.
+    if kind == "contact_save" {
+        // Hanya selisihnya yang dikirim ke server, jadi keadaan sebelum disunting ikut disimpan.
         let before = db.contacts(None)?.into_iter().find(|c| c.id == id);
         if before.as_ref().is_some_and(|c| c.read_only) {
             return Err("Buku alamat di server ini hanya bisa dibaca".into());
@@ -2689,6 +2689,9 @@ pub(crate) fn merge_queued(a: &Active, primary: &str, others: &[String]) -> Resu
     let mut payload = serde_json::to_value(contact_tools::merge_contacts(first, &rest)).map_err(|e| e.to_string())?;
     payload["alsoDelete"] = json!(others);
     let id = queue_save(a, "contact_save", payload)?;
+    for (_, group) in contact_tools::regroup(&all, first, &rest) {
+        queue_save(a, "contact_save", serde_json::to_value(&group).map_err(|e| e.to_string())?)?;
+    }
     a_db(a).contacts(None)?.into_iter().find(|c| c.id == id).ok_or_else(|| "Kontak tidak ditemukan".into())
 }
 
