@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { demoBackend } from "../data/backend";
 import { Mailbox } from "./Mailbox";
-import { pickedTime, quickTimes } from "./schedule";
+import { dayToUtc, pickedTime, quickTimes, utcToDay } from "./schedule";
 import { toDateInput } from "./calendarGrid";
 
 describe("pilihan waktu", () => {
@@ -100,5 +100,26 @@ describe("kirim terjadwal", () => {
       expect((await within(d).findByRole("alert")).textContent).toContain("sudah lewat");
       expect(send).not.toHaveBeenCalled();
     } finally { jam.mockRestore(); }
+  });
+});
+
+describe("hari balasan otomatis", () => {
+  it("satu hari penuh waktu setempat, dan terbaca kembali sebagai hari yang sama", () => {
+    for (const day of ["2026-12-20", "2026-07-01"]) {
+      const from = dayToUtc(day, false)!;
+      const to = dayToUtc(day, true)!;
+      const [y, m, d] = day.split("-").map(Number);
+      expect(new Date(from)).toEqual(new Date(y, m - 1, d));
+      expect(new Date(to)).toEqual(new Date(y, m - 1, d, 23, 59, 59));
+      expect(from).toHaveLength(20);
+      expect([utcToDay(from, false), utcToDay(to, true)]).toEqual([day, day]);
+    }
+    expect(dayToUtc("", false)).toBeNull();
+    expect(utcToDay(null, true)).toBe("");
+  });
+  it("tanggal dari versi lama tetap, dan akhir tepat tengah malam berarti hari sebelumnya", () => {
+    expect(utcToDay("2026-12-20T00:00:00Z", false)).toBe("2026-12-20");
+    expect(utcToDay("2026-12-31T23:59:59Z", true)).toBe("2026-12-31");
+    expect(utcToDay(new Date(2027, 0, 1).toISOString(), true)).toBe("2026-12-31");
   });
 });

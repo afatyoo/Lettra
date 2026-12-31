@@ -5,7 +5,8 @@ import { PstImport } from "./PstImport";
 import { DEFAULT_HOLD } from "./Composer";
 import { RuleEditor } from "./RuleEditor";
 import { formatBytes } from "./format";
-import { newSignatureId, parseLibrary, SIGNATURES_KEY, signatureText, type SignatureLibrary, type SignatureUse } from "./signatures";
+import { newSignatureId, parseLibrary, SIGNATURES_KEY, signatureFor, signatureText, type SignatureLibrary, type SignatureUse } from "./signatures";
+import { dayToUtc, utcToDay } from "./schedule";
 import { EDGES, useMovableDialog } from "./movableDialog";
 import { SignatureEditor } from "./SignatureEditor";
 import { TemplateSettings } from "./TemplateSettings";
@@ -41,6 +42,10 @@ export const visibleSections = (caps: Capabilities | null) =>
 
 const REPO = "https://github.com/afatyoo/Lettra";
 const SIGNATURE_MAX = 500;
+/** Batas tanda tangan teks di identitas server (identity.rs). */
+const IDENTITY_SIGNATURE_MAX = 1000;
+/** Dihitung per karakter Unicode, sama dengan Rust. */
+const firstChars = (text: string, max: number) => [...text].slice(0, max).join("");
 
 export function SettingsDialog({ backend, signature, initialSection = "umum", onSignatureSaved, onAccount, onClose }: {
   backend: Backend;
@@ -98,6 +103,13 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   const [sieveSaved, setSieveSaved] = useState(false);
   const [editing, setEditing] = useState<Rule | null>(null);
   const [askReplace, setAskReplace] = useState<string | null>(null);
+  const [askForeign, setAskForeign] = useState(false);
+  /** Dibaca penangan tombol, yang dipasang sekali saja. */
+  const editingRule = useRef(false);
+  editingRule.current = !!editing;
+  /** Template tetap terpasang setelah dibuka, supaya tulisan yang belum disimpan tidak hilang saat pindah bagian. */
+  const templatesOpened = useRef(false);
+  if (section === "template") templatesOpened.current = true;
   const [quotas, setQuotas] = useState<QuotaInfo[] | null>(null);
   const [quotaError, setQuotaError] = useState("");
   const dialog = useRef<HTMLDivElement>(null);
@@ -131,7 +143,8 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   useEffect(() => {
     dialog.current?.focus();
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
+      // Editor aturan masih terbuka: Esc tidak boleh membuang aturan yang belum disimpan.
+      if (e.key === "Escape" && !editingRule.current) onClose();
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -178,16 +191,17 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   function sigBaru() {
     const cur = libWithDraft();
     const x = { id: newSignatureId(), name: t("Tanda tangan {n}", { n: cur.list.length + 1 }), text: "" };
-    const next = { list: [...cur.list, x], newId: cur.newId ?? x.id, replyId: cur.replyId ?? x.id };
+    const next = { ...cur, list: [...cur.list, x], newId: cur.newId ?? x.id, replyId: cur.replyId ?? x.id };
     setLib(next); pilihSig(x.id, next);
   }
   function sigHapus() {
     if (!sigId) return;
     const list = lib.list.filter((x) => x.id !== sigId);
     const keep = (id: string | null) => (id === sigId ? null : id);
-    const next = { list, newId: keep(lib.newId), replyId: keep(lib.replyId) };
+    const byIdentity = Object.fromEntries(Object.entries(lib.byIdentity ?? {}).map(([key, use]) => [key, { newId: keep(use.newId), replyId: keep(use.replyId) }]));
+    const next = { ...lib, list, newId: keep(lib.newId), replyId: keep(lib.replyId), ...(lib.byIdentity ? { byIdentity } : {}) };
     setLib(next);
-    if (list[0]) pilihSig(list[0].id, next); else { setSigId(null); setSigName(""); setDraft(""); }
+    if (list[0]) pilihSig(list[0].id, next); else { setSigId(null); setSigName(""); setDraft(""); setDraftHtml(null); }
   }
 
   useEffect(() => {
@@ -222,7 +236,15 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   useEffect(() => {
     if (section !== "libur" || libur) return;
     backend.vacation()
-      .then((v) => { setLibur(v); setLiburDraft(v); })
+      .then((v) => {
+        // Versi lama menyimpan harinya dalam UTC. Harinya tetap, batasnya jadi waktu setempat saat disimpan.
+        const next = {
+          ...v,
+          fromDate: v.fromDate?.endsWith("T00:00:00Z") ? dayToUtc(utcToDay(v.fromDate, false), false) : v.fromDate,
+          toDate: v.toDate?.endsWith("T23:59:59Z") ? dayToUtc(utcToDay(v.toDate, true), true) : v.toDate,
+        };
+        setLibur(next); setLiburDraft(next);
+      })
       .catch((e) => setLiburError(String(e)));
   }, [section, libur, backend]);
 
@@ -241,12 +263,9 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
     backend.quota().then(setQuotas).catch((e) => setQuotaError(String(e)));
   }, [section, quotas, backend]);
 
-  /** Tanggal dari layar (YYYY-MM-DD) menjadi UTC sesuai kontrak server. */
-  function keUtc(tanggal: string, akhirHari: boolean): string | null {
-    const bersih = tanggal.trim();
-    if (!bersih) return null;
-    return `${bersih}T${akhirHari ? "23:59:59" : "00:00:00"}Z`;
-  }
+  useEffect(() => {
+    if (section === "privasi") backend.trustedSenders().then(setTrusted).catch((e) => setError(String(e)));
+  }, [section, backend]);
 
   async function simpanLibur() {
     if (!liburDraft) return;
@@ -277,9 +296,14 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
       setLib(next);
       await backend.setSetting(SIGNATURES_KEY, next.list.length ? JSON.stringify(next) : "");
       const utama = signatureText(next, "new");
-      await backend.setSetting("signature", utama);
-      // Nama pengirim per identitas tetap disimpan di server bersama tanda tangan email baru.
-      if (identities.length > 1) await backend.identityUpdate(identityId, identityName, utama);
+      // Salinan untuk versi lama dibatasi Rust; yang lengkap sudah tersimpan di kumpulan.
+      await backend.setSetting("signature", firstChars(utama, SIGNATURE_MAX));
+      const identity = identities.find((i) => i.id === identityId);
+      if (identity && (identities.length > 1 || identityName.trim() !== identity.name.trim())) {
+        const textSignature = identities.length > 1 ? firstChars(signatureFor(next, "new", identityId)?.text ?? "", IDENTITY_SIGNATURE_MAX) : identity.textSignature;
+        await backend.identityUpdate(identityId, identityName, textSignature);
+        setIdentities((old) => old.map((i) => (i.id === identityId ? { ...i, name: identityName.trim(), textSignature } : i)));
+      }
       onSignatureSaved(utama);
       setSaved(true);
     } catch (e) {
@@ -357,7 +381,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
               ] as [string, string, string[][]][]).map(([key, label, opsi]) => (
                 <div className="setting-row" key={key}>
                   <label htmlFor={`umum-${key}`}>{label}</label>
-                  <select id={`umum-${key}`} value={umum[key] ?? opsi[0][0]} onChange={async (e) => {
+                  <select id={`umum-${key}`} value={umum[key] ?? (key === "syncMinutes" ? "5" : opsi[0][0])} onChange={async (e) => {
                     const value = e.target.value;
                     setUmum((old) => ({ ...old, [key]: value }));
                     setError(""); setSaved(false);
@@ -378,7 +402,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                 ["hideOnClose", t("Sembunyikan ke tray saat jendela ditutup")],
               ] as [string, string][]).map(([key, label]) => (
                 <label className="cal-check" key={key}>
-                  <input type="checkbox" checked={(umum[key] ?? "on") !== "off"} aria-label={label}
+                  <input type="checkbox" checked={(umum[key] ?? (key === "hideOnClose" ? "off" : "on")) !== "off"} aria-label={label}
                     onChange={async (e) => {
                       const value = e.target.checked ? "on" : "off";
                       setUmum((old) => ({ ...old, [key]: value }));
@@ -453,7 +477,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                   </select>
                 </div>
               )}
-              {identities.length > 1 && (
+              {identities.length > 0 && (
                 <div className="setting-row">
                   <label htmlFor="sig-name">{t("Nama pengirim")}</label>
                   <input id="sig-name" value={identityName} onChange={(e) => { setIdentityName(e.target.value); setSaved(false); }} />
@@ -528,7 +552,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
             </section>
           )}
 
-          {section === "template" && <TemplateSettings backend={backend} />}
+          {templatesOpened.current && <div hidden={section !== "template"}><TemplateSettings backend={backend} /></div>}
 
           {section === "mengirim" && (
             <section role="tabpanel" aria-label={t("Mengirim")}>
@@ -564,14 +588,20 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                 <>
                   <p className="note">{t("Skrip ini dibuat di tempat lain dan tidak bisa disunting di sini.")}</p>
                   <pre className="source-text">{sieve.raw}</pre>
-                  <button className="btn-line" onClick={async () => {
+                  {!askForeign ? <button className="btn-line" onClick={() => setAskForeign(true)}>{t("Ganti dengan aturan Lettra")}</button> : <div className="confirm-row">
+                  <p className="note">{t("Skrip di atas berhenti dipakai dan diganti aturan Lettra yang masih kosong. Salin dulu isinya kalau masih diperlukan.")}</p>
+                  <button className="btn-danger" onClick={async () => {
+                    setSieveError("");
                     try {
                       await backend.sieveSave([], true);
                       setSieve({ rules: [], editable: true, otherActive: null, raw: null });
                       setSieveRules([]);
                       setSieveSaved(true);
                     } catch (e) { setSieveError(String(e)); }
-                  }}>{t("Ganti dengan aturan Lettra")}</button>
+                  }}>{t("Ya, ganti")}</button>
+                  <button className="btn-line" onClick={() => setAskForeign(false)}>{t("Batal")}</button>
+                  </div>}
+                  {sieveError && <p className="error" role="alert">{sieveError}</p>}
                 </>
               )}
               {sieve?.editable && (
@@ -737,13 +767,13 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                   <div className="cal-row">
                     <div className="setting-row">
                       <label htmlFor="libur-from">{t("Mulai")}</label>
-                      <input id="libur-from" type="date" value={(liburDraft.fromDate ?? "").slice(0, 10)}
-                        onChange={(e) => { setLiburDraft({ ...liburDraft, fromDate: keUtc(e.target.value, false) }); setLiburSaved(false); }} />
+                      <input id="libur-from" type="date" value={utcToDay(liburDraft.fromDate, false)}
+                        onChange={(e) => { setLiburDraft({ ...liburDraft, fromDate: dayToUtc(e.target.value, false) }); setLiburSaved(false); }} />
                     </div>
                     <div className="setting-row">
                       <label htmlFor="libur-to">{t("Selesai")}</label>
-                      <input id="libur-to" type="date" value={(liburDraft.toDate ?? "").slice(0, 10)}
-                        onChange={(e) => { setLiburDraft({ ...liburDraft, toDate: keUtc(e.target.value, true) }); setLiburSaved(false); }} />
+                      <input id="libur-to" type="date" value={utcToDay(liburDraft.toDate, true)}
+                        onChange={(e) => { setLiburDraft({ ...liburDraft, toDate: dayToUtc(e.target.value, true) }); setLiburSaved(false); }} />
                     </div>
                   </div>
                   {liburError && <p className="error" role="alert">{liburError}</p>}

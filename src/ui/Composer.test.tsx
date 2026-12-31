@@ -114,3 +114,46 @@ describe("Composer, sebelum kirim", () => {
     expect((b.send as ReturnType<typeof vi.fn>).mock.calls[0][0].attachments).toEqual([{ name: "laporan.txt", mime: "text/plain", data: "aXNp" }]);
   });
 });
+
+describe("Composer, tautan, Balas ke, dan letak tanda tangan", () => {
+  const isi = () => screen.getByRole("textbox", { name: "Isi email" });
+  it("alamat tanpa https dilengkapi, yang salah diberi tahu", async () => {
+    const exec = vi.fn();
+    Object.defineProperty(document, "execCommand", { value: exec, configurable: true });
+    render(<Composer draft={{ ...emptyDraft, html: "<p>halo</p>" }} backend={backendTiruan()} addresses={[]} onClose={() => {}} />);
+    const r = document.createRange();
+    r.selectNodeContents(isi());
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(r);
+    fireEvent.click(screen.getByRole("button", { name: "Tautan" }));
+    fireEvent.change(screen.getByLabelText("Alamat tautan"), { target: { value: "javascript:alert(1)" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sisipkan" }));
+    expect(screen.getByRole("alert").textContent).toBe("Alamat tautan ini belum benar.");
+    expect(exec).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Alamat tautan"), { target: { value: "contoh.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sisipkan" }));
+    expect(exec).toHaveBeenCalledWith("createLink", false, "https://contoh.com");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("Balas ke yang salah ditahan sebelum masuk Kotak Keluar", async () => {
+    const b = backendTiruan();
+    render(<Composer draft={{ ...emptyDraft, to: "b@x.test", subject: "S", replyTo: "balas" }} backend={b} addresses={[]} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Kirim" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("balas");
+    expect(b.send).not.toHaveBeenCalled();
+  });
+
+  it("balasan memakai identitas dan tanda tangan draft, di atas kutipan, lalu ikut terkirim", async () => {
+    const b = backendTiruan();
+    const lib = { list: [{ id: "s2", name: "Tim", text: "Tim Aktiva" }], newId: null, replyId: null, byIdentity: { b: { newId: "s2", replyId: "s2" } } };
+    render(<Composer library={lib} backend={b} addresses={[]} onClose={() => {}}
+      draft={{ ...emptyDraft, to: "b@x.test", subject: "Re: S", inReplyTo: "m", identityId: "b", html: "<p><br></p><p data-quote>Pada x, y menulis:</p><blockquote>lama</blockquote>" }} />);
+    await waitFor(() => expect(isi().textContent).toContain("Tim Aktiva"));
+    expect(isi().innerHTML.indexOf("Tim Aktiva")).toBeLessThan(isi().innerHTML.indexOf("data-quote"));
+    expect((screen.getByLabelText("Dari") as HTMLSelectElement).value).toBe("b");
+    fireEvent.click(screen.getByRole("button", { name: "Kirim" }));
+    await waitFor(() => expect(b.send).toHaveBeenCalled());
+    expect((b.send as ReturnType<typeof vi.fn>).mock.calls[0][0].identityId).toBe("b");
+  });
+});

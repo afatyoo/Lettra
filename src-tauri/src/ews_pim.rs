@@ -849,11 +849,26 @@ fn plain(html: &str) -> String {
     out.lines().map(str::trim_end).collect::<Vec<_>>().join("\n").trim().to_string()
 }
 
+/// Waktu Exchange dalam UTC, kadang tanpa "Z" atau dengan pecahan detik. Yang tidak dikenal dibiarkan.
+fn utc_text(s: &str) -> String {
+    let at = chrono::DateTime::parse_from_rfc3339(s).map(|t| t.naive_utc()).or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f"));
+    at.map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string()).unwrap_or_else(|_| s.to_string())
+}
+
+/// Exchange hanya mengenal jadwal dengan dua batas. Dengan satu tanggal saja balasannya akan langsung aktif.
+fn check_schedule(v: &crate::vacation::Vacation) -> Result<(), String> {
+    let filled = |d: &Option<String>| d.as_deref().is_some_and(|d| !d.is_empty());
+    if v.enabled && filled(&v.from_date) != filled(&v.to_date) {
+        return Err("Exchange butuh tanggal mulai dan selesai. Isi keduanya, atau kosongkan keduanya".into());
+    }
+    Ok(())
+}
+
 pub fn vacation_of(root: &Node) -> crate::vacation::Vacation {
     let state = root.find("OofState").map(|n| n.text.trim().to_string()).unwrap_or_default();
     let scheduled = state == "Scheduled";
     let dur = root.find("Duration");
-    let at = |name: &str| dur.and_then(|d| d.child(name)).map(|n| n.text.trim().to_string()).filter(|s| !s.is_empty());
+    let at = |name: &str| dur.and_then(|d| d.child(name)).map(|n| utc_text(n.text.trim())).filter(|s| !s.is_empty());
     let reply = root.find("InternalReply").or_else(|| root.find("ExternalReply")).map(|r| r.text_of("Message")).unwrap_or_default();
     crate::vacation::Vacation {
         enabled: state == "Enabled" || scheduled,
@@ -887,6 +902,7 @@ pub async fn vacation_get(ews: &Ews, email: &str) -> Result<crate::vacation::Vac
 }
 
 pub async fn vacation_set(ews: &Ews, email: &str, v: &crate::vacation::Vacation) -> Result<(), Error> {
+    check_schedule(v).map_err(Error::Rejected)?;
     ews.tree(&vacation_xml(email, v)).await.map(|_| ())
 }
 
@@ -1237,6 +1253,20 @@ mod tests {
         assert!(x.contains("<t:DaysOfWeek>Monday</t:DaysOfWeek>") && x.contains("<t:NumberOfOccurrences>4</t:NumberOfOccurrences>"));
         assert!(x.find("<t:Start>").unwrap() < x.find("<t:RequiredAttendees>").unwrap() && x.find("<t:RequiredAttendees>").unwrap() < x.find("<t:Recurrence>").unwrap());
         assert_eq!(duration_text(2880, true), "P2D");
+    }
+
+    #[test]
+    fn balasan_otomatis_dengan_satu_tanggal_ditolak() {
+        let v = |from: Option<&str>, to: Option<&str>| crate::vacation::Vacation { enabled: true, from_date: from.map(str::to_string), to_date: to.map(str::to_string), text_body: "Cuti".into(), ..Default::default() };
+        let (from, to) = (Some("2026-12-19T17:00:00Z"), Some("2026-12-31T16:59:59Z"));
+        assert!(check_schedule(&v(from, None)).is_err());
+        assert!(check_schedule(&v(None, to)).is_err());
+        assert!(check_schedule(&v(from, to)).is_ok());
+        assert!(check_schedule(&v(None, None)).is_ok());
+        assert!(check_schedule(&crate::vacation::Vacation { enabled: false, ..v(from, None) }).is_ok());
+        assert_eq!(utc_text("2026-12-19T17:00:00"), "2026-12-19T17:00:00Z");
+        assert_eq!(utc_text("2026-12-19T17:00:00.000Z"), "2026-12-19T17:00:00Z");
+        assert_eq!(utc_text("besok"), "besok");
     }
 
     #[test]

@@ -241,7 +241,12 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       backend.switchAccount(target.account).then(onAccount).catch((e) => { openAfterSwitch = null; setToast({ text: errorText(e) }); });
     };
     return bawa.call(backend, {
-      onMailto: (draft) => { const d = draftFromMailto(draft); openDraft({ ...emptyDraft, ...d }); },
+      onMailto: async (draft) => {
+        // Tautan bisa datang sebelum tanda tangan termuat, jadi dibaca di sini.
+        const lib = await backend.settings().then((s) => parseLibrary(s, t("Tanda tangan"))).catch(() => sigLib);
+        const d = draftFromMailto(draft);
+        openDraft({ ...emptyDraft, ...d, html: d.html + signatureHtml("new", lib) });
+      },
       onNew: () => composeNow.current(),
       onOpenEmail: (target) => {
         if (target.account !== backend.account) {
@@ -725,10 +730,13 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       // Isinya mungkin belum selesai dimuat: tanpa itu balasan kehilangan percakapan dan enkripsinya.
       const o = await opened(m);
       const me = (account ?? backend.account).toLowerCase();
+      // Dibalas dari alamat yang menerimanya; tanda tangannya dipasang jendela tulis.
+      const got = splitAddresses(`${m.to},${m.cc}`).map((x) => parseAddress(x).email.toLowerCase());
+      const as = (await mailer(account).identities().catch(() => [])).find((i) => got.includes(i.email.toLowerCase()));
       const mine = m.fromEmail.toLowerCase() === me;
       const to = mine ? m.to : m.replyTo || m.fromEmail;
       const emailOf = (x: string) => parseAddress(x).email.toLowerCase();
-      const taken = new Set([me, ...splitAddresses(to).map(emailOf)]);
+      const taken = new Set([me, ...(as ? [as.email.toLowerCase()] : []), ...splitAddresses(to).map(emailOf)]);
       // Tiap orang cukup sekali, walau alamatnya ada di Kepada dan Cc.
       const rest = splitAddresses(`${mine ? "" : m.to},${m.cc}`).filter((x) => !taken.has(emailOf(x)) && taken.add(emailOf(x)));
       openDraft({
@@ -738,6 +746,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
         html: signatureHtml("reply", lib) + quoted(m, o?.text ?? ""),
         inReplyTo: o?.messageId || null,
         account,
+        ...(as ? { identityId: as.id } : {}),
         ...replyProtection(o),
       }, lib);
     } catch (e) { fail(e); }
