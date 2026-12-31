@@ -9,6 +9,7 @@ import {
   weekDays,
   weekRangeUtc,
   dayRangeUtc,
+  daysOf,
   layoutDay,
   floorHalfHour,
 } from "./calendarGrid";
@@ -139,5 +140,22 @@ describe("layoutDay", () => {
     expect(toDateInput(floorHalfHour(lokal(2026, 11, 3, 9, 47)))).toBe("2026-12-03");
     expect(floorHalfHour(lokal(2026, 11, 3, 9, 47)).getMinutes()).toBe(30);
     expect(floorHalfHour(lokal(2026, 11, 3, 9, 12)).getMinutes()).toBe(0);
+  });
+});
+
+describe("daysOf", () => {
+  const d = (month: number, day: number, hour = 0) => new Date(2026, month, day, hour).toISOString();
+  const range = { from: d(11, 1), to: d(12, 1) };
+
+  it("akhir eksklusif, dan dipotong ke rentang yang dimuat", () => {
+    expect(daysOf(d(11, 3), d(11, 5), range)).toEqual(["2026-12-03", "2026-12-04"]);
+    expect(daysOf(d(11, 3, 22), d(11, 4, 2), range)).toEqual(["2026-12-03", "2026-12-04"]);
+    expect(daysOf(d(11, 3, 9), d(11, 3, 9), range)).toEqual(["2026-12-03"]);
+    expect(daysOf(d(10, 28), d(11, 3), range)).toEqual(["2026-12-01", "2026-12-02"]);
+    expect(daysOf(d(11, 31), d(12, 9), range)).toEqual(["2026-12-31"]);
+  });
+
+  it("acara di luar rentang tetap di harinya sendiri", () => {
+    expect(daysOf(d(10, 3, 9), d(10, 3, 10), range)).toEqual(["2026-11-03"]);
   });
 });
