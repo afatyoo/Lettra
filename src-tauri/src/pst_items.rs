@@ -151,7 +151,14 @@ pub fn task_from(p: &PstTask, zone: Option<Tz>, now: DateTime<Utc>) -> Converted
         }
         _ => None,
     };
-    let list = p.keywords.iter().map(|k| one_line(k)).find(|k| !k.is_empty()).unwrap_or_default();
+    let mut names = p.keywords.iter().map(|k| one_line(k)).filter(|k| !k.is_empty());
+    let list = names.next().unwrap_or_default();
+    // Tugas hanya punya satu daftar; kategori lainnya ditulis di catatan supaya tidak hilang.
+    let more = names.collect::<Vec<_>>().join(", ");
+    if !more.is_empty() {
+        let line = format!("{}: {more}", crate::lang::tr("Kategori lain", "Other categories"));
+        notes = if notes.is_empty() { line } else { format!("{notes}\n\n{line}") };
+    }
     let fmt = |d: NaiveDate| d.format("%Y-%m-%d").to_string();
     let mut task = Task {
         title,
@@ -259,6 +266,9 @@ mod tests {
         let p = PstTask { subject: "A".into(), status: Some(1), percent: Some(0.25), importance: Some(2), keywords: vec!["".into(), "Kantor".into(), "Rumah".into()], ..Default::default() };
         let t = task_from(&p, None, now()).task;
         assert_eq!((t.status.as_str(), t.percent, t.priority.as_str(), t.list.as_str()), ("doing", 25, "high", "Kantor"));
+        assert!(t.notes.ends_with(": Rumah"), "{}", t.notes);
+        let one = PstTask { subject: "A".into(), body: text("isi"), keywords: vec!["Kantor".into()], ..Default::default() };
+        assert_eq!(task_from(&one, None, now()).task.notes, "isi");
         let p = PstTask { status: Some(3), importance: Some(0), ..Default::default() };
         let t = task_from(&p, None, now()).task;
         assert_eq!((t.status.as_str(), t.priority.as_str()), ("doing", "low"));

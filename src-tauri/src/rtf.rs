@@ -34,6 +34,8 @@ pub fn convert(rtf: &str) -> Body {
     // Per grup: (lewati isi, di dalam \htmltag, \htmlrtf aktif, sisa karakter yang dilewati setelah \u)
     let mut stack: Vec<(bool, bool, bool, i32)> = vec![(false, false, false, 1)];
     let mut skip_chars = 0;
+    // Paruh pertama emoji: RTF menulisnya sebagai dua \u (pasangan surrogate UTF-16).
+    let mut high: Option<u32> = None;
     let mut i = 0;
     while i < b.len() {
         let (skip, in_tag, htmlrtf, uc) = *stack.last().unwrap_or(&(false, false, false, 1));
@@ -99,7 +101,12 @@ pub fn convert(rtf: &str) -> Body {
                     "u" => {
                         if let Some(n) = num {
                             let n = if n < 0 { n + 65536 } else { n } as u32;
-                            if let (true, Some(ch)) = (visible, char::from_u32(n)) { out.push(ch) }
+                            let code = match high.take() {
+                                Some(h) if (0xDC00..0xE000).contains(&n) => 0x10000 + ((h - 0xD800) << 10) + (n - 0xDC00),
+                                _ => n,
+                            };
+                            high = (0xD800..0xDC00).contains(&n).then_some(n);
+                            if let (true, Some(ch)) = (visible, char::from_u32(code)) { out.push(ch) }
                             skip_chars = uc.max(0);
                         }
                     }
@@ -128,6 +135,11 @@ mod tests {
     fn plain_rtf_to_text() {
         let r = r"{\rtf1\ansi\deff0{\fonttbl{\f0 Calibri;}}{\colortbl;\red0\green0\blue0;}\f0 Halo\par Caf\'e9 \u8364?5\par}";
         assert_eq!(convert(r), Body::Text("Halo\nCafé €5".into()));
+    }
+
+    #[test]
+    fn emoji_surrogate_pair_is_one_character() {
+        assert_eq!(convert(r"{\rtf1 a \u-10179?\u-8704? b\u-10179?c}"), Body::Text("a \u{1F600} bc".into()));
     }
 
     #[test]
