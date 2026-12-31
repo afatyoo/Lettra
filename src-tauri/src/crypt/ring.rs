@@ -422,19 +422,29 @@ impl Ring {
         Ok(self.pick(method, email, |i| i.can_encrypt)?.is_some())
     }
 
-    pub fn pgp_to(&self, email: &str) -> Result<SignedPublicKey, String> {
-        let e = self.pick(Method::Pgp, email, |i| i.can_encrypt)?.ok_or_else(|| format!("Belum ada kunci untuk {email}"))?;
+    /// Seperti `can_encrypt_to`, tetapi hanya kunci yang kunci pribadinya ada di sini, jadi salinannya bisa dibuka lagi.
+    pub fn can_encrypt_self(&self, method: Method, email: &str) -> Result<bool, String> {
+        Ok(self.pick(method, email, |i| i.mine && i.can_encrypt)?.is_some())
+    }
+
+    /// Kunci untuk mengenkripsi ke `email`. `own`: alamat pengirim sendiri, wajib kunci yang bisa dibuka di sini.
+    fn encrypt_key(&self, method: Method, email: &str, own: bool) -> Result<Entry, String> {
+        self.pick(method, email, |i| i.can_encrypt && (i.mine || !own))?.ok_or_else(|| if own { format!("Anda belum punya kunci untuk {email}") } else { format!("Belum ada kunci untuk {email}") })
+    }
+
+    pub fn pgp_to(&self, email: &str, own: bool) -> Result<SignedPublicKey, String> {
+        let e = self.encrypt_key(Method::Pgp, email, own)?;
         pgp::public_from(&e.public)
     }
 
     /// Kunci yang akan dipakai untuk alamat ini memakai post-quantum.
-    pub fn post_quantum_to(&self, email: &str) -> bool {
+    pub fn post_quantum_to(&self, email: &str, own: bool) -> bool {
         let now = Utc::now();
-        self.pgp_to(email).is_ok_and(|k| pgp::check(&k, now).post_quantum(now))
+        self.pgp_to(email, own).is_ok_and(|k| pgp::check(&k, now).post_quantum(now))
     }
 
-    pub fn smime_to(&self, email: &str) -> Result<Vec<u8>, String> {
-        let e = self.pick(Method::Smime, email, |i| i.can_encrypt)?.ok_or_else(|| format!("Belum ada kunci untuk {email}"))?;
+    pub fn smime_to(&self, email: &str, own: bool) -> Result<Vec<u8>, String> {
+        let e = self.encrypt_key(Method::Smime, email, own)?;
         smime::read_certs(e.public.as_bytes()).into_iter().next().ok_or_else(|| "Sertifikat tidak bisa dibaca".into())
     }
 
