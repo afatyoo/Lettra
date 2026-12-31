@@ -76,6 +76,14 @@ describe("FolderRow", () => {
     await waitFor(() => expect(props.onDelete).toHaveBeenCalledTimes(1));
   });
 
+  it("konfirmasi hapus menyebut nama folder dan jumlah emailnya", () => {
+    setup();
+    fireEvent.click(screen.getByLabelText("Menu Proyek"));
+    fireEvent.click(screen.getByText("Hapus"));
+    expect(screen.getByText("Hapus folder Proyek?")).toBeTruthy();
+    expect(screen.getByText(/berisi 5 email/)).toBeTruthy();
+  });
+
   it("folder sistem tidak punya menu", () => {
     setup(sistem);
     expect(screen.queryByLabelText(/Menu/)).toBeNull();

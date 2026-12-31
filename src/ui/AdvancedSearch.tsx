@@ -3,6 +3,12 @@ import type { Folder, LabelDef } from "../data/backend";
 import { formatSearch, type SearchFilter } from "./searchQuery";
 import { t } from "../i18n";
 
+/** `before:` tidak memuat harinya sendiri, sedangkan "Tanggal sampai" memuatnya, jadi bergeser sehari. */
+function shiftDay(date: string | undefined, days: number): string | undefined {
+  const at = Date.parse(`${date}T00:00:00Z`);
+  return Number.isNaN(at) ? undefined : new Date(at + days * 86_400_000).toISOString().slice(0, 10);
+}
+
 export function AdvancedSearch({ initial, folders, labels, onApply, onClose }: {
   initial: SearchFilter;
   folders: Folder[];
@@ -52,7 +58,7 @@ export function AdvancedSearch({ initial, folders, labels, onApply, onClose }: {
           <div className="field"><label htmlFor="as-after">{t("Tanggal dari")}</label>
             <input id="as-after" type="date" value={f.after ?? ""} onChange={(e) => ubah({ after: e.target.value || undefined })} /></div>
           <div className="field"><label htmlFor="as-before">{t("Tanggal sampai")}</label>
-            <input id="as-before" type="date" value={f.before ?? ""} onChange={(e) => ubah({ before: e.target.value || undefined })} /></div>
+            <input id="as-before" type="date" value={shiftDay(f.before, -1) ?? ""} onChange={(e) => ubah({ before: shiftDay(e.target.value, 1) })} /></div>
         </div>
         <label className="cal-check"><input type="checkbox" checked={!!f.hasAttachment}
           onChange={(e) => ubah({ hasAttachment: e.target.checked })} /> {" "}{t("Ada lampiran")}</label>

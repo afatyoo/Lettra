@@ -2033,10 +2033,20 @@ pub async fn folder_delete(app: AppHandle, state: State<'_, AppState>, id: Strin
         return Err("Folder tidak tersedia untuk akun POP3".into());
     }
     if a.mail().is_some() {
+        // Ditanyakan ke server tepat sebelum menghapus: cache bisa ketinggalan email yang baru masuk.
+        let filled = "Folder masih berisi email. Pindahkan atau hapus emailnya dulu.";
         let _id = if a.is_ews() {
-            crate::ews::folder_op(&a.ews()?, &a.db, "delete", &id, "").await?
+            let ews = a.ews()?;
+            let (empty, trashed) = crate::ews::folder_state(&ews, &id).await?;
+            if !empty {
+                return Err(filled.into());
+            }
+            crate::ews::folder_op(&ews, &a.db, if trashed { "purge" } else { "delete" }, &id, "").await?
         } else {
             let mut s = a.imap().await?;
+            if !crate::imap::folder_empty(&mut s, &id).await? {
+                return Err(filled.into());
+            }
             let done = crate::imap::folder_op(&mut s, &a.db, "delete", &id, "").await;
             a.drop_idle_imap();
             done?

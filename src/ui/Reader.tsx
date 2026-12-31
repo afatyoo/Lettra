@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { IconAlertTriangle, IconArrowBackUp, IconArrowBackUpDouble, IconArrowForwardUp, IconDots, IconDownload, IconEye, IconFile, IconPrinter, IconStar } from "@tabler/icons-react";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { ImagePreview } from "./ImagePreview";
 import { Invitation } from "./Invitation";
 import { SourceDialog } from "./SourceDialog";
@@ -202,17 +203,14 @@ export function Reader({ backend, email, thread, onSelect, onRead, onStar, onLoa
                   {verdict.level === "warn" && <IconAlertTriangle size={13} />} {pair.text || pair.href}
                 </button>
                 {verdict.level === "warn" && <small className="warn-reasons">{verdict.reasons.join(" · ")}</small>}
-                {confirmLink === pair.href && (
-                  <div className="confirm-row">
-                    <p className="note">{t("Tautan ini mencurigakan. Tetap buka?")}{" "}{pair.href}</p>
-                    <button className="btn-line danger" onClick={() => { setConfirmLink(null); backend.openLink(pair.href).catch((e) => setNote(String(e))); }}>{t("Ya, buka")}</button>
-                    <button className="btn-line" onClick={() => setConfirmLink(null)}>{t("Batal")}</button>
-                  </div>
-                )}
               </div>
             );
           })}
         </details>
+      )}
+      {confirmLink && (
+        <ConfirmDialog title={t("Tautan ini mencurigakan. Tetap buka?")} text={confirmLink} action={t("Ya, buka")}
+          run={() => { backend.openLink(confirmLink).catch((e) => setNote(String(e))); }} onClose={() => setConfirmLink(null)} />
       )}
       {source && <SourceDialog source={source} onClose={() => setSource(null)} />}
       {preview && (

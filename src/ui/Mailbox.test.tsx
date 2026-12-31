@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { demoBackend, type AccountInfo, type Backend, type Email } from "../data/backend";
 import { Mailbox } from "./Mailbox";
 
@@ -299,5 +299,96 @@ describe("Mailbox, balas dan teruskan", () => {
     fireEvent.click(await screen.findByText("Penawaran proyek migrasi email"));
     fireEvent.keyDown(document.body, { key: "a" });
     expect(await isi()).toEqual(["budi@contoh.test", "Abu", "sari@contoh.test"]);
+  });
+});
+
+describe("Mailbox, membuka email", () => {
+  const M1 = "Penawaran proyek migrasi email";
+  const M2 = "Jadwal rapat mingguan";
+  const baris = (id: string) => document.querySelector(`[data-mail="${id}"]`)!;
+  type Desktop = Parameters<Backend["subscribeDesktop"]>[0];
+  const siap = async (backend: Backend) => {
+    const tangkap: { h?: Desktop } = {};
+    backend.subscribeDesktop = (x) => { tangkap.h = x; return () => {}; };
+    render(<Mailbox backend={backend} onAccount={() => {}} />);
+    await screen.findByText(M1);
+    return () => tangkap.h!;
+  };
+
+  it("klik lagi email yang sudah terbuka tidak membuang isinya", async () => {
+    const backend = demoBackend();
+    await siap(backend);
+    fireEvent.click(baris("m1"));
+    await screen.findByRole("button", { name: "Pratinjau penawaran.pdf" });
+    fireEvent.click(document.querySelector(".card.selected")!);
+    // Isinya sudah ada, jadi meneruskan tidak perlu memuat ulang walau koneksi putus.
+    backend.open = async () => { throw "offline"; };
+    fireEvent.keyDown(document.body, { key: "f" });
+    const box = await screen.findByRole("dialog", { name: "Email baru" });
+    expect(within(box).getByText(/penawaran\.pdf/)).toBeTruthy();
+  });
+
+  it("notifikasi saat mencari tetap membuka emailnya dan menandainya dibaca", async () => {
+    const backend = demoBackend();
+    const h = await siap(backend);
+    fireEvent.change(document.querySelector("#search")!, { target: { value: "Maintenance" } });
+    await waitFor(() => expect(document.querySelectorAll(".card")).toHaveLength(1));
+    act(() => h().onOpenEmail({ account: backend.account, id: "m1", mailboxId: "inbox" }));
+    await waitFor(() => expect(document.querySelector(".reader .subject")?.textContent).toBe(M1));
+    await waitFor(async () => expect((await backend.snapshot({ mailbox: "inbox" })).emails.find((m) => m.id === "m1")?.unread).toBe(false));
+  });
+
+  it("notifikasi untuk folder lain menandai emailnya dibaca", async () => {
+    const backend = demoBackend();
+    await backend.actionBulk("move", ["m2"], undefined, "archive");
+    await backend.actionBulk("seen", ["m2"], false);
+    const h = await siap(backend);
+    act(() => h().onOpenEmail({ account: backend.account, id: "m2", mailboxId: "archive" }));
+    await waitFor(() => expect(document.querySelector(".reader .subject")?.textContent).toBe(M2));
+    await waitFor(async () => expect((await backend.snapshot({ mailbox: "archive" })).emails.find((m) => m.id === "m2")?.unread).toBe(false));
+  });
+
+  it("percakapan email sebelumnya tidak ikut tampil kalau yang baru gagal dimuat", async () => {
+    const backend = demoBackend();
+    const asli = backend.thread.bind(backend);
+    backend.thread = async (id) => {
+      if (id !== M1) throw "offline";
+      const list = await asli(id);
+      return [...list, { ...list[0], id: "balasan", preview: "Isi percakapan lama" }];
+    };
+    await siap(backend);
+    fireEvent.click(baris("m1"));
+    await screen.findByText("Isi percakapan lama");
+    fireEvent.click(baris("m2"));
+    expect(screen.queryByText("Isi percakapan lama")).toBeNull();
+  });
+
+  it("tulis dari baki memakai tanda tangan yang baru termuat", async () => {
+    const backend = demoBackend();
+    let lepas = () => {};
+    const tahan = new Promise<void>((ok) => { lepas = ok; });
+    backend.settings = async () => { await tahan; return { signature: "Salam uji" }; };
+    const h = await siap(backend);
+    await act(async () => { lepas(); await new Promise((r) => setTimeout(r, 20)); });
+    act(() => h().onNew());
+    const box = await screen.findByRole("dialog", { name: "Email baru" });
+    await waitFor(() => expect(box.querySelector(".editor")?.textContent).toContain("Salam uji"));
+  });
+
+  it("tautan mencurigakan di isi email ditanyakan dulu", async () => {
+    const backend = demoBackend();
+    const asli = backend.open.bind(backend);
+    backend.open = async (...a) => ({ ...(await asli(...a)), html: "<a href='http://a.test/x'>x</a>" });
+    const buka = vi.fn(async () => {});
+    backend.openLink = buka;
+    await siap(backend);
+    fireEvent.click(baris("m1"));
+    const frame = await screen.findByTitle<HTMLIFrameElement>("Isi email");
+    act(() => { window.dispatchEvent(new MessageEvent("message", { data: { lettra: "link", href: "http://a.test/x" }, source: frame.contentWindow })); });
+    const tanya = within(screen.getByRole("alertdialog"));
+    expect(tanya.getByText("http://a.test/x")).toBeTruthy();
+    expect(buka).not.toHaveBeenCalled();
+    fireEvent.click(tanya.getByRole("button", { name: "Ya, buka" }));
+    expect(buka).toHaveBeenCalledWith("http://a.test/x");
   });
 });

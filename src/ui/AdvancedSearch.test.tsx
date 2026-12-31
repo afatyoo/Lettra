@@ -36,6 +36,19 @@ describe("AdvancedSearch", () => {
     expect(hasil).toContain("after:2026-11-01");
   });
 
+  it("Tanggal sampai memuat hari yang dipilih, dan tampil sama saat dibuka lagi", () => {
+    const onApply = setup();
+    fireEvent.change(screen.getByLabelText("Tanggal sampai"), { target: { value: "2026-12-31" } });
+    expect(screen.getByLabelText("Tanggal sampai")).toHaveProperty("value", "2026-12-31");
+    fireEvent.click(screen.getByRole("button", { name: "Terapkan" }));
+    expect(onApply).toHaveBeenCalledWith("before:2027-01-01");
+  });
+
+  it("tanggal ketikan yang tidak ada tidak merusak dialog", () => {
+    render(<AdvancedSearch initial={{ text: "", before: "2026-13-45" }} folders={folders} labels={labels} onApply={() => {}} onClose={() => {}} />);
+    expect(screen.getByLabelText("Tanggal sampai")).toHaveProperty("value", "");
+  });
+
   it("isian awal dipakai", () => {
     render(<AdvancedSearch initial={{ text: "rapat", unread: true }} folders={folders} labels={labels} onApply={() => {}} onClose={() => {}} />);
     expect(screen.getByLabelText("Kata")).toHaveProperty("value", "rapat");

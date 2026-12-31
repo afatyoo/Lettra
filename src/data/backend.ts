@@ -305,7 +305,12 @@ export function liveBackend(account: string, server?: string): Backend {
     createFolder: (name) => invoke("folder_create", { name }),
     renameFolder: (id, name) => invoke("folder_rename", { id, name }),
     deleteFolder: (id) => invoke("folder_delete", { id }),
-    actionBulk: (kind, ids, value, mailbox) => invoke("action_bulk", { account, kind, ids, value: value ?? null, mailbox: mailbox ?? null }),
+    async actionBulk(kind, ids, value, mailbox) {
+      // Rust menerima paling banyak 500 email sekali aksi (bulk::MAX_IDS).
+      for (let i = 0; i === 0 || i < ids.length; i += 500) {
+        await invoke("action_bulk", { account, kind, ids: ids.slice(i, i + 500), value: value ?? null, mailbox: mailbox ?? null });
+      }
+    },
     markFolderRead: (mailbox) => invoke("mark_folder_read", { account, mailbox }),
     emptyFolder: (mailbox) => invoke("empty_folder", { mailbox }),
     identities: () => invoke("identities", { account }),

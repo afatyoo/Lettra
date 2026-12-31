@@ -457,6 +457,7 @@ input, textarea { font: inherit; color: inherit; }
 .card-quick button:hover { background: color-mix(in srgb, var(--text) 12%, transparent); color: var(--text); }
 .card-quick button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 .confirm-dialog { width: min(400px, calc(100vw - 48px)); }
+.confirm-dialog .note { overflow-wrap: anywhere; }
 .confirm-dialog .cal-dialog-foot { justify-content: flex-end; }
 .confirm-dialog .cal-dialog-foot button { width: auto; height: 36px; padding: 0 16px; }
 .nav-item.drop { background: var(--selected); box-shadow: inset 0 0 0 2px var(--accent); }

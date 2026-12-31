@@ -101,7 +101,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     return () => window.removeEventListener("resize", check);
   }, []);
   useEffect(() => setCollapsed(null), [narrow]);
-  const [confirm, setConfirm] = useState<"destroy" | "destroyBulk" | "logout" | null>(null);
+  const [confirm, setConfirm] = useState<"destroy" | "logout" | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [limit, setLimit] = useState(500);
   const [section, setSection] = useState<"mail" | "contacts" | "calendar" | "tasks" | "notes">("mail");
@@ -242,7 +242,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     };
     return bawa.call(backend, {
       onMailto: (draft) => { const d = draftFromMailto(draft); openDraft({ ...emptyDraft, ...d }); },
-      onNew: () => compose(),
+      onNew: () => composeNow.current(),
       onOpenEmail: (target) => {
         if (target.account !== backend.account) {
           switchThenOpen(target);
@@ -251,7 +251,9 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
         const rencana = planOpenEmail(data.emails.map((m) => m.id), target);
         if (rencana.action === "select") {
           setSection("mail");
-          setSelectedId(target.id);
+          setQuery("");
+          setSelection(clearSelection());
+          open(data.emails.find((m) => m.id === target.id)!);
           return;
         }
         pendingOpen.current = target.id;
@@ -314,8 +316,22 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   /** Subfolder dari folder sistem (mis. Inbox/Billing) tampil di bawah folder sistemnya, bukan di daftar Folder. */
   const sysPrefixes = useMemo(() => folders.filter((f) => f.role && ROLES[f.role]).map((f) => ({ id: f.id, prefix: `${(f.path || f.name).toLowerCase()}/` })), [folders]);
   const parentSys = (f: { path?: string; role: string | null }) => (!f.role || !ROLES[f.role]) && f.path ? sysPrefixes.find((p) => f.path!.toLowerCase().startsWith(p.prefix))?.id : undefined;
+  /** Email yang diseret ke baris folder. */
+  const dropProps = (f: (typeof folders)[number]) => ({
+    onDragOver: (e: React.DragEvent) => { e.preventDefault(); setDropTarget(f.id); },
+    onDragLeave: () => setDropTarget(null),
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault();
+      setDropTarget(null);
+      if (f.id === activeId && !query) return;
+      try {
+        const ids = JSON.parse(e.dataTransfer.getData("application/json")) as string[];
+        if (Array.isArray(ids) && ids.length) moveIds(ids, f.id, folderName(f));
+      } catch { /* data bukan dari aplikasi ini */ }
+    },
+  });
   const folderRow = (f: (typeof folders)[number]) => (
-    <FolderRow key={f.id} folder={f} active={activeId === f.id && !query}
+    <FolderRow key={f.id} folder={f} active={activeId === f.id && !query} dropping={dropTarget === f.id} dropProps={dropProps(f)}
       onOpen={() => go({ mailbox: f.id })}
       onRename={(name) => backend.renameFolder(f.id, name)}
       onDelete={async () => {
@@ -388,7 +404,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     backend.thread(threadId).then((list) => { if (live) setThreadMails(list); }).catch(() => {});
     return () => { live = false; };
   }, [backend, threadId, selectedId]);
-  const thread = selected ? (threadMails.length > 1 ? threadMails : emails.filter((m) => m.threadId === selected.threadId)) : [];
+  const thread = selected ? (threadMails.length > 1 && threadMails[0].threadId === selected.threadId ? threadMails : emails.filter((m) => m.threadId === selected.threadId)) : [];
 
   const fail = (e: unknown) => setNotice(String(e));
 
@@ -405,13 +421,21 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     go({ mailbox: target.mailboxId });
   }, [backend]);
 
+  // Persetujuan hapus hanya berlaku untuk folder dan pilihan saat ditanyakan.
+  useEffect(() => {
+    setAsking(null);
+    setConfirm((old) => (old === "destroy" ? null : old));
+  }, [view, selection, selectedId]);
+
   // Email yang diminta dari notifikasi dibuka setelah folder tujuannya termuat.
   useEffect(() => {
     const target = pendingOpen.current;
     if (!target) return;
-    if (data.emails.some((m) => m.id === target)) {
+    const found = data.emails.find((m) => m.id === target);
+    if (found) {
       setSection("mail");
-      setSelectedId(target);
+      setSelection(clearSelection());
+      open(found);
       pendingOpen.current = null;
     }
   }, [data.emails]);
@@ -431,7 +455,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   }
   function open(m: Email) {
     setSelectedId(m.id);
-    setContent(null);
+    setContent((old) => (old?.id === m.id ? old : null));
     setConfirm(null);
     if (m.unread) act("seen", m, true);
   }
@@ -519,12 +543,20 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     const trash = roleFor(id, "trash");
     return !trash || !!m?.mailboxIds.includes(trash);
   };
-  /** Ke Sampah, atau minta persetujuan dulu kalau semuanya sudah di Sampah. */
+  /** Ke Sampah. Yang sudah di Sampah dihapus permanen, dan itu ditanyakan dulu. */
   function trashIds(ids: string[]) {
     if (!ids.length) return;
-    if (!ids.every(inTrashNow)) { moveRole(ids.filter((x) => !inTrashNow(x)), "trash", t("Sampah")); return; }
     const all = wholeRows(ids);
-    setAsking({ title: t("Hapus permanen?"), text: t("{n} email akan dihapus permanen dan tidak bisa diurungkan.", { n: all.length }), action: t("Ya, hapus permanen"), run: () => destroyIds(all) });
+    const gone = all.filter(inTrashNow);
+    const rest = all.filter((x) => !gone.includes(x));
+    if (!gone.length) { moveRole(ids, "trash", t("Sampah")); return; }
+    setAsking({
+      title: t("Hapus permanen?"),
+      text: rest.length ? t("{n} email di Sampah akan dihapus permanen dan tidak bisa diurungkan. {m} email lain dipindahkan ke Sampah.", { n: gone.length, m: rest.length })
+        : t("{n} email akan dihapus permanen dan tidak bisa diurungkan.", { n: gone.length }),
+      action: t("Ya, hapus permanen"),
+      run: () => { destroyIds(gone); if (rest.length) moveRole(rest, "trash", t("Sampah")); },
+    });
   }
   function moveRole(all: string[], role: string, label: string) {
     const ids = all.filter((x) => roleFor(x, role));
@@ -586,8 +618,10 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     });
   }
 
-  function flagIds(kind: "flag" | "seen", ids: string[], value: boolean) {
-    if (!ids.length) return;
+  function flagIds(kind: "flag" | "seen", picked: string[], value: boolean) {
+    if (!picked.length) return;
+    // Baris percakapan baru terlihat sudah dibaca kalau semua emailnya ikut ditandai.
+    const ids = kind === "seen" && value ? picked.flatMap((id) => rows.find((g) => g[0].id === id)?.map((m) => m.id) ?? [id]) : picked;
     const done = (m: Email) => (!ids.includes(m.id) ? m : kind === "flag" ? { ...m, flagged: value } : { ...m, unread: !value });
     setResults((old) => old && old.map(done));
     backend.actionBulk(kind, ids, value).catch(fail);
@@ -636,6 +670,9 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   function compose() {
     openDraft({ ...emptyDraft, html: signatureHtml() });
   }
+  // Baki memanggilnya kapan saja, jadi tanda tangannya harus selalu yang terbaru.
+  const composeNow = useRef(compose);
+  composeNow.current = compose;
   async function resumeDraft(d: DraftInfo) {
     const account = d.account === backend.account ? undefined : d.account;
     try {
@@ -733,16 +770,14 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     const mails = paletteMails;
     const ids = mails.map((m) => m.id);
     const picked = selection.ids.size > 0;
-    const inTrash = picked ? !!activeId && activeId === roleId("trash") : !!selected && (!roleFor(selected.id, "trash") || selected.mailboxIds.includes(roleFor(selected.id, "trash")!));
+    const inTrash = !!selected && (!roleFor(selected.id, "trash") || selected.mailboxIds.includes(roleFor(selected.id, "trash")!));
     const place = (f: (typeof folders)[number]) => ({ id: f.id, name: folderName(f), role: f.role, path: f.path?.includes("/") ? f.path : undefined });
     const oneAccount = new Set(ids.map((x) => splitId(x).account)).size === 1;
     return {
       mails, picked, composing: !!draft, syncing, caps, account: backend.account, accounts: accounts.map((a) => a.email), unified: !!backend.unified,
       folders: folders.map(place), labels: labelDefs, saved, targets: foldersFor(ids).map(place), mailLabels: oneAccount ? labelsFor(ids[0]) : [],
       canMove: (role) => mails.some((m) => { const to = roleFor(m.id, role); return !!to && !m.mailboxIds.includes(to); }),
-      // Tanpa panel baca, konfirmasi hapus permanen untuk banyak email tidak terlihat.
       canSnooze: canSnooze(ids),
-      canDelete: !(picked && inTrash && prefs.pane === "off"),
       go,
       show: (next) => { setSection(next); setNotice(""); },
       search: (q) => { setSection("mail"); setNotice(""); setQuery(q); },
@@ -752,7 +787,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       moveTo: (f) => { moveIds(ids, f.id, f.name); },
       // Palet hanya meminta konfirmasi; hapus permanen tetap lewat tombolnya.
       remove: () => {
-        if (inTrash) { setConfirm(picked ? "destroyBulk" : "destroy"); return; }
+        if (picked) { trashIds(ids); return; }
+        if (inTrash) { setConfirm("destroy"); return; }
         moveRole(ids, "trash", t("Sampah"));
       },
       flag: (value) => (picked ? flagIds("flag", ids, value) : act("flag", mails[0], value)),
@@ -769,6 +805,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      // Dialog yang terbuka memakai tombolnya sendiri. Jendela tulis bukan dialog modal.
+      if (document.querySelector('[aria-modal="true"]:not([data-shortcuts])')) return;
       const typing = (e.target as HTMLElement).closest("input:not([type=checkbox]), textarea, select, [contenteditable]");
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key.toLowerCase();
@@ -782,7 +820,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       if (e.key === "Escape" && shortcutsOpen) { setShortcutsOpen(false); return; }
       // Pintasan email tidak boleh menghapus atau memindahkan email dari layar lain.
       if (section !== "mail") return;
-      if (typing || mod || draft || menu || shortcutsOpen || folderMenu || snoozing || asking) return;
+      if (typing || mod || draft || menu || shortcutsOpen || folderMenu || labelMenu || snoozing || asking) return;
       if (e.key === "Escape") { setSelection(clearSelection()); setConfirm(null); if (prefs.pane === "off") setSelectedId(null); return; }
       if (k === "g") { pendingG.current = Date.now(); return; }
 
@@ -931,16 +969,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
                 e.preventDefault();
                 setFolderMenu({ x: e.clientX, y: e.clientY, id: f.id, name: folderName(f) });
               }}
-              onDragOver={(e) => { e.preventDefault(); setDropTarget(f.id); }}
-              onDragLeave={() => setDropTarget(null)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDropTarget(null);
-                try {
-                  const ids = JSON.parse(e.dataTransfer.getData("application/json")) as string[];
-                  if (Array.isArray(ids) && ids.length) moveIds(ids, f.id, folderName(f));
-                } catch { /* data bukan dari aplikasi ini */ }
-              }}>
+              {...dropProps(f)}>
               <Icon size={17} /> <span>{folderName(f)}</span> {n > 0 && <span className={`count ${f.role === "drafts" ? "" : "unread"}`}>{n}</span>}
             </button>
             {folders.filter((c) => parentSys(c) === f.id).map(folderRow)}
@@ -1170,9 +1199,10 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
                   onClick={(e) => {
                     if (e.shiftKey) { setSelection(range(selection, rows.map((g) => g[0].id), m.id)); return; }
                     if (e.metaKey || e.ctrlKey) { setSelection(toggle(selection, m.id)); return; }
+                    setSelection(clearSelection());
                     open(m);
                   }}
-                  onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && open(m)}>
+                  onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) { setSelection(clearSelection()); open(m); } }}>
                 <div className="card-lead">
                   <Avatar name={m.fromName || m.fromEmail} size={34} />
                   <label className="pick" onClick={(e) => e.stopPropagation()}>
@@ -1265,10 +1295,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
             <h2>{selection.ids.size} {" "}{t("dipilih")}</h2>
             <div className="selection-actions">
               <button className="btn-line" onClick={() => moveRole([...selection.ids], "archive", t("Arsip"))}>{t("Arsip")}</button>
-              <button className="btn-line" onClick={() => {
-                if (activeId && activeId === roleId("trash")) { setConfirm("destroyBulk"); return; }
-                moveRole([...selection.ids], "trash", t("Sampah"));
-              }}>{t("Hapus")}</button>
+              <button className="btn-line" onClick={() => trashIds([...selection.ids])}>{t("Hapus")}</button>
               <button className="btn-line" onClick={() => flagIds("seen", [...selection.ids], true)}>{t("Tandai dibaca")}</button>
               <button className="btn-line" onClick={() => flagIds("seen", [...selection.ids], false)}>{t("Tandai belum dibaca")}</button>
               {canSnooze([...selection.ids]) && <button className="btn-line" onClick={() => askSnooze([...selection.ids])}>{t("Tunda")}</button>}
@@ -1283,13 +1310,6 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
               </select>
               <button className="btn-line" onClick={() => setSelection(clearSelection())}>{t("Batal pilih")}</button>
             </div>
-            {confirm === "destroyBulk" && (
-              <div className="confirm-row">
-                <p className="note">{t("Email di Sampah akan dihapus permanen dan tidak bisa diurungkan.")}</p>
-                <button className="btn-danger" onClick={() => destroyIds([...selection.ids])}>{t("Ya, hapus permanen")}</button>
-                <button className="btn-line" onClick={() => setConfirm(null)}>{t("Batal")}</button>
-              </div>
-            )}
           </div>
         ) : selected ? (
           <Reader key={selected.id} backend={mailer(ownerOf(selected.id))} email={selected} thread={thread} onSelect={open} onRead={(m) => act("seen", m, true)}
@@ -1340,9 +1360,9 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
           { id: "tugas", label: t("Buat tugas"), onSelect: () => void makeTask(menu.email) },
           { id: "catatan", label: t("Buat catatan"), onSelect: () => void makeNote(menu.email) },
           { id: "sep-1", separator: true },
-          { id: "dibaca", label: t("Tandai dibaca"), onSelect: () => backend.actionBulk("seen", targetIds(menu.email), true).catch(fail) },
-          { id: "belum", label: t("Tandai belum dibaca"), onSelect: () => backend.actionBulk("seen", targetIds(menu.email), false).catch(fail) },
-          { id: "bintang", label: menu.email.flagged ? t("Hapus bintang") : t("Beri bintang"), onSelect: () => backend.actionBulk("flag", targetIds(menu.email), !menu.email.flagged).catch(fail) },
+          { id: "dibaca", label: t("Tandai dibaca"), onSelect: () => flagIds("seen", targetIds(menu.email), true) },
+          { id: "belum", label: t("Tandai belum dibaca"), onSelect: () => flagIds("seen", targetIds(menu.email), false) },
+          { id: "bintang", label: menu.email.flagged ? t("Hapus bintang") : t("Beri bintang"), onSelect: () => flagIds("flag", targetIds(menu.email), !menu.email.flagged) },
           ...(canSnooze(targetIds(menu.email)) ? [{ id: "tunda", label: t("Tunda…"), onSelect: () => askSnooze(targetIds(menu.email)) }] : []),
           ...(targetIds(menu.email).some((x) => until.has(x)) ? [{ id: "kembalikan", label: t("Kembalikan sekarang"), onSelect: () => void snoozeIds(targetIds(menu.email), null).catch(fail) }] : []),
           { id: "sep-2", separator: true },
