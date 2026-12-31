@@ -19,4 +19,4 @@ Only the newest release gets fixes. Lettra checks for updates by itself, or use 
 * Private keys for OpenPGP and S/MIME are sealed with AES-256-GCM, using a key kept in that same password store. Only the protected part of an email is shown. OpenPGP content that fails its integrity check is not shown, and S/MIME content without such a check cannot load images from the internet unless it has a valid signature.
 * Update packages are signed, and the app checks the signature before installing.
 
-Lettra has been reviewed by its own developers. It has not had an independent security audit.
+Lettra has been reviewed by its own developers. It has not had an independent security audit. The libraries it uses are checked against the public GitHub and RustSec vulnerability lists every week and whenever they change.

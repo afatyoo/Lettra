@@ -8,6 +8,10 @@ Full notes and installers for each version are on the [releases page](https://gi
 
 * Get beta versions: a setting in Settings > About for people who want new features early. It is off by default, and everyone else only gets stable versions.
 
+### Fixed
+
+* Linux: update the D-Bus libraries (`zbus`, `zvariant`) to versions that fix three known vulnerabilities. A malformed message could cut Lettra off from D-Bus, use up its memory or cause a crash.
+
 ## 0.1.2 (December 2026)
 
 ### New
