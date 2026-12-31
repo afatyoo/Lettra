@@ -119,6 +119,7 @@ describe("template di Pengaturan", () => {
     await waitFor(async () => expect((await isi(b)).map((x) => x.name)).toEqual(["Baru namanya", "Template 2"]));
     fireEvent.click(within(panel).getByRole("option", { name: "Baru namanya" }));
     fireEvent.click(within(panel).getByRole("button", { name: /Hapus$/ }));
+    fireEvent.click(within(panel).getByRole("button", { name: "Ya, hapus" }));
     await waitFor(async () => expect((await isi(b)).map((x) => x.name)).toEqual(["Template 2"]));
   });
 
@@ -132,5 +133,22 @@ describe("template di Pengaturan", () => {
     await within(panel).findByText("Akun tidak ditemukan");
     expect((within(panel).getByRole("button", { name: "Simpan" }) as HTMLButtonElement).disabled).toBe(true);
     expect(b.setSetting).not.toHaveBeenCalled();
+  });
+});
+
+describe("template yang belum disimpan", () => {
+  it("tetap ada setelah pindah bagian, dan hapus bisa dibatalkan", async () => {
+    const b = demoBackend();
+    await saveTemplates(b, [{ id: "a", name: "Lama", html: "<p>Satu</p>" }]);
+    render(<SettingsDialog backend={b} signature="" onSignatureSaved={() => {}} onAccount={() => {}} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Template" }));
+    fireEvent.change(await screen.findByLabelText("Nama"), { target: { value: "Belum disimpan" } });
+    fireEvent.click(screen.getByRole("tab", { name: "Umum" }));
+    expect(screen.queryByRole("tabpanel", { name: "Template" })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Template" }));
+    expect((screen.getByLabelText("Nama") as HTMLInputElement).value).toBe("Belum disimpan");
+    fireEvent.click(screen.getByRole("button", { name: /Hapus$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Batal" }));
+    expect((await isi(b)).map((x) => x.name)).toEqual(["Lama"]);
   });
 });
