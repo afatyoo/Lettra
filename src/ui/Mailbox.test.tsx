@@ -272,3 +272,25 @@ describe("Mailbox, balas dan teruskan", () => {
     expect(await isi()).toEqual(["budi@contoh.test", "Abu", "sari@contoh.test"]);
   });
 });
+
+describe("Mailbox, muat email lama", () => {
+  it("tidak bilang habis kalau masih ada email di cache yang baru ditampilkan", async () => {
+    const backend = demoBackend();
+    backend.live = true;
+    backend.loadOlder = vi.fn(async () => 0);
+    const asli = backend.snapshot.bind(backend);
+    let isi = 500;
+    backend.snapshot = async (v, limit = 500) => {
+      const s = await asli(v, limit);
+      return { ...s, emails: Array.from({ length: Math.min(isi, limit) }, (_, i) => ({ ...s.emails[0], id: `x${i}`, threadId: `x${i}` })) };
+    };
+    render(<Mailbox backend={backend} onAccount={() => {}} />);
+    const tombol = await screen.findByRole("button", { name: "Muat email lama" });
+    isi = 520;
+    fireEvent.click(tombol);
+    await waitFor(() => expect(document.querySelectorAll(".card").length).toBe(520));
+    expect(screen.queryByText("Tidak ada email yang lebih lama.")).toBeNull();
+    fireEvent.click(tombol);
+    expect(await screen.findByText("Tidak ada email yang lebih lama.")).toBeTruthy();
+  }, 30_000);
+});

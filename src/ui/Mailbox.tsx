@@ -1221,7 +1221,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
                 .then((all) => {
                   const n = all.reduce((a, b) => a + b, 0);
                   if (data.emails.length >= limit) setLimit((old) => old + 500);
-                  if (n === 0) setNotice(t("Tidak ada email yang lebih lama."));
+                  else if (n === 0) setNotice(t("Tidak ada email yang lebih lama."));
                 })
                 .catch(fail);
             }}>{t("Muat email lama")}</button>
