@@ -78,7 +78,23 @@ class NoteStore {
   private request = 0;
   private counter = 0;
 
-  constructor(public api: NotesApi) {}
+  constructor(public api: NotesApi, private account = "") {
+    try {
+      const v: unknown = JSON.parse(localStorage.getItem(this.labelsKey()) ?? "[]");
+      if (account && Array.isArray(v)) this.extraLabels = v.filter((x): x is string => typeof x === "string" && x !== "");
+    } catch { /* penyimpanan tidak tersedia */ }
+  }
+
+  private labelsKey() {
+    return `lettra.noteLabels:${this.account}`;
+  }
+
+  /** Label baru yang belum dipakai catatan hanya ada di perangkat ini, dipisah per akun. */
+  private setExtraLabels(next: string[]) {
+    this.extraLabels = next;
+    if (!this.account) return;
+    try { localStorage.setItem(this.labelsKey(), JSON.stringify(next)); } catch { /* penyimpanan tidak tersedia */ }
+  }
 
   subscribe(fn: () => void) {
     this.listeners.add(fn);
@@ -115,7 +131,9 @@ class NoteStore {
       if (!s.focused?.() && !dirty(s)) { s.deleted = true; this.sessions.delete(s); }
       return;
     }
-    if (second(now.updated) < second(s.server.updated) || signature(now) === signature(s.server)) return;
+    if (second(now.updated) < second(s.server.updated)) return;
+    // Isinya sama, waktunya baru (mis. nama label diganti): simpanan berikutnya harus memakai waktu yang baru.
+    if (signature(now) === signature(s.server)) { s.server = withoutData(now); return; }
     // Ketikan yang belum tersimpan tidak disimpan diam-diam di atas versi yang lebih baru.
     if (dirty(s)) { s.remoteChanged = true; clearTimeout(s.timer); }
     else if (s.focused?.()) s.remoteChanged = true;
@@ -374,7 +392,7 @@ class NoteStore {
 
   addLabel(name: string): string {
     const clean = this.checkLabel(name);
-    this.extraLabels = [...this.extraLabels, clean];
+    this.setExtraLabels([...this.extraLabels, clean]);
     this.notify();
     return clean;
   }
@@ -394,7 +412,7 @@ class NoteStore {
       throw e;
     }
     this.generation += 1;
-    this.extraLabels = swap(this.extraLabels);
+    this.setExtraLabels(swap(this.extraLabels));
     this.list = this.list?.map((n) => ({ ...n, labels: swap(n.labels) })) ?? null;
     for (const s of this.sessions) if (s.server) s.server = { ...s.server, labels: swap(s.server.labels) };
     this.notify();
@@ -406,9 +424,10 @@ class NoteStore {
 const stores = new Map<string | NotesApi, NoteStore>();
 function storeFor(api: NotesApi): NoteStore {
   const account = (api as { account?: unknown }).account;
-  const key = typeof account === "string" && account ? account : api;
+  const email = typeof account === "string" ? account : "";
+  const key = email || api;
   let store = stores.get(key);
-  if (!store) stores.set(key, (store = new NoteStore(api)));
+  if (!store) stores.set(key, (store = new NoteStore(api, email)));
   else store.api = api;
   return store;
 }
@@ -483,7 +502,7 @@ export function Notes({ backend, accountNote, refresh, initialUid, empty }: { /*
   }, [list, view, query]);
   // Catatan baru yang gagal disimpan belum ada di server, tapi harus bisa dibuka lagi.
   const unsaved = [...store.sessions].filter((s) => !s.uid && s.error && !s.deleted);
-  const failed = new Map([...store.sessions].filter((s) => s.uid && s.error).map((s) => [s.uid!, s]));
+  const failed = new Map([...store.sessions].filter((s) => s.uid && (s.error || (s.remoteChanged && dirty(s)))).map((s) => [s.uid!, s]));
   const current = active && !active.deleted ? active : null;
 
   function startNew() {

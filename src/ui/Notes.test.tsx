@@ -234,6 +234,53 @@ describe("bentrok versi", () => {
     expect(api.saveNote.mock.calls[1][0]).toMatchObject({ base: "2026-12-06T00:00:00Z", html: "<div>Ide saya lagi</div>" });
   });
 
+  /** Seperti pim_sync.rs: base basi ditolak, dan mengganti nama label menaikkan waktu ubah. */
+  function strict() {
+    const api = server(samples());
+    let clock = Date.parse("2026-12-20T00:00:00Z");
+    const stamp = () => new Date((clock += 1000)).toISOString();
+    const save = api.saveNote.getMockImplementation()!;
+    api.saveNote.mockImplementation(async (input) => {
+      const old = api.list.find((x) => x.uid === input.uid);
+      if (old && input.base && input.base !== old.updated) throw "Catatan ini sudah diubah di perangkat lain. Muat versi terbaru dulu.";
+      const saved = { ...(await save(input)), updated: stamp() };
+      api.list = api.list.map((x) => (x.uid === saved.uid ? saved : x));
+      return saved;
+    });
+    api.renameNoteLabel.mockImplementation(async (from, to) => {
+      api.list = api.list.map((x) => (x.labels.includes(from) ? { ...x, labels: x.labels.map((l) => (l === from ? to : l)).filter(Boolean), updated: stamp() } : x));
+    });
+    return { api, stamp };
+  }
+
+  it("mengganti nama label catatan yang terbuka tidak dianggap diubah di perangkat lain", async () => {
+    const { api } = strict();
+    await show(api);
+    await open("Belanja");
+    fireEvent.click(screen.getByLabelText("Menu Rumah"));
+    fireEvent.click(screen.getByText("Ubah nama"));
+    fireEvent.change(screen.getByLabelText("Nama label"), { target: { value: "Dapur" } });
+    fireEvent.click(screen.getByText("Simpan"));
+    await tick();
+    type("<div>Belanja beras</div>");
+    await tick(1500);
+    expect(screen.queryByText(/sudah diubah di perangkat lain/)).toBeNull();
+    expect(api.list.find((x) => x.uid === "a")).toMatchObject({ html: "<div>Belanja beras</div>", labels: ["Dapur"] });
+  });
+
+  it("bentrok saat catatan ditinggal terlihat di daftar, dan ketikannya masih ada", async () => {
+    const { api, stamp } = strict();
+    await show(api);
+    await open("Ide");
+    api.list = api.list.map((x) => (x.uid === "c" ? note("c", "<div>Ide</div><div>ponsel</div>", { updated: stamp() }) : x));
+    type("<div>Ide laptop</div>");
+    await open("Belanja");
+    expect(screen.getByText("Belum tersimpan").closest("button")!.textContent).toContain("Ide");
+    await open("Ide");
+    expect(body().textContent).toBe("Ide laptop");
+    expect(screen.getByText("Simpan versi saya")).toBeTruthy();
+  });
+
   it("muat versi terbaru membuang ketikan", async () => {
     const api = server(samples());
     await show(api);
@@ -471,6 +518,23 @@ describe("sematan, label, hapus", () => {
     expect(titles()).toHaveLength(0);
     fireEvent.click(side.getByText("Semua catatan"));
     expect(titles()).toHaveLength(3);
+  });
+
+  it("label baru yang belum dipakai diingat per akun", async () => {
+    localStorage.setItem("lettra.noteLabels:sari@contoh.test", '["Resep"]');
+    await show(Object.assign(server(samples()), { account: "sari@contoh.test" }));
+    const side = within(screen.getByRole("navigation"));
+    expect(side.getByText("Resep")).toBeTruthy();
+    fireEvent.click(side.getByLabelText("Label baru"));
+    fireEvent.change(side.getByLabelText("Nama label baru"), { target: { value: "Ide" } });
+    fireEvent.click(side.getByText("Simpan"));
+    await tick();
+    fireEvent.click(side.getByLabelText("Menu Resep"));
+    fireEvent.click(side.getByText("Hapus"));
+    fireEvent.click(side.getByText("Ya, hapus"));
+    await tick();
+    expect(localStorage.getItem("lettra.noteLabels:sari@contoh.test")).toBe('["Ide"]');
+    localStorage.removeItem("lettra.noteLabels:sari@contoh.test");
   });
 
   it("hapus minta kepastian dan menampilkan kegagalan", async () => {
