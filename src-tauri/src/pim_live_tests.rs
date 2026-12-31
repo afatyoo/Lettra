@@ -627,11 +627,12 @@ async fn urungkan_kirim(make: fn(&std::path::Path) -> Arc<Active>) {
     flush(&a).await;
     let left: Vec<i64> = a.db.lock().unwrap().ops().unwrap().iter().map(|o| o.id).collect();
     assert_eq!(left, [batal], "yang batal tetap di Kotak Keluar sampai dibuka lagi");
-    for _ in 0..50 {
+    // Server uji di CI kadang lama mengantar; berhenti menunggu begitu emailnya sampai.
+    for _ in 0..90 {
         if !arrived().await.is_empty() {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     assert_eq!(arrived().await, [format!("{} kirim", guest.tag)]);
