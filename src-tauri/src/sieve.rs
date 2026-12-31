@@ -311,15 +311,45 @@ pub fn block_rule(email: &str, junk: Option<&str>) -> Rule {
     }
 }
 
-/// Sudah ada aturan blokir untuk alamat ini?
-pub fn sudah_diblokir(rules: &[Rule], email: &str) -> bool {
+/// Aturan ini, bila menyala, membuang semua email dari alamat itu ke Junk atau menghapusnya.
+fn memblokir(r: &Rule, email: &str, junk: Option<&str>) -> bool {
     let target = email.trim().to_lowercase();
-    rules.iter().any(|r| {
-        r.conditions.iter().any(|c| match c {
-            Condition::From { op, value } => op == "is" && value.trim().to_lowercase() == target,
-            _ => false,
-        })
+    let dari = |c: &Condition| matches!(c, Condition::From { op, value } if op == "is" && value.trim().to_lowercase() == target);
+    // Dengan syarat tambahan, aturannya hanya mengenai sebagian emailnya.
+    let kena = !r.conditions.is_empty() && if r.match_all { r.conditions.iter().all(dari) } else { r.conditions.iter().any(dari) };
+    kena && r.actions.iter().any(|a| match a {
+        Action::Discard => true,
+        Action::MoveTo { folder } => junk == Some(folder.as_str()),
+        _ => false,
     })
+}
+
+/// Sudah ada aturan blokir yang menyala untuk alamat ini?
+pub fn sudah_diblokir(rules: &[Rule], email: &str, junk: Option<&str>) -> bool {
+    rules.iter().any(|r| r.enabled && memblokir(r, email, junk))
+}
+
+/// Pastikan alamat ini diblokir. `false`: sudah diblokir, tidak ada yang berubah.
+pub fn add_block(rules: &mut Vec<Rule>, email: &str, junk: Option<&str>) -> bool {
+    if sudah_diblokir(rules, email, junk) {
+        return false;
+    }
+    if let Some(r) = rules.iter_mut().find(|r| memblokir(r, email, junk)) {
+        r.enabled = true;
+        return true;
+    }
+    let mut baru = block_rule(email, junk);
+    // Id-nya bisa sudah dipakai aturan blokir yang diubah pengguna, atau alamat yang mirip.
+    let dasar = baru.id.clone();
+    let mut n = 2;
+    while rules.iter().any(|r| r.id == baru.id) {
+        baru.id = format!("{dasar}-{n}");
+        n += 1;
+    }
+    // Di depan dan berhenti di situ, supaya aturan lain untuk pengirim yang sama tidak tetap memindahkan emailnya.
+    baru.stop = true;
+    rules.insert(0, baru);
+    true
 }
 
 #[cfg(test)]
@@ -483,7 +513,33 @@ mod tests {
         assert_eq!(r.conditions, vec![Condition::From { op: "is".into(), value: "Budi@Contoh.test".into() }]);
         assert_eq!(r.actions, vec![Action::MoveTo { folder: "Junk".into() }]);
         assert_eq!(block_rule("a@b.test", None).actions, vec![Action::Discard]);
-        assert!(sudah_diblokir(&[r], "budi@contoh.test"));
-        assert!(!sudah_diblokir(&[], "budi@contoh.test"));
+        assert!(sudah_diblokir(&[r], "budi@contoh.test", Some("Junk")));
+        assert!(!sudah_diblokir(&[], "budi@contoh.test", Some("Junk")));
+    }
+
+    #[test]
+    fn aturan_lain_dari_pengirim_yang_sama_bukan_blokir() {
+        let blokir = block_rule("budi@contoh.test", Some("Junk"));
+        let cek = |r: Rule| sudah_diblokir(&[r], "budi@contoh.test", Some("Junk"));
+        assert!(cek(Rule { actions: vec![Action::MarkRead, Action::Discard], ..blokir.clone() }));
+        assert!(!cek(Rule { enabled: false, ..blokir.clone() }));
+        assert!(!cek(Rule { actions: vec![Action::MoveTo { folder: "Kerja".into() }], ..blokir.clone() }));
+        assert!(!cek(Rule { actions: vec![Action::Flag], ..blokir.clone() }));
+        let sebagian = vec![blokir.conditions[0].clone(), Condition::HasAttachment];
+        assert!(!cek(Rule { conditions: sebagian.clone(), ..blokir.clone() }));
+        assert!(cek(Rule { conditions: sebagian, match_all: false, ..blokir }));
+    }
+
+    #[test]
+    fn blokir_menyalakan_yang_mati_dan_tidak_membentur_id_lain() {
+        let mut rules = vec![Rule { enabled: false, ..block_rule("budi@contoh.test", Some("Junk")) }];
+        assert!(add_block(&mut rules, "Budi@contoh.test", Some("Junk")));
+        assert_eq!((rules.len(), rules[0].enabled), (1, true));
+        assert!(!add_block(&mut rules, "budi@contoh.test", Some("Junk")));
+
+        rules[0].actions = vec![Action::MoveTo { folder: "Kerja".into() }];
+        assert!(add_block(&mut rules, "budi@contoh.test", Some("Junk")));
+        assert_eq!((rules.len(), rules[0].id.as_str(), rules[0].stop), (2, "blokir-budi-contoh-test-2", true));
+        validate_rules(&rules, &["Kerja".into(), "Junk".into()]).unwrap();
     }
 }

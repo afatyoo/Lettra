@@ -309,7 +309,8 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: b
     let is_new = |u: u32| match known.get(&u) {
         // Email baru yang lebih dulu ditemukan pencarian tetap diberitahukan.
         Some(m) => u > max_known && found.contains(&m.id) && !pending.contains(&m.id),
-        None => u > max_known || u >= min_known,
+        // Yang masih menunggu dipindah tetap di folder ini di server, tapi tidak lagi di layar.
+        None => (u > max_known || u >= min_known) && !pending.contains(&email_id(uv, u, folder)),
     };
     let mut fresh_uids: Vec<u32> = on_server.iter().copied().filter(|u| is_new(*u)).collect();
     fresh_uids.sort_unstable_by(|a, b| b.cmp(a));
@@ -434,8 +435,10 @@ pub async fn older(s: &mut ImapSession, store: &Db, folder: &str) -> Result<usiz
     let mut uids: Vec<u32> = s.uid_search(format!("UID 1:{}", min - 1)).await.map_err(imap_err)?.into_iter().collect();
     uids.sort_unstable_by(|a, b| b.cmp(a));
     uids.truncate(BATCH);
-    let list = fetch_headers(s, folder, uv, &uids).await?;
+    let mut list = fetch_headers(s, folder, uv, &uids).await?;
     let mut st = db(store);
+    let pending = pending_ids(&st.ops()?);
+    list.retain(|m| !pending.contains(&m.id));
     st.upsert_emails(&list)?;
     prune_found(&st, folder, uv, uids.last().copied().unwrap_or(min))?;
     Ok(list.len())
@@ -819,7 +822,10 @@ pub(crate) fn cache_found(store: &Db, folder: &str, list: &[Email]) -> Result<()
         }
     }
     st.set_meta(&found_key(folder), &serde_json::to_string(&ids).unwrap_or_default())?;
-    st.upsert_emails(list)?;
+    // Email yang menunggu dipindah tidak dikembalikan ke folder lamanya.
+    let pending = pending_ids(&st.ops()?);
+    let list: Vec<Email> = list.iter().filter(|m| !pending.contains(&m.id)).cloned().collect();
+    st.upsert_emails(&list)?;
     Ok(())
 }
 
@@ -846,18 +852,10 @@ fn prune_found(st: &Store, folder: &str, uv: u32, from: u32) -> Result<(), Error
 /// Kirim antrean aksi ke server IMAP, dengan aturan yang sama dengan `ops::flush`:
 /// aksi yang tertimpa dibuang, aksi yang ditolak dibatalkan dan dilaporkan.
 pub async fn flush(s: &mut ImapSession, store: &Db) -> Result<Vec<String>, Error> {
-    let mut queued = crate::ops::ready(&db(store))?;
+    let queued = crate::ops::ready(&db(store))?;
     if queued.is_empty() {
         return Ok(Vec::new());
     }
-    let stale = crate::ops::redundant(&queued);
-    {
-        let st = db(store);
-        for id in &stale {
-            st.delete_op(*id)?;
-        }
-    }
-    queued.retain(|o| !stale.contains(&o.id));
     let caps = caps(s).await;
     let mut problems = Vec::new();
     let mut cleared: HashSet<String> = HashSet::new();
@@ -892,12 +890,26 @@ pub async fn flush(s: &mut ImapSession, store: &Db) -> Result<Vec<String>, Error
             Ok(()) => db(store).delete_op(op.id)?,
             Err(Error::Rejected(m)) => {
                 problems.push(format!("Perubahan pada \"{}\" ditolak server: {m}", crate::ops::subject_of(store, &id)));
-                db(store).delete_op(op.id)?;
+                let mut st = db(store);
+                if !crate::ops::undo_local(&mut st, &op)? {
+                    recheck(&st, &op)?;
+                }
+                st.delete_op(op.id)?;
             }
             Err(other) => return Err(other),
         }
     }
     Ok(problems)
+}
+
+/// Folder yang disebut aksi ini diperiksa penuh di sinkron berikutnya, walau tidak berubah di server.
+fn recheck(st: &Store, op: &Op) -> Result<(), Error> {
+    let from = op.payload["id"].as_str().and_then(parse_id).map(|(_, _, f)| f);
+    for f in from.into_iter().chain(op.payload["mailbox"].as_str()) {
+        st.remove_meta(&format!("imap.sig.{f}"))?;
+        st.remove_meta(&format!("imap.modseq.{f}"))?;
+    }
+    Ok(())
 }
 
 async fn select_for(s: &mut ImapSession, id: &str) -> Result<Option<(u32, String)>, Error> {
@@ -984,7 +996,7 @@ pub async fn caps(s: &mut ImapSession) -> Caps {
 pub async fn execute(s: &mut ImapSession, caps: &Caps, op: &Op) -> Result<(), Error> {
     let id = op.payload["id"].as_str().unwrap_or_default();
     let on = op.payload["value"].as_bool().unwrap_or(false);
-    let Some((uid, _folder)) = select_for(s, id).await? else { return Ok(()) };
+    let Some((uid, folder)) = select_for(s, id).await? else { return Ok(()) };
     match op.kind.as_str() {
         "seen" => store_flag(s, uid, "\\Seen", on).await,
         "flag" => store_flag(s, uid, "\\Flagged", on).await,
@@ -1004,6 +1016,9 @@ pub async fn execute(s: &mut ImapSession, caps: &Caps, op: &Op) -> Result<(), Er
             let target = op.payload["mailbox"].as_str().unwrap_or_default();
             if target.is_empty() {
                 return Err(Error::Rejected("Pilih folder tujuan".into()));
+            }
+            if target == folder {
+                return Ok(());
             }
             if caps.mv {
                 s.uid_mv(uid.to_string(), target).await.map_err(imap_err)
@@ -1160,6 +1175,32 @@ pub(crate) async fn watch<F: std::future::Future<Output = ()>>(a: &crate::accoun
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn penolakan_tanpa_keadaan_lama_memeriksa_ulang_kedua_folder() {
+        let st = Store::memory().unwrap();
+        for f in ["INBOX", "Arsip", "Lain"] {
+            st.set_meta(&format!("imap.sig.{f}"), "x").unwrap();
+            st.set_meta(&format!("imap.modseq.{f}"), "1").unwrap();
+        }
+        recheck(&st, &Op { id: 1, kind: "move".into(), payload: json!({ "id": email_id(1, 5, "INBOX"), "mailbox": "Arsip" }), error: None }).unwrap();
+        let left: Vec<&str> = ["INBOX", "Arsip", "Lain"].into_iter().filter(|f| st.meta(&format!("imap.sig.{f}")).unwrap().is_some() || st.meta(&format!("imap.modseq.{f}")).unwrap().is_some()).collect();
+        assert_eq!(left, ["Lain"]);
+    }
+
+    #[test]
+    fn pencarian_tidak_membatalkan_pemindahan_yang_masih_menunggu() {
+        let mut st = Store::memory().unwrap();
+        let mail = |uid: u32| Email { id: email_id(1, uid, "INBOX"), received_at: "2026-12-01T00:00:00Z".into(), mailbox_ids: vec!["INBOX".into()], ..Default::default() };
+        st.upsert_emails(&[mail(5)]).unwrap();
+        crate::ops::queue_email(&mut st, "move", json!({ "id": mail(5).id, "mailbox": "Arsip" }), true).unwrap();
+        let store: Db = std::sync::Mutex::new(st);
+        cache_found(&store, "INBOX", &[mail(5), mail(6)]).unwrap();
+        let st = store.lock().unwrap();
+        assert_eq!(st.email(&mail(5).id).unwrap().unwrap().mailbox_ids, ["Arsip"]);
+        assert!(st.email(&mail(6).id).unwrap().is_some());
+    }
 
     #[test]
     fn isi_dari_bagian_dan_lampiran_belum_diunduh() {

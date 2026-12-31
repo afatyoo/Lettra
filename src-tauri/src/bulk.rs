@@ -38,11 +38,9 @@ pub fn validate_bulk(kind: &str, ids: &[String], mailbox: Option<&str>) -> Resul
 }
 
 /// Terapkan aksi ke cache lalu ke antrean, untuk semua id.
-pub fn apply_bulk_local(store: &mut Store, kind: &str, ids: &[String], value: Option<bool>, mailbox: Option<&str>) -> Result<(), String> {
+pub fn apply_bulk_local(store: &mut Store, kind: &str, ids: &[String], value: Option<bool>, mailbox: Option<&str>, hold: bool) -> Result<(), String> {
     for id in ids {
-        let payload = json!({ "id": id, "value": value, "mailbox": mailbox });
-        ops::apply_local(store, kind, &payload)?;
-        store.push_op(kind, &payload)?;
+        ops::queue_email(store, kind, json!({ "id": id, "value": value, "mailbox": mailbox }), hold)?;
     }
     Ok(())
 }
@@ -88,13 +86,13 @@ mod tests {
         let mut store = Store::memory().unwrap();
         store.upsert_emails(&[email("a"), email("b"), email("c")]).unwrap();
 
-        apply_bulk_local(&mut store, "seen", &ids(&["a", "b"]), Some(true), None).unwrap();
+        apply_bulk_local(&mut store, "seen", &ids(&["a", "b"]), Some(true), None, false).unwrap();
         let semua = store.emails_in("inbox", 10).unwrap();
         let belum: Vec<_> = semua.iter().filter(|m| m.unread).map(|m| m.id.clone()).collect();
         assert_eq!(belum, ["c"]);
         assert_eq!(store.ops().unwrap().len(), 2);
 
-        apply_bulk_local(&mut store, "move", &ids(&["a", "b", "c"]), None, Some("arsip")).unwrap();
+        apply_bulk_local(&mut store, "move", &ids(&["a", "b", "c"]), None, Some("arsip"), false).unwrap();
         assert_eq!(store.emails_in("arsip", 10).unwrap().len(), 3);
         assert!(store.emails_in("inbox", 10).unwrap().is_empty());
         assert_eq!(store.ops().unwrap().len(), 5);

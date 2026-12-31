@@ -248,9 +248,7 @@ pub fn wake(st: &mut Store, now: DateTime<Utc>, tidy: bool) -> Result<Vec<Email>
     out.sort_by(|a, b| b.received_at.cmp(&a.received_at));
     // Cukup email terbaru yang ditandai: percakapan sepuluh email bukan sepuluh email baru.
     for m in out.iter_mut().filter(|m| !m.unread) {
-        let payload = json!({ "id": m.id, "value": false, "mailbox": null });
-        crate::ops::apply_local(st, "seen", &payload)?;
-        st.push_op("seen", &payload)?;
+        crate::ops::queue_email(st, "seen", json!({ "id": m.id, "value": false, "mailbox": null }), false)?;
         m.unread = true;
     }
     Ok(out)
