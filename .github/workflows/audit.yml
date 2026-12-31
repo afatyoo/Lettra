@@ -1,0 +1,47 @@
+name: audit
+
+# Mencocokkan semua pustaka di pnpm-lock.yaml dan Cargo.lock dengan daftar celah keamanan publik
+# (GitHub Advisory dan RustSec). Mingguan juga, karena celah baru bisa muncul tanpa ada kode yang berubah.
+on:
+  pull_request:
+    paths: &files
+      - pnpm-lock.yaml
+      - package.json
+      - src-tauri/Cargo.lock
+      - src-tauri/Cargo.toml
+      - src-tauri/.cargo/audit.toml
+      - .github/workflows/audit.yml
+  push:
+    branches: [main]
+    paths: *files
+  schedule:
+    - cron: "17 2 * * 1" # Senin 09.17 WIB
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with: { version: 10 }
+      # Yang ikut ke aplikasi: semua tingkat. Alat build saja: mulai dari tingkat tinggi.
+      - run: pnpm audit --prod
+      - run: pnpm audit --audit-level high
+
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - run: cargo install cargo-audit --version 0.23.0 --locked
+      # Celah membuat pemeriksaan gagal. Pustaka yang tidak dirawat lagi hanya jadi peringatan.
+      - run: cargo audit
+        working-directory: src-tauri

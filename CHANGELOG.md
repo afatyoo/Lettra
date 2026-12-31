@@ -2,6 +2,12 @@
 
 Full notes and installers for each version are on the [releases page](https://github.com/afatyoo/Lettra/releases).
 
+## Unreleased
+
+### Fixed
+
+* Linux: update the D-Bus libraries (`zbus`, `zvariant`) to versions that fix three known vulnerabilities. A malformed message could cut Lettra off from D-Bus, use up its memory or cause a crash.
+
 ## 0.1.2 (December 2026)
 
 ### New
