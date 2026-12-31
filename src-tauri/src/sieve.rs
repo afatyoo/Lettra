@@ -190,11 +190,27 @@ fn uji(rule: &Rule) -> Option<String> {
     }
 }
 
-/// Batas tanggal balasan cuti, dalam UTC seperti isian di layar.
+/// Zona dan tanggal untuk `currentdate` dari satu batas waktu UTC. Batasnya awal atau akhir hari di komputer pengguna,
+/// jadi dipilih offset yang membuat saat itu tepat tengah malam. Dihitung dari isinya saja, bukan dari zona komputer ini,
+/// supaya skripnya sama di komputer mana pun.
+fn local_day(at: &str, end: bool) -> Option<(String, String)> {
+    use chrono::{Duration, Timelike};
+    let Ok(t) = chrono::DateTime::parse_from_rfc3339(at) else { return at.get(..10).map(|d| ("+0000".into(), d.into())) };
+    // Akhir hari ditulis 23:59:59; satu detik kemudian sudah hari berikutnya.
+    let start = t.to_utc() + Duration::seconds(if end { 1 } else { 0 });
+    let minutes = i64::from(start.hour() * 60 + start.minute());
+    // Offset terbesar di dunia +14:00.
+    let offset = if minutes >= 600 { 1440 - minutes } else { -minutes };
+    let day = (start + Duration::minutes(offset)).date_naive() - Duration::days(if end { 1 } else { 0 });
+    let sign = if offset < 0 { '-' } else { '+' };
+    Some((format!("{sign}{:02}{:02}", offset.abs() / 60, offset.abs() % 60), day.format("%Y-%m-%d").to_string()))
+}
+
+/// Batas tanggal balasan cuti.
 fn dates(v: &Vacation) -> Vec<String> {
     [("ge", &v.from_date), ("le", &v.to_date)]
         .into_iter()
-        .filter_map(|(op, d)| d.as_deref().and_then(|d| d.get(..10)).map(|d| format!("currentdate :zone \"+0000\" :value \"{op}\" \"date\" {}", kutip(d))))
+        .filter_map(|(op, d)| local_day(d.as_deref()?, op == "le").map(|(zone, day)| format!("currentdate :zone \"{zone}\" :value \"{op}\" \"date\" {}", kutip(&day))))
         .collect()
 }
 
@@ -398,6 +414,28 @@ mod tests {
     fn tanda_ditulis_sebelum_pindah() {
         let skrip = generate(&[rule(vec![kondisi_from("is", "x")], vec![Action::MoveTo { folder: "Kerja".into() }, Action::Flag])]);
         assert!(skrip.contains("addflag \"\\\\Flagged\";\n  fileinto \"Kerja\";"), "{skrip}");
+    }
+
+    #[test]
+    fn hari_cuti_mengikuti_waktu_setempat() {
+        let day = |at: &str, end: bool| local_day(at, end).unwrap();
+        let is = |zone: &str, date: &str| (zone.to_string(), date.to_string());
+        // Jakarta, 20 sampai 31 Desember.
+        assert_eq!(day("2026-12-19T17:00:00Z", false), is("+0700", "2026-12-20"));
+        assert_eq!(day("2026-12-31T16:59:59Z", true), is("+0700", "2026-12-31"));
+        // New York dan India.
+        assert_eq!(day("2026-12-20T05:00:00Z", false), is("-0500", "2026-12-20"));
+        assert_eq!(day("2027-01-01T04:59:59Z", true), is("-0500", "2026-12-31"));
+        assert_eq!(day("2026-12-19T18:30:00Z", false), is("+0530", "2026-12-20"));
+        // Skrip dari versi lama tetap sama, jadi tidak ditulis ulang.
+        assert_eq!(day("2026-12-20T00:00:00Z", false), is("+0000", "2026-12-20"));
+        assert_eq!(day("2026-12-31T23:59:59Z", true), is("+0000", "2026-12-31"));
+        assert_eq!(local_day("", false), None);
+        let v = Vacation { enabled: true, from_date: Some("2026-12-19T17:00:00Z".into()), to_date: Some("2026-12-31T16:59:59Z".into()), subject: String::new(), text_body: "Cuti".into() };
+        let script = generate_with(&[], &[], Some(&v));
+        assert!(script.contains("currentdate :zone \"+0700\" :value \"ge\" \"date\" \"2026-12-20\""), "{script}");
+        assert!(script.contains("currentdate :zone \"+0700\" :value \"le\" \"date\" \"2026-12-31\""), "{script}");
+        assert_eq!(parse_vacation(&script), Some(v));
     }
 
     #[test]
