@@ -172,6 +172,18 @@ pub async fn secure(a: &Active, id: i64) -> Result<(), String> {
     st.set_op_payload(id, &now.payload)
 }
 
+/// Pesan untuk pengguna tentang email yang sudah terkirim. Bukan galat: emailnya tidak boleh dikirim ulang.
+pub fn leave_note(store: &Db, message: &str) {
+    let _ = db(store).set_meta("send.note", message);
+}
+
+pub fn take_note(store: &Db) -> Option<String> {
+    let st = db(store);
+    let note = st.meta("send.note").ok()??;
+    let _ = st.remove_meta("send.note");
+    Some(note)
+}
+
 fn lacks_data(f: &Value) -> bool {
     f["blobId"].as_str().is_some_and(|b| !b.is_empty()) && f["data"].as_str().unwrap_or_default().is_empty()
 }
@@ -232,6 +244,23 @@ mod tests {
     use super::*;
     use crate::ops::{cancel_send, queue_send, Outgoing};
     use std::sync::Mutex;
+
+    #[tokio::test]
+    async fn catatan_salinan_gagal_tidak_mengantrekan_ulang() {
+        let st = Store::memory().unwrap();
+        st.push_op("send", &json!({ "to": "budi@x.test" })).unwrap();
+        let store: Db = Mutex::new(st);
+        let store = &store;
+        let (done, stopped) = run_due(store, |_| async move {
+            leave_note(store, "Salinan gagal disimpan");
+            Ok(())
+        })
+        .await;
+        assert!(done.len() == 1 && done[0].error.is_none() && stopped.is_none());
+        assert!(db(store).ops().unwrap().is_empty());
+        assert_eq!(take_note(store).as_deref(), Some("Salinan gagal disimpan"));
+        assert_eq!(take_note(store), None);
+    }
 
     fn at(text: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(text).unwrap().to_utc()

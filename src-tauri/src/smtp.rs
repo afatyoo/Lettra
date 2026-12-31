@@ -5,8 +5,7 @@ use crate::mailconf::{ImapSession, MailConf};
 use crate::ops::Outgoing;
 use crate::store::{Op, Store};
 use crate::sync::Db;
-use futures_util::TryStreamExt;
-use lettre::message::header::{ContentType, HeaderName, HeaderValue};
+use lettre::message::header::{Bcc, ContentType, HeaderName, HeaderValue, Headers};
 use lettre::message::{Attachment, Mailbox, Mailboxes, MultiPart, SinglePart};
 use lettre::Message;
 
@@ -145,12 +144,31 @@ pub fn send_error(e: crate::mailconf::SmtpFail) -> Error {
     }
 }
 
+/// Akar percakapan email yang dibalas, dari cache: penerima dan folder Terkirim menyambungkan utas lewat References.
+fn thread_root(store: &Store, o: &Outgoing) -> Option<String> {
+    let parent = o.in_reply_to.as_deref()?.trim().trim_matches(['<', '>']);
+    let root = store.email_by_message_id(parent, &[]).ok()??.thread_id.strip_prefix("t:")?.to_string();
+    (root != parent && root.contains('@') && !root.contains(|c: char| c.is_whitespace() || c.is_control() || "<>".contains(c))).then(|| format!("<{root}> <{parent}>"))
+}
+
+/// Salinan untuk pemiliknya (Terkirim, Draft) mencantumkan Bcc. Jangan pernah dipakai untuk email yang dikirim:
+/// `formatted()` dari lettre sengaja tanpa Bcc. Email terenkripsi tidak pernah punya Bcc (lihat `seal::check`).
+fn own_copy(raw: Vec<u8>, bcc: &str) -> Result<Vec<u8>, Error> {
+    let Some(list) = mailboxes(bcc)? else { return Ok(raw) };
+    let mut h = Headers::new();
+    h.set(Bcc::from(list));
+    Ok([h.to_string().into_bytes(), raw].concat())
+}
+
 /// Susun lalu kirim lewat SMTP. Mengembalikan email yang terkirim (untuk disalin ke Terkirim).
 pub async fn deliver(store: &Db, conf: &MailConf, password: &str, email: &str, o: &Outgoing, files: &[(String, String, Vec<u8>, Option<String>)]) -> Result<Vec<u8>, Error> {
-    let message = build(sender(store, email)?, o, files)?;
+    let mut message = build(sender(store, email)?, o, files)?;
+    if let Some(refs) = thread_root(&db(store), o) {
+        message.headers_mut().insert_raw(raw_header("References", refs));
+    }
     let raw = crate::crypt::seal::apply_global(message.formatted(), o, email)?;
     crate::mailconf::smtp_send_raw(&conf.smtp, password, message.envelope(), &raw).await.map_err(send_error)?;
-    Ok(raw)
+    own_copy(raw, &o.bcc)
 }
 
 /// Lampiran yang ikut di antrean (base64). Akun POP3 tidak bisa mengambil lampiran dari server.
@@ -195,8 +213,15 @@ pub async fn send_queued(s: &mut ImapSession, store: &Db, conf: &MailConf, passw
     let files = files(s, &o).await?;
     let Some(raw) = deliver_queued(store, conf, password, &email, op, &o, &files).await? else { return Ok(()) };
     // Gagal menyimpan salinan tidak membatalkan email yang sudah terkirim.
-    if let Some(sent) = sent {
-        let _ = append(s, &sent, "(\\Seen)", &raw).await;
+    let problem = match sent {
+        Some(sent) => append(s, &sent, "(\\Seen)", &raw).await.err().map(|e| {
+            let m = if let Error::Rejected(m) = e { m } else { e.to_string() };
+            format!("Email sudah terkirim, tetapi salinannya gagal disimpan di folder Terkirim: {m}")
+        }),
+        None => Some("Email sudah terkirim, tetapi salinannya tidak disimpan karena akun ini tidak punya folder Terkirim".into()),
+    };
+    if let Some(m) = problem {
+        crate::outbox::leave_note(store, &m);
     }
     Ok(())
 }
@@ -208,14 +233,15 @@ pub async fn save_draft(s: &mut ImapSession, store: &Db, email: &str, o: &Outgoi
     let from = sender(store, email)?;
     let files = files(s, o).await?;
     let mut draft = o.clone();
-    if draft.to.trim().is_empty() {
+    if [&draft.to, &draft.cc, &draft.bcc].iter().all(|l| l.trim().is_empty()) {
         // Draft boleh tanpa penerima; MIME tetap butuh satu alamat, pakai alamat sendiri.
         draft.to = email.to_string();
     }
     let message = build(from, &draft, &files)?;
-    append(s, &drafts, "(\\Seen \\Draft)", &message.formatted()).await?;
+    append(s, &drafts, "(\\Seen \\Draft)", &own_copy(message.formatted(), &draft.bcc)?).await?;
     if let Some(old) = replace {
-        destroy_draft(s, store, old).await?;
+        // Draft barunya sudah tersimpan. Kalau ini dianggap gagal, setiap simpan otomatis menambah satu salinan lagi.
+        let _ = destroy_draft(s, store, old).await;
     }
     Ok(format!("draft:{}", o.message_id))
 }
@@ -224,21 +250,20 @@ pub async fn destroy_draft(s: &mut ImapSession, store: &Db, id: &str) -> Result<
     if let Some(mid) = id.strip_prefix("draft:") {
         let Some(drafts) = db(store).mailbox_by_role("drafts")?.map(|m| m.id) else { return Ok(()) };
         s.select(&drafts).await.map_err(|e| Error::Rejected(e.to_string()))?;
-        let found = s.uid_search(format!("HEADER Message-ID {}", crate::imap::quote(mid))).await.map_err(|e| Error::Rejected(e.to_string()))?;
-        for uid in found {
-            let _: Vec<_> = s.uid_store(uid.to_string(), "+FLAGS.SILENT (\\Deleted)").await.map_err(|e| Error::Rejected(e.to_string()))?.try_collect().await.map_err(|e| Error::Rejected(e.to_string()))?;
+        let found: Vec<u32> = crate::imap::uid_search(s, &format!("HEADER Message-ID {}", crate::imap::quote(mid))).await?.into_iter().collect();
+        if found.is_empty() {
+            return Ok(());
         }
-        let _: Vec<_> = s.expunge().await.map_err(|e| Error::Rejected(e.to_string()))?.try_collect().await.map_err(|e| Error::Rejected(e.to_string()))?;
-        return Ok(());
+        let caps = crate::imap::caps(s).await;
+        return crate::imap::expunge_uids(s, &found, caps.uidplus).await;
     }
     let Some((uv, uid, folder)) = crate::imap::parse_id(id) else { return Ok(()) };
     let mbox = s.select(folder).await.map_err(|e| Error::Rejected(e.to_string()))?;
     if mbox.uid_validity.unwrap_or(0) != uv {
         return Ok(());
     }
-    let _: Vec<_> = s.uid_store(uid.to_string(), "+FLAGS.SILENT (\\Deleted)").await.map_err(|e| Error::Rejected(e.to_string()))?.try_collect().await.map_err(|e| Error::Rejected(e.to_string()))?;
-    let _: Vec<_> = s.expunge().await.map_err(|e| Error::Rejected(e.to_string()))?.try_collect().await.map_err(|e| Error::Rejected(e.to_string()))?;
-    Ok(())
+    let caps = crate::imap::caps(s).await;
+    crate::imap::expunge_uids(s, &[uid], caps.uidplus).await
 }
 
 #[cfg(test)]
@@ -294,6 +319,67 @@ mod tests {
         // Isinya terbaca lagi oleh parser kita sendiri.
         let parsed = crate::mime::body_from(raw.as_bytes(), "x:").unwrap();
         assert_eq!(parsed.attachments.iter().filter(|a| a.name == "a.pdf").count(), 1);
+    }
+
+    /// Server SMTP tiruan untuk satu email. Mengembalikan (alamat RCPT, isi DATA).
+    async fn smtp_once() -> (crate::mailconf::ServerConf, tokio::task::JoinHandle<(Vec<String>, String)>) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let conf = crate::mailconf::ServerConf { host: "127.0.0.1".into(), port: l.local_addr().unwrap().port(), security: crate::mailconf::Security::None, username: "u".into(), pinned_cert: None };
+        let run = tokio::spawn(async move {
+            let mut s = BufReader::new(l.accept().await.unwrap().0);
+            s.write_all(b"220 siap\r\n").await.unwrap();
+            let (mut rcpt, mut data, mut in_data) = (Vec::new(), String::new(), false);
+            let mut line = String::new();
+            while s.read_line(&mut line).await.unwrap_or(0) > 0 {
+                let answer: &str = match line.trim_end() {
+                    "." if in_data => {
+                        s.write_all(b"250 diterima\r\n").await.unwrap();
+                        return (rcpt, data);
+                    }
+                    _ if in_data => {
+                        data.push_str(&line);
+                        ""
+                    }
+                    l if l.starts_with("EHLO") => "250-tiruan\r\n250 AUTH PLAIN\r\n",
+                    l if l.starts_with("AUTH") => "235 masuk\r\n",
+                    l if l.starts_with("RCPT") => {
+                        rcpt.push(l.to_string());
+                        "250 ya\r\n"
+                    }
+                    "DATA" => {
+                        in_data = true;
+                        "354 lanjut\r\n"
+                    }
+                    _ => "250 ya\r\n",
+                };
+                s.write_all(answer.as_bytes()).await.unwrap();
+                line.clear();
+            }
+            (rcpt, data)
+        });
+        (conf, run)
+    }
+
+    #[tokio::test]
+    async fn bcc_hanya_di_salinan_sendiri_dan_utas_tetap_tersambung() {
+        let (smtp, server) = smtp_once().await;
+        let conf = MailConf { protocol: crate::mailconf::Protocol::Imap, incoming: smtp.clone(), smtp, pop_delete: false, ews_url: None };
+        let store: Db = std::sync::Mutex::new(Store::memory().unwrap());
+        let parent = b"Message-ID: <m1@contoh.test>\r\nReferences: <akar@contoh.test>\r\nSubject: x\r\n\r\nisi";
+        let m = crate::mime::email_from(parent, "i1.5.INBOX", "INBOX", "2026-01-01T00:00:00Z", 1, vec![]);
+        db(&store).upsert_emails(std::slice::from_ref(&m)).unwrap();
+        db(&store).set_body(&m.id, &crate::mime::body_from(parent, "x:").unwrap()).unwrap();
+
+        let copy = deliver(&store, &conf, "p", "budi@contoh.test", &keluar(), &[]).await.unwrap();
+        let (rcpt, wire) = server.await.unwrap();
+        assert_eq!(rcpt.iter().filter(|r| r.contains("rahasia@contoh.test")).count(), 1);
+        assert!(wire.contains("Subject:") && !wire.contains("rahasia@contoh.test") && !wire.to_lowercase().contains("bcc:"), "BCC bocor: {wire}");
+        let copy = String::from_utf8(copy).unwrap();
+        assert!(copy.starts_with("Bcc: rahasia@contoh.test\r\n"), "{copy}");
+        assert!(wire.contains("References: <akar@contoh.test> <m1@contoh.test>"), "{wire}");
+        assert_eq!(wire.matches("References:").count(), 1);
+        assert_eq!(crate::mime::email_from(copy.as_bytes(), "y", "Sent", "", 1, vec![]).thread_id, m.thread_id);
     }
 
     #[test]
