@@ -426,3 +426,9 @@ export function translateRust(message: string): string {
 export function errorText(e: unknown): string {
   return translateRust(typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
 }
+
+/** Apakah galat ini pesan Rust tersebut. `invoke` sudah menerjemahkannya, jadi kedua bahasa dikenali. */
+export function isRustError(e: unknown, message: string): boolean {
+  const text = typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
+  return text === message || text === translateRust(message);
+}

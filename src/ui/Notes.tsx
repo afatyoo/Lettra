@@ -7,7 +7,7 @@ import {
 } from "@tabler/icons-react";
 import type { Note, NoteFile, NotesApi } from "../data/pim";
 import { locale, t } from "../i18n";
-import { errorText } from "../locales/errors";
+import { errorText, isRustError } from "../locales/errors";
 import { fileToBase64 } from "./Contacts";
 import { escapeHtml } from "./Composer";
 import { ImagePreview } from "./ImagePreview";
@@ -251,12 +251,11 @@ class NoteStore {
       this.generation += 1;
       this.list = [s.server, ...(this.list ?? []).filter((n) => n.uid !== saved.uid)];
     } catch (e) {
-      const raw = typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
-      if (raw.startsWith("Catatan ini sudah diubah di perangkat lain")) {
+      if (isRustError(e, "Catatan ini sudah diubah di perangkat lain. Muat versi terbaru dulu.")) {
         // Ketikan tetap ada; pengguna memilih versi mana yang dipakai.
         s.remoteChanged = true;
         s.error = "";
-      } else if (raw === "Catatan tidak ditemukan" && s.uid) {
+      } else if (isRustError(e, "Catatan tidak ditemukan") && s.uid) {
         // Dihapus di perangkat lain: ketikan disimpan sebagai catatan baru.
         s.uid = null;
         s.server = null;

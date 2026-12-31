@@ -6,7 +6,7 @@ import {
 } from "@tabler/icons-react";
 import type { Task, TaskInput, TaskRule, TasksApi } from "../data/pim";
 import { locale, t } from "../i18n";
-import { errorText } from "../locales/errors";
+import { errorText, isRustError } from "../locales/errors";
 import {
   addDays, datePart, dayText, duePatch, groupTasks, indexTasks, isDone, isOverdue, joinDue, listNames, localDate, moveItem, repeatValue, rootUid,
   simpleRule, subtaskCounts, subtasksOf, tasksIn, timePart, viewCounts, type TaskView,
@@ -19,7 +19,6 @@ const MAX_TITLE = 200;
 
 /** Sama dengan CHANGED di pim_sync.rs. */
 const CHANGED = "Tugas ini sudah diubah di tempat lain";
-const messageOf = (e: unknown) => String(e instanceof Error ? e.message : e);
 
 type Patch = Partial<Task>;
 type Entry = {
@@ -178,7 +177,7 @@ class TaskStore {
     try {
       return await this.api.saveTask({ ...base, ...send });
     } catch (e) {
-      if (messageOf(e) !== CHANGED) throw e;
+      if (!isRustError(e, CHANGED)) throw e;
       const fresh = (await this.api.tasks()).find((x) => x.uid === base.uid);
       if (!fresh) throw "Tugas tidak ditemukan";
       // Tanpa `updated` tidak diperiksa lagi, jadi ulangan ini tidak bisa ditolak dengan alasan yang sama.
@@ -210,7 +209,7 @@ class TaskStore {
       e.saved = true;
       return true;
     } catch (err) {
-      if (messageOf(err) === "Tugas tidak ditemukan") return this.resave(uid, e, base, send);
+      if (isRustError(err, "Tugas tidak ditemukan")) return this.resave(uid, e, base, send);
       e.patch = { ...send, ...e.patch };
       e.error = errorText(err);
       return false;
