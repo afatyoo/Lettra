@@ -919,9 +919,14 @@ pub fn next_task(done: &Task, new_uid: &str, now: DateTime<Utc>) -> Option<Task>
 
 fn next_task_in(done: &Task, new_uid: &str, now: DateTime<Utc>, local: Option<Tz>) -> Option<Task> {
     let rule = done.rule.as_ref().filter(|r| rule_ok(r))?;
-    let due = parse_when(done.due.as_deref()?)?;
-    let zone = if due.timed { zone_of(done).or(local) } else { local };
+    let due = match done.due.as_deref() {
+        Some(d) => Some(parse_when(d)?),
+        None => None,
+    };
+    let zone = if due.is_some_and(|d| d.timed) { zone_of(done).or(local) } else { local };
     let today = now.with_timezone(&zone.unwrap_or(Tz::UTC)).date_naive();
+    // Tenggatnya dikosongkan: pengulangan dihitung dari hari ini.
+    let due = due.unwrap_or(When { at: midnight(today), timed: false });
     let count = rule.count.filter(|n| *n > 0);
 
     // Kemunculan yang terlewat ikut memakai jatah COUNT, sama seperti di kalender.
@@ -1374,7 +1379,9 @@ mod tests {
         assert_eq!(step_due("2026-01-05T08:00:00", rule("daily", &[], None), early).as_deref(), Some("2026-01-06T08:00:00"));
         assert!(step("2026-01-05", rule("daily", &[], None), early).unwrap().start.is_none());
         assert!(next_task(&base(), "n", at(early)).is_none());
-        assert!(next_task(&Task { rule: Some(rule("daily", &[], None)), ..base() }, "n", at(early)).is_none());
+        // Tanpa tenggat dihitung dari hari ini di zona komputer (07:00 WIB tanggal 1).
+        let undated = Task { rule: Some(rule("daily", &[], None)), ..base() };
+        assert_eq!(next_task_in(&undated, "n", at(early), Some(Tz::Asia__Jakarta)).and_then(|t| t.due).as_deref(), Some("2026-01-02"));
     }
 
     #[test]
