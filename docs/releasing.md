@@ -7,9 +7,14 @@
    `lettra_<version>_universal.dmg`, `lettra_<version>_universal.app.tar.gz`, `lettra_<version>_x64-setup.exe`,
    `lettra_<version>_amd64.deb`, `lettra-<version>-1.x86_64.rpm`, `lettra_<version>_amd64.AppImage` and `latest.json`.
 4. Copy the notes from `CHANGELOG.md` and publish the draft.
-5. On publish, the `updater` workflow copies `latest.json` to the release tagged `updater`. Installed apps read
-   `https://github.com/afatyoo/Lettra/releases/download/updater/latest.json`, so they see the new version within 12 hours,
-   or right away with Settings > About > Check for updates.
+5. On publish, the `updater` workflow copies `latest.json` to the release tagged `updater`. That release holds two lists:
+   - `latest.json`: full releases only. Every installed app reads it.
+   - `beta.json`: the newest version, beta or full. Only apps with **Get beta versions** turned on in Settings > About read it.
+
+   A version with a hyphen goes to `beta.json` only, so other users are not offered a beta. A version older than the one
+   already in a list never replaces it. Apps see the new version within 12 hours, or right away with
+   Settings > About > Check for updates.
+   Versions up to 0.1.2 do not have the beta setting and always read `latest.json`.
 6. Update the download links on the landing page (macOS, Windows and the three Linux files).
 7. Add the version to the Linux package repository. Only full releases go in, because apt sorts `0.2.0-beta.1` above `0.2.0`.
 
@@ -26,7 +31,7 @@ Points still open when 0.1.0 is published belong in its release notes. All of th
 - [ ] A few weeks of daily use without losing mail, sending twice or needing a restart.
 - [ ] Private vulnerability reporting turned on in the repository settings, then named in `SECURITY.md`.
 - [x] Beta warnings removed from the README, install guide and landing page.
-- [ ] Decide how later betas reach people. The app reads one update feed, so a beta published after 0.1.0 is offered to everyone.
+- [x] Decide how later betas reach people. Betas have their own update list, read only by users who turn on **Get beta versions**.
 
 ## Update signing key
 
