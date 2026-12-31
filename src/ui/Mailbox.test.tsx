@@ -74,9 +74,12 @@ describe("Mailbox, pintasan keyboard", () => {
     };
     render(<Mailbox backend={backend} onAccount={() => {}} />);
     await screen.findByText("Penawaran proyek migrasi email");
+    await backend.setSetting("signature", "Salam, Uji");
     tangkap.onMailto?.({ to: "a@b.test", cc: "", bcc: "", subject: "Halo", body: "baris satu\nbaris dua" });
     const dialog = await screen.findByRole("dialog", { name: "Email baru" });
     await waitFor(() => expect(dialog.querySelector(".editor")?.innerHTML).toContain("baris satu<br>baris dua"));
+    // Tanda tangan ada di bawah isi dari tautannya.
+    expect(dialog.querySelector(".editor")?.textContent).toMatch(/baris dua.*Salam, Uji$/);
     expect(screen.getByRole("button", { name: "Hapus a@b.test" })).toBeTruthy();
   });
 });
@@ -270,5 +273,14 @@ describe("Mailbox, balas dan teruskan", () => {
     fireEvent.click(await screen.findByText("Penawaran proyek migrasi email"));
     fireEvent.keyDown(document.body, { key: "a" });
     expect(await isi()).toEqual(["budi@contoh.test", "Abu", "sari@contoh.test"]);
+  });
+
+  it("balasan dikirim dari alamat yang menerima emailnya", async () => {
+    const backend = await bagian({ fromEmail: "budi@contoh.test", replyTo: "", to: "Tim IT <IT@lettra.test>, Sari <sari@contoh.test>", cc: "" });
+    render(<Mailbox backend={backend} onAccount={() => {}} />);
+    fireEvent.click(await screen.findByText("Penawaran proyek migrasi email"));
+    fireEvent.keyDown(document.body, { key: "a" });
+    expect(await isi()).toEqual(["budi@contoh.test", "Sari"]);
+    await waitFor(() => expect((screen.getByLabelText("Dari") as HTMLSelectElement).value).toBe("id2"));
   });
 });
