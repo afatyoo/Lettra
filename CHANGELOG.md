@@ -7,10 +7,74 @@ Full notes and installers for each version are on the [releases page](https://gi
 ### New
 
 * Find recipients' OpenPGP keys: when you encrypt an email to someone whose key you do not have, Lettra can ask their email domain for it (Web Key Directory). You see the fingerprint first, and the key is only used after you save it. Off by default, in Settings > Encryption.
+* Drag emails onto your own folders in the sidebar.
+
+### Improved
+
+* Undo after archiving, moving or deleting also works on IMAP and Exchange. Lettra waits 7 seconds before it moves the email on the server.
+* A changed event form asks before it closes. Moving the start of an event keeps its length, and the form shows the real last day of an all day event.
+* Exported contacts and files from notes are saved to Downloads, and Lettra shows where.
+* Replies use the address that received the email. A new signature goes above the quoted text.
+* Lettra asks before it deletes a template or replaces mail rules made by another app, and shows the folder name and number of emails before it deletes a folder.
+* Lettra tells you when an email was sent but its copy could not be saved in Sent.
+* Import and merge buttons that do not work on Exchange contacts are hidden.
 
 ### Fixed
 
+Email
+
+* Deleting several emails at once checks where each one is. Only emails already in Trash are deleted for good, after you confirm.
+* Replying or forwarding before the email has finished loading keeps its content, and Reply all lists each recipient once.
+* Text that follows an attachment is shown. Attachments that some apps mark as part of the message, such as PDFs from Gmail or Outlook, are no longer hidden.
+* Text files and attached emails are saved exactly as they were sent. Encoded attachment names are readable.
+* A conversation is no longer shown under another email, and marking it as read marks every email in it.
+* One email that the server refuses for a while no longer holds up the rest of the Outbox, and you are notified when an email is refused.
+* Clicking a notification works while you are searching.
+* A link whose text shows a different address asks before it opens.
+* Shortcuts no longer act on the mail list behind an open dialog.
+* Actions on more than 500 emails are completed.
+* Search dates follow your local days.
+* Block sender works when a rule for that sender was turned off, and rules follow a renamed folder.
+
+Accounts and servers
+
+* IMAP: when the server refuses a command, Lettra no longer treats it as done. A refused search could make a folder, notes or tasks look empty on this computer.
+* IMAP: deleting a draft no longer removes emails that another app had marked for deletion.
+* IMAP: more than 200 new emails at once no longer leave a gap in the list.
+* IMAP: renaming a folder with spaces inside another folder works, and the right folder is used for Trash and Sent.
+* IMAP and Exchange: a folder that still holds emails or other folders cannot be deleted by accident. On Exchange a deleted folder goes to Deleted Items.
+* POP3: very large emails are skipped and stay on the server, and a deletion is repeated until the server confirms it.
+* Two accounts with similar addresses no longer share one database.
+* Bcc recipients are kept in your own Sent copy and drafts. They are never part of the email that is sent.
+
+Encryption
+
 * "Sign every new email from this account" is now saved. Since 0.1.0 Lettra rejected the setting and showed an error, so new emails were not signed automatically.
+* Lettra no longer encrypts an email when you do not have your own private key, because you could not open your copy again.
+
+Calendar and contacts
+
+* Repeating events that started long ago no longer disappear, and more repeat rules and durations are understood.
+* Events are shown on every day they cover. Events without a time zone use the time zone of your computer.
+* Answering an invitation for one occurrence on a JMAP account no longer answers the whole series.
+* Reminders missed while the computer was asleep appear if the event has not ended, and a changed reminder appears again.
+* Editing a contact sends only what you changed, so photos, addresses and birthdays stay. Exchange contacts are updated in place.
+* Merging contacts keeps your choice for each group of duplicates, and merged contacts stay in their contact groups.
+
+Notes and tasks
+
+* When a note or task was also changed on another device, your text is kept and marked as not saved. This did not work when Lettra was in English.
+* Unticking a repeating task keeps the next one if you already changed it.
+* A task reminder opens the task, also for another account.
+* New labels and the last task of a list are no longer lost, and emoji are kept when you import from Outlook.
+
+Settings and compose
+
+* Long signatures, a signature for each address and the sender name are saved correctly.
+* Settings shows the real state of "Hide to tray" and the sync interval.
+* Automatic replies cover whole days in your time zone. Save an existing automatic reply once more to update it.
+* A `mailto:` link keeps its Bcc and gets your signature, and links typed without `https://` work.
+* A PST import keeps its progress when you leave the page, and only one can run at a time.
 
 ## 0.1.3 (December 2026)
 
