@@ -1242,6 +1242,28 @@ pub async fn save_attachment(app: AppHandle, state: State<'_, AppState>, account
     Ok(path.display().to_string())
 }
 
+const MAX_SAVE_BYTES: usize = 50 * 1024 * 1024;
+
+/// Simpan data dari UI (ekspor kontak, lampiran catatan) ke folder Unduhan. Webview tidak bisa mengunduh sendiri.
+#[tauri::command]
+pub async fn save_file(app: AppHandle, name: String, data_base64: String) -> Result<String, String> {
+    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    let path = save_base64(&dir, &name, &data_base64)?;
+    let _ = app.opener().reveal_item_in_dir(&path);
+    Ok(path.display().to_string())
+}
+
+fn save_base64(dir: &std::path::Path, name: &str, data: &str) -> Result<PathBuf, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    if data.len() > MAX_SAVE_BYTES * 4 / 3 + 8 {
+        return Err("Berkas paling besar 50 MB".into());
+    }
+    let data = STANDARD.decode(data.trim()).map_err(|_| "Berkas tidak bisa dibaca".to_string())?;
+    let path = unique_download_path(dir, &safe_name(name));
+    write_download(&path, &data)?;
+    Ok(path)
+}
+
 #[tauri::command]
 pub fn open_link(app: AppHandle, url: String) -> Result<(), String> {
     let parsed = url::Url::parse(&url).map_err(|_| "Tautan tidak valid")?;
@@ -3751,6 +3773,19 @@ mod tests {
         assert_eq!(safe_name("a/b\\c.pdf"), "abc.pdf");
         assert_eq!(safe_name(".."), "lampiran");
         assert_eq!(safe_name("faktur\u{202e}fdp.app"), "fakturfdp.app");
+    }
+
+    #[test]
+    fn berkas_dari_ui_disimpan_dengan_nama_aman_tanpa_menimpa() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = save_base64(dir.path(), "../kontak.vcf", "YWJj").unwrap();
+        let second = save_base64(dir.path(), "../kontak.vcf", "ZGVm").unwrap();
+        assert_eq!(first, dir.path().join("kontak.vcf"));
+        assert_eq!(second, dir.path().join("1-kontak.vcf"));
+        assert_eq!(std::fs::read(&first).unwrap(), b"abc");
+        assert_eq!(std::fs::read(&second).unwrap(), b"def");
+        assert!(save_base64(dir.path(), "a", "bukan base64!").is_err());
+        assert!(save_base64(dir.path(), "a", &"A".repeat(MAX_SAVE_BYTES * 4 / 3 + 9)).is_err());
     }
 
     #[test]

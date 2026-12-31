@@ -219,6 +219,7 @@ pub fn run() {
             commands::save_draft,
             commands::discard_draft,
             commands::save_attachment,
+            commands::save_file,
             commands::open_link,
             commands::app_version,
             commands::open_notification_settings,

@@ -189,6 +189,7 @@ export const RUST_EN: [string, string][] = [
   ["Rentang paling lama 400 hari", "The range can be 400 days at most"],
   ["Acara tidak ditemukan", "Event not found"],
   ["Berkas paling besar 2 MB", "Files can be 2 MB at most"],
+  ["Berkas paling besar 50 MB", "Files can be 50 MB at most"],
   ["Berkas tidak bisa dibaca", "The file cannot be read"],
   ["Item ini sudah tidak menunggu dikirim; muat ulang lalu coba lagi", "This item is no longer waiting to send; reload and try again"],
   ["Kontak tidak ditemukan setelah disimpan", "Contact not found after saving"],
