@@ -7,9 +7,12 @@ import { t } from "../i18n";
  * Satu baris folder di sidebar. Folder sistem (punya `role`) tidak bisa diubah
  * atau dihapus, jadi tombol menunya tidak ditampilkan.
  */
-export function FolderRow({ folder, active, onOpen, onRename, onDelete }: {
+export function FolderRow({ folder, active, dropping, dropProps, onOpen, onRename, onDelete }: {
   folder: Folder;
   active: boolean;
+  /** Email sedang diseret di atas baris ini. */
+  dropping?: boolean;
+  dropProps?: Pick<React.HTMLAttributes<HTMLElement>, "onDragOver" | "onDragLeave" | "onDrop">;
   onOpen: () => void;
   onRename: (name: string) => Promise<void>;
   onDelete: () => Promise<void>;
@@ -76,7 +79,7 @@ export function FolderRow({ folder, active, onOpen, onRename, onDelete }: {
 
   return (
     <div className="folder-row">
-      <button className={`nav-item ${active ? "active" : ""}`} title={folder.path || folder.name} onClick={onOpen}
+      <button className={`nav-item ${active ? "active" : ""} ${dropping ? "drop" : ""}`} title={folder.path || folder.name} onClick={onOpen} {...dropProps}
         style={folder.depth ? { "--depth": Math.min(folder.depth, 4) } as React.CSSProperties : undefined}>
         <IconFolder size={17} />
         {/* Pengganti ikon saat sidebar diciutkan, supaya folder bisa dibedakan. */}
@@ -98,7 +101,8 @@ export function FolderRow({ folder, active, onOpen, onRename, onDelete }: {
       )}
       {bisaUbah && mode === "confirm" && (
         <div className="folder-menu">
-          <span className="note">{t("Hapus?")}</span>
+          <span className="note">{t("Hapus folder {name}?", { name: folder.name })}</span>
+          {folder.total > 0 && <span className="note">{t("Folder ini berisi {n} email. Hanya folder kosong yang bisa dihapus.", { n: folder.total })}</span>}
           <button className="link danger" disabled={busy} onClick={() => void hapus()}>{t("Ya")}</button>
           <button className="link" onClick={() => setMode("idle")}>{t("Batal")}</button>
           {error && <p className="error" role="alert">{error}</p>}

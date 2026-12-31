@@ -118,4 +118,96 @@ describe("membereskan email", () => {
     fireEvent.keyDown(await screen.findByLabelText("Kepada"), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Email baru" })).toBeNull());
   });
+
+  const pilih = (text: string) => fireEvent.click(within(card(text)!).getByRole("checkbox"));
+  const panel = () => within(document.querySelector<HTMLElement>(".selection-panel")!);
+  const cari = async (q: string) => {
+    fireEvent.change(document.querySelector("#search")!, { target: { value: q } });
+    await waitFor(() => expect(document.querySelectorAll(".card").length).toBeGreaterThan(0));
+  };
+
+  it("hapus dari hasil pencarian di Sampah menurut tempat email yang sebenarnya", async () => {
+    const backend = await buka();
+    await backend.action("move", "m1", undefined, "trash");
+    fireEvent.click(screen.getByTitle("Sampah"));
+    await waitFor(() => expect(card(M1)).toBeTruthy());
+    await cari("a");
+    await waitFor(() => expect(card(M2)).toBeTruthy());
+    const bulk = vi.spyOn(backend, "actionBulk");
+    pilih(M1); pilih(M2);
+    fireEvent.click(panel().getByText("Hapus"));
+    expect(bulk).not.toHaveBeenCalled();
+    const tanya = within(screen.getByRole("alertdialog"));
+    expect(tanya.getByText("1 email di Sampah akan dihapus permanen dan tidak bisa diurungkan. 1 email lain dipindahkan ke Sampah.")).toBeTruthy();
+    fireEvent.click(tanya.getByRole("button", { name: "Ya, hapus permanen" }));
+    expect(bulk.mock.calls.map(([kind, ids, , mailbox]) => [kind, ids, mailbox])).toEqual([["destroy", ["m1"], undefined], ["move", ["m2"], "trash"]]);
+  });
+
+  it("persetujuan hapus tertutup saat folder berganti", async () => {
+    const backend = await buka();
+    await backend.action("move", "m1", undefined, "trash");
+    fireEvent.click(screen.getByTitle("Sampah"));
+    await waitFor(() => expect(card(M1)).toBeTruthy());
+    pilih(M1);
+    fireEvent.click(panel().getByText("Hapus"));
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+    fireEvent.click(screen.getByTitle("Kotak Masuk"));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("klik kanan satu email lalu klik email lain: yang dihapus email yang terbuka", async () => {
+    const backend = await buka();
+    const bulk = vi.spyOn(backend, "actionBulk");
+    fireEvent.contextMenu(card(M1)!);
+    press("Escape");
+    fireEvent.click(card(M2)!);
+    expect(document.querySelector(".reader .subject")?.textContent).toBe(M2);
+    press("Delete");
+    expect(bulk).toHaveBeenCalledWith("move", ["m2"], undefined, "trash");
+  });
+
+  it("pintasan tidak mengenai email di belakang dialog, tapi Esc tetap menutupnya", async () => {
+    const backend = await buka();
+    const bulk = vi.spyOn(backend, "actionBulk");
+    fireEvent.click(card(M1)!);
+    fireEvent.click(screen.getByTitle("Pengaturan"));
+    const dialog = await screen.findByRole("dialog", { name: "Pengaturan" });
+    fireEvent.keyDown(dialog, { key: "e" });
+    fireEvent.keyDown(dialog, { key: "a", metaKey: true });
+    expect(bulk).not.toHaveBeenCalled();
+    expect(document.querySelector(".selection-panel")).toBeNull();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Pengaturan" })).toBeNull());
+    press("e");
+    expect(bulk).toHaveBeenCalledWith("move", ["m1"], undefined, "archive");
+  });
+
+  it("jendela tulis tidak menahan pintasan umum", async () => {
+    await buka();
+    fireEvent.keyDown(document.body, { key: "n", metaKey: true });
+    await screen.findByRole("dialog", { name: "Email baru" });
+    fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+    expect(document.activeElement?.id).toBe("search");
+  });
+
+  it("menandai baris percakapan dibaca mengenai semua emailnya", async () => {
+    const backend = demoBackend();
+    const asli = backend.snapshot.bind(backend);
+    backend.snapshot = async (...a) => { const s = await asli(...a); return { ...s, emails: s.emails.map((m) => (m.id === "m2" ? { ...m, threadId: M1 } : m)) }; };
+    await backend.actionBulk("seen", ["m1", "m2"], false);
+    await buka(backend);
+    pilih(M1);
+    fireEvent.click(panel().getByText("Tandai dibaca"));
+    await waitFor(() => expect(card(M1)!.className).not.toContain("unread"));
+  });
+
+  it("email bisa diseret ke folder buatan sendiri", async () => {
+    const backend = await buka();
+    const bulk = vi.spyOn(backend, "actionBulk");
+    const baris = screen.getByTitle("Klien");
+    fireEvent.dragOver(baris);
+    expect(baris.className).toContain("drop");
+    fireEvent.drop(baris, { dataTransfer: { getData: () => JSON.stringify(["m2"]) } });
+    expect(bulk).toHaveBeenCalledWith("move", ["m2"], undefined, "f-klien");
+  });
 });
