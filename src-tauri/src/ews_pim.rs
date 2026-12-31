@@ -176,8 +176,8 @@ fn duration_text(minutes: i64, all_day: bool) -> String {
     }
 }
 
-/// Waktu dinding dan zonanya untuk satu saat UTC. Zona selalu disertakan: tanpa zona, kalender
-/// menganggap waktunya UTC. Cadangannya UTC, juga untuk jam ganda saat DST berakhir.
+/// Waktu dinding dan zonanya untuk satu saat UTC. Zona selalu disertakan: tanpa zona, waktunya
+/// ikut bergeser bila zona komputer berubah. Cadangannya UTC, juga untuk jam ganda saat DST berakhir.
 fn wall_time(utc: chrono::DateTime<Utc>, zone: Option<chrono_tz::Tz>) -> (NaiveDateTime, String) {
     if let Some(tz) = zone {
         let local = utc.with_timezone(&tz).naive_local();
@@ -447,11 +447,11 @@ fn relative_days(by_day: &[String]) -> String {
 fn is_lossy(rule: &crate::calendar::Rule, start: NaiveDateTime) -> bool {
     use chrono::Datelike;
     if !matches!(rule.frequency.as_str(), "monthly" | "yearly") {
-        return false;
+        return rule.frequency == "daily" && !rule.by_day.is_empty();
     }
     match rule.nth {
         Some(k) if !rule.by_day.is_empty() => !(matches!(k, 1..=4) || k == -1) || exact_relative_days(&rule.by_day).is_none(),
-        _ => start.day() > 28,
+        _ => start.day() > 28 || (rule.frequency == "monthly" && !rule.by_day.is_empty()),
     }
 }
 

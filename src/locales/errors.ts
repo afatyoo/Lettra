@@ -235,6 +235,7 @@ export const RUST_EN: [string, string][] = [
   ["Server menolak acara: {d}", "The server refused the event: {d}"],
   ["Jawaban tidak dikenal", "Unknown reply"],
   ["Acara ini sudah dibatalkan", "This event was cancelled"],
+  ["Undangan ini untuk satu kejadian dari acara berulang yang belum ada di kalender Anda. Sinkronkan kalendernya, lalu jawab lagi", "This invitation is for one occurrence of a repeating event that is not in your calendar yet. Sync the calendar, then answer again"],
   ["Anda tidak tercantum sebagai peserta.", "You are not listed as an attendee."],
   ["Belum ada kalender", "No calendar yet"],
   ["Acara gagal diimpor", "The event could not be imported"],

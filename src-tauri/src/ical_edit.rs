@@ -3,7 +3,7 @@
 use crate::calendar::{attendees_changed, Event, EventInput, RecurrenceChange, Rule};
 use crate::contact_tools::escape;
 use crate::ical::{blocks, is_email_alarm, mail_of, Reader};
-use crate::recurrence::{format_local, local_to_utc, parse_duration, parse_local};
+use crate::recurrence::{format_local, local_to_utc, parse_duration, parse_local, read_duration};
 use crate::tasks::{end_marker, format_trigger, ics_stamp, marker, rule_to_ics, split_prop, unescape, When};
 use crate::vcard::{lines, Line};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc};
@@ -190,7 +190,7 @@ fn tz_of(name: Option<&str>) -> Option<Tz> {
 
 impl Slot {
     fn of(e: &Event) -> Option<Slot> {
-        Some(Slot { start: parse_local(&e.start)?, length: parse_duration(&e.duration)?, zone: tz_of(e.time_zone.as_deref()), all_day: e.all_day })
+        Some(Slot { start: parse_local(&e.start)?, length: read_duration(&e.duration)?, zone: tz_of(e.time_zone.as_deref()), all_day: e.all_day })
     }
 
     fn wanted(i: &EventInput, machine: Option<Tz>) -> Option<Slot> {

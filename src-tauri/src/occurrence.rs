@@ -99,7 +99,7 @@ fn patched(old: &Value, before: &Event, input: &EventInput, key: &str) -> Value 
         }
     }
     let duration = input.duration.trim().to_uppercase();
-    if crate::recurrence::parse_duration(&duration) != crate::recurrence::parse_duration(&before.duration) {
+    if crate::recurrence::read_duration(&duration) != crate::recurrence::read_duration(&before.duration) {
         m.insert("duration".into(), json!(duration));
     }
     let zone = input.time_zone.as_deref().map(str::trim).filter(|z| !z.is_empty());

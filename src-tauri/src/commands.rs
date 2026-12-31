@@ -2215,7 +2215,6 @@ pub async fn import_ics_data(app: AppHandle, state: State<'_, AppState>, data_ba
 
 /// Satu putaran pemeriksaan pengingat untuk satu akun, dari cache saja.
 fn check_reminders(app: &AppHandle, a: &Active, last_check: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) {
-    crate::task_alerts::check(app, a, last_check, now);
     let (events, fired_raw) = {
         let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
         (db.events().unwrap_or_default(), db.meta(reminders::FIRED_KEY).ok().flatten())
@@ -2263,10 +2262,13 @@ fn check_reminders(app: &AppHandle, a: &Active, last_check: chrono::DateTime<chr
 async fn reminder_loop(app: AppHandle, a: Arc<Active>) {
     let stored = a.db.lock().unwrap_or_else(|p| p.into_inner()).meta(reminders::CHECK_KEY).ok().flatten();
     let stored = stored.and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok()).map(|d| d.with_timezone(&chrono::Utc));
-    let mut last = reminders::start_from(stored, chrono::Utc::now());
+    let mut last = reminders::catch_up_from(stored, chrono::Utc::now());
+    let mut last_tasks = reminders::start_from(stored, chrono::Utc::now());
     loop {
         let now = chrono::Utc::now();
+        crate::task_alerts::check(&app, &a, last_tasks, now);
         check_reminders(&app, &a, last, now);
+        last_tasks = now;
         check_snoozed(&app, &a, now);
         last = now;
         let wait = crate::snooze::next_check(&a_db(&a), chrono::Utc::now(), Duration::from_secs(30));
