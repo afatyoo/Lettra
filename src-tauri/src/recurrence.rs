@@ -11,9 +11,10 @@ pub const MAX_OCCURRENCES: usize = 50_000;
 /// Batas perulangan langkah pencarian, supaya tidak berputar tanpa akhir.
 const MAX_STEPS: i64 = 100_000;
 
-/// "YYYY-MM-DDTHH:MM:SS" (boleh berakhiran Z) menjadi waktu lokal.
+/// "YYYY-MM-DDTHH:MM:SS" (boleh berakhiran Z) menjadi waktu lokal. Tahun di luar empat angka ditolak, supaya
+/// hitungan tanggal dari berkas yang rusak tidak meluap.
 pub fn parse_local(s: &str) -> Option<NaiveDateTime> {
-    NaiveDateTime::parse_from_str(s.trim().trim_end_matches('Z'), "%Y-%m-%dT%H:%M:%S").ok()
+    NaiveDateTime::parse_from_str(s.trim().trim_end_matches('Z'), "%Y-%m-%dT%H:%M:%S").ok().filter(|t| (0..=9999).contains(&t.year()))
 }
 
 pub fn format_local(t: NaiveDateTime) -> String {
@@ -595,6 +596,13 @@ mod tests {
         }
         // Setiap 7 hari sejak Selasa tidak pernah jatuh di hari Senin.
         assert!(dates(&Rule { interval: 7, by_day: vec!["mo".into()], ..plain("daily") }, "2026-12-01T09:00:00").is_empty());
+    }
+
+    #[test]
+    fn tahun_yang_tidak_masuk_akal_ditolak() {
+        assert!(parse_local("+262142-12-31T00:00:00").is_none());
+        let far = event("9999-12-31T09:00:00", "P36000D", None, vec![plain("daily")]);
+        assert!(expand(&far, at("2026-01-01T00:00:00Z"), at("2027-01-01T00:00:00Z")).is_empty());
     }
 
     #[test]

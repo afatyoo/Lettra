@@ -3946,6 +3946,7 @@ mod tests {
 
     #[test]
     fn berkas_dari_ui_disimpan_dengan_nama_aman_tanpa_menimpa() {
+        use super::{save_base64, MAX_SAVE_BYTES};
         let dir = tempfile::tempdir().unwrap();
         let first = save_base64(dir.path(), "../kontak.vcf", "YWJj").unwrap();
         let second = save_base64(dir.path(), "../kontak.vcf", "ZGVm").unwrap();
