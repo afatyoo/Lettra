@@ -27,6 +27,7 @@ describe("membereskan email", () => {
     expect(opened()).toBe(M2);
     fireEvent.click(screen.getByRole("button", { name: "Urungkan" }));
     await waitFor(() => expect(card(M1)).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "Urungkan" })).toBeNull();
   });
 
   it("tombol di atas panel baca juga bisa diurungkan", async () => {

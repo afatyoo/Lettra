@@ -595,6 +595,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     setToast({
       text: ids.length === 1 ? t("Email dipindahkan ke {label}.", { label }) : t("{length} email dipindahkan ke {label}.", { length: ids.length, label }),
       undo: () => {
+        setToast(null);
         if (latestQuery.current === query) setResults((old) => old && [...old, ...found.filter((m) => !old.some((x) => x.id === m.id))]);
         for (const item of before) {
           if (item.mailbox) backend.actionBulk("move", [item.id], undefined, item.mailbox).catch(fail);

@@ -32,6 +32,16 @@ describe("Toast", () => {
     expect(screen.getByText("Kedua")).toBeTruthy();
   });
 
+  it("aksi berikutnya dengan teks yang sama mendapat waktu penuh", () => {
+    vi.useFakeTimers();
+    const onDone = vi.fn();
+    const { rerender } = render(<Toast message="Dipindahkan" actionLabel="Urungkan" onAction={() => {}} onDone={onDone} />);
+    act(() => { vi.advanceTimersByTime(4000); });
+    rerender(<Toast message="Dipindahkan" actionLabel="Urungkan" onAction={() => {}} onDone={onDone} />);
+    act(() => { vi.advanceTimersByTime(4000); });
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
   it("dengan batas waktu, hilang tepat waktunya walau digambar ulang", () => {
     vi.useFakeTimers();
     const onDone = vi.fn();

@@ -15,7 +15,8 @@ export function Toast({ message, actionLabel, onAction, onDone, until }: {
   useEffect(() => {
     const timer = setTimeout(() => done.current(), until ? until - Date.now() : 6000);
     return () => clearTimeout(timer);
-  }, [message, until]);
+    // Aksi berikutnya bisa berteks sama: tombolnya yang baru menandai waktu mulai baru.
+  }, [message, until, onAction]);
 
   return (
     <div className="toast" role="status" aria-live="polite">

@@ -396,8 +396,12 @@ describe("Mailbox, membuka email", () => {
     await siap(backend);
     fireEvent.click(baris("m1"));
     const frame = await screen.findByTitle<HTMLIFrameElement>("Isi email");
-    act(() => { window.dispatchEvent(new MessageEvent("message", { data: { lettra: "link", href: "http://a.test/x" }, source: frame.contentWindow })); });
-    const tanya = within(screen.getByRole("alertdialog"));
+    // Isi emailnya bisa terpasang sedikit setelah bingkainya muncul.
+    const dialog = await waitFor(() => {
+      act(() => { window.dispatchEvent(new MessageEvent("message", { data: { lettra: "link", href: "http://a.test/x" }, source: frame.contentWindow })); });
+      return screen.getByRole("alertdialog");
+    });
+    const tanya = within(dialog);
     expect(tanya.getByText("http://a.test/x")).toBeTruthy();
     expect(buka).not.toHaveBeenCalled();
     fireEvent.click(tanya.getByRole("button", { name: "Ya, buka" }));
