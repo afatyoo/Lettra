@@ -1,14 +1,20 @@
 name: updater
 
-# Saat rilis diterbitkan, latest.json dari rilis itu disalin ke rilis bertag "updater".
-# Aplikasi selalu membaca alamat tetap releases/download/updater/latest.json, karena
-# pre-release tidak pernah menjadi /releases/latest di GitHub.
+# Saat rilis diterbitkan, latest.json dari rilis itu disalin ke rilis bertag "updater":
+#   latest.json  versi stabil, dibaca semua aplikasi
+#   beta.json    versi terbaru termasuk beta, dibaca yang memilih ikut versi beta
+# Versi dengan tanda hubung (0.2.0-beta.1) hanya masuk ke beta.json. Versi yang lebih lama
+# dari isi berkasnya tidak pernah menggantikan.
 on:
   release:
     types: [published]
 
 permissions:
   contents: write
+
+concurrency:
+  group: updater
+  cancel-in-progress: false
 
 jobs:
   feed:
@@ -18,6 +24,7 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: ${{ github.event.release.tag_name }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Ambil latest.json dari rilis yang baru terbit
         run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern latest.json
       - name: Pastikan rilis updater ada
@@ -25,5 +32,19 @@ jobs:
           gh release view updater --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create updater --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
               --title "Update feed" --notes "Used by the app to find new versions. Download Lettra from the versioned releases."
-      - name: Ganti latest.json di rilis updater
-        run: gh release upload updater latest.json --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Perbarui daftar stabil dan beta
+        run: |
+          mkdir feed
+          gh release view updater --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > feed/names
+          case "$TAG" in *-*) files="beta.json" ;; *) files="latest.json beta.json" ;; esac
+          for file in $files; do
+            if grep -qx "$file" feed/names; then
+              gh release download updater --repo "$GITHUB_REPOSITORY" --pattern "$file" --dir feed
+            fi
+            older=0
+            node .github/scripts/newer-feed.mjs latest.json "feed/$file" || older=$?
+            if [ "$older" = 3 ]; then continue; fi
+            if [ "$older" != 0 ]; then exit "$older"; fi
+            mkdir -p out && cp latest.json "out/$file"
+            gh release upload updater "out/$file" --repo "$GITHUB_REPOSITORY" --clobber
+          done

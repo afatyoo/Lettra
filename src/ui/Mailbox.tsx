@@ -37,7 +37,7 @@ import { CommandPalette } from "./CommandPalette";
 import { buildCommands, modKey, type CommandContext } from "./commands";
 import { applyTheme } from "./theme";
 import { parseLibrary, signatureBlock, signatureFor, type SignatureLibrary } from "./signatures";
-import { checkForUpdate, dueForCheck, type AvailableUpdate } from "../updater";
+import { BETA_CHANGED, checkForUpdate, dueForCheck, type AvailableUpdate } from "../updater";
 import { groupLabel, longTime, shortTime } from "./format";
 import { LettraMark } from "./LettraMark";
 import { AccountSwitcher } from "./AccountSwitcher";
@@ -152,6 +152,11 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     const timer = setTimeout(() => { checkForUpdate().then(setUpdate).catch(() => {}); }, 8000);
     return () => clearTimeout(timer);
   }, []);
+  useEffect(() => {
+    const drop = () => { if (updating === false) setUpdate(null); };
+    window.addEventListener(BETA_CHANGED, drop);
+    return () => window.removeEventListener(BETA_CHANGED, drop);
+  }, [updating]);
   const [viewMenu, setViewMenu] = useState(false);
   /** Geser garis antara daftar dan panel baca. Lebar/tinggi baru disimpan saat dilepas. */
   function startResize(e: React.PointerEvent<HTMLDivElement>) {

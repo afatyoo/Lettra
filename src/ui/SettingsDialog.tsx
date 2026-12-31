@@ -9,7 +9,7 @@ import { newSignatureId, parseLibrary, SIGNATURES_KEY, signatureText, type Signa
 import { EDGES, useMovableDialog } from "./movableDialog";
 import { SignatureEditor } from "./SignatureEditor";
 import { TemplateSettings } from "./TemplateSettings";
-import { checkForUpdate, inDesktopApp, updatesFromRepo, type AvailableUpdate } from "../updater";
+import { checkForUpdate, followsBeta, inDesktopApp, setFollowsBeta, updatesFromRepo, type AvailableUpdate } from "../updater";
 import { getLang, setLang, t, useLang, type Lang } from "../i18n";
 
 import { KeySettings } from "./KeySettings";
@@ -58,8 +58,15 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   /** null = tanda tangan teks biasa; string = HTML dari editor berformat. */
   const [draftHtml, setDraftHtml] = useState<string | null>(null);
   const [fromRepo, setFromRepo] = useState(false);
+  const [beta, setBeta] = useState(followsBeta);
   useEffect(() => { void updatesFromRepo().then(setFromRepo); }, []);
   const [upd, setUpd] = useState<{ state: "idle" | "checking" | "none" | "available" | "installing" | "error"; update?: AvailableUpdate; progress?: number | null; message?: string }>({ state: "idle" });
+  function checkNow() {
+    setUpd({ state: "checking" });
+    checkForUpdate()
+      .then((u) => setUpd(u ? { state: "available", update: u } : { state: "none" }))
+      .catch((e) => setUpd({ state: "error", message: String(e) }));
+  }
   const [lib, setLib] = useState<SignatureLibrary>(() => parseLibrary({ signature }, t("Tanda tangan")));
   const [sigId, setSigId] = useState<string | null>(() => parseLibrary({ signature }, t("Tanda tangan")).list[0]?.id ?? null);
   const [sigName, setSigName] = useState(() => parseLibrary({ signature }, t("Tanda tangan")).list[0]?.name ?? "");
@@ -789,16 +796,17 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                     <p className="note" role="status">{t("Mengunduh pembaruan…")} {upd.progress != null ? `${Math.round(upd.progress * 100)}%` : ""}</p>
                   ) : (
                     <>
-                      <button className="btn-line inline" disabled={upd.state === "checking"} onClick={() => {
-                        setUpd({ state: "checking" });
-                        checkForUpdate()
-                          .then((u) => setUpd(u ? { state: "available", update: u } : { state: "none" }))
-                          .catch((e) => setUpd({ state: "error", message: String(e) }));
-                      }}>{upd.state === "checking" ? t("Memeriksa…") : t("Periksa pembaruan")}</button>
+                      <button className="btn-line inline" disabled={upd.state === "checking"} onClick={checkNow}>{upd.state === "checking" ? t("Memeriksa…") : t("Periksa pembaruan")}</button>
                       {upd.state === "none" && <span className="note" role="status">{t("Lettra sudah versi terbaru.")}</span>}
                     </>
                   )}
                   {upd.state === "error" && <p className="error" role="alert">{t("Gagal memeriksa pembaruan: {m}", { m: upd.message ?? "" })}</p>}
+                  <label className="cal-check">
+                    <input type="checkbox" checked={beta} aria-describedby="beta-note" disabled={upd.state === "checking" || upd.state === "installing"}
+                      onChange={(e) => { setBeta(e.target.checked); setFollowsBeta(e.target.checked); checkNow(); }} />
+                    {t("Ikut versi beta")}
+                  </label>
+                  <p className="note" id="beta-note">{t("Versi beta membawa fitur baru lebih awal dan bisa masih bermasalah. Kalau dimatikan, versi yang terpasang tetap dipakai sampai ada versi stabil yang lebih baru.")}</p>
                 </div>
               )}
               {error && <p className="error" role="alert">{error}</p>}

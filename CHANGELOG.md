@@ -2,6 +2,12 @@
 
 Full notes and installers for each version are on the [releases page](https://github.com/afatyoo/Lettra/releases).
 
+## Unreleased
+
+### New
+
+* Get beta versions: a setting in Settings > About for people who want new features early. It is off by default, and everyone else only gets stable versions.
+
 ## 0.1.2 (December 2026)
 
 ### New
