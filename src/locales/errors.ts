@@ -93,6 +93,8 @@ export const RUST_EN: [string, string][] = [
   ["Undangan tidak ditemukan", "Invitation not found"],
   ["Tidak ada kalender yang bisa ditulisi", "There is no writable calendar"],
   ["Waktu acara tidak terbaca", "The event time could not be read"],
+  ["Impor lain masih berjalan. Tunggu sampai selesai, atau batalkan dulu", "Another import is still running. Wait until it finishes, or cancel it first"],
+  ["Exchange butuh tanggal mulai dan selesai. Isi keduanya, atau kosongkan keduanya", "Exchange needs both a start and an end date. Fill in both, or leave both empty"],
   ["Impor PST tidak tersedia untuk akun POP3", "PST import is not available for POP3 accounts"],
   ["Pengulangan tugas tidak terbaca, diimpor tanpa pengulangan", "Task repeat could not be read; imported without repeating"],
   ["Bukan akun Exchange", "Not an Exchange account"],

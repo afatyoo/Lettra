@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { Backend, Folder, PstFolder, PstProgress, PstResult } from "../data/backend";
 import { translateRust } from "../locales/errors";
 import { t } from "../i18n";
@@ -6,15 +6,27 @@ import { t } from "../i18n";
 const importable = (f: PstFolder) => f.mail || f.kind === "contacts" || f.kind === "calendar" || f.kind === "tasks" || f.kind === "notes";
 const KIND_NOTE: Record<string, string> = { contacts: "kontak", calendar: "kalender", tasks: "tugas", notes: "catatan" };
 
+/** Impor berjalan terus di Rust walau layarnya ditutup, jadi keadaannya disimpan di luar komponen. `progress` null: sudah selesai. */
+type Job = { path: string; folders: PstFolder[]; chosen: string[]; progress: PstProgress | null; result: PstResult | null; error: string };
+let job: Job | null = null;
+const watchers = new Set<() => void>();
+const setJob = (next: Job | null) => { job = next; watchers.forEach((f) => f()); };
+const watch = (f: () => void) => { watchers.add(f); return () => { watchers.delete(f); }; };
+
 /** Impor email dari berkas Outlook .pst ke akun yang sedang aktif. */
 export function PstImport({ backend }: { backend: Backend }) {
-  const [path, setPath] = useState<string | null>(null);
-  const [folders, setFolders] = useState<PstFolder[]>([]);
-  const [chosen, setChosen] = useState<Set<string>>(new Set());
-  const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState<PstProgress | null>(null);
-  const [result, setResult] = useState<PstResult | null>(null);
-  const [error, setError] = useState("");
+  const [path, setPath] = useState<string | null>(job?.path ?? null);
+  const [folders, setFolders] = useState<PstFolder[]>(job?.folders ?? []);
+  const [chosen, setChosen] = useState<Set<string>>(new Set(job?.chosen));
+  const [scanning, setScanning] = useState(false);
+  const live = useSyncExternalStore(watch, () => job);
+  const progress = live?.progress ?? null;
+  const result = live?.result ?? null;
+  const busy = scanning || !!progress;
+  const [scanError, setError] = useState("");
+  const error = scanError || live?.error || "";
+  // Hasil yang sudah terlihat tidak ditampilkan lagi saat layar ini dibuka berikutnya.
+  useEffect(() => () => { if (job && !job.progress) job = null; }, []);
   /** auto = folder baru bernama otomatis; new = folder baru bernama pilihan; existing = folder yang ada. */
   const [mode, setMode] = useState<"auto" | "new" | "existing">("auto");
   const [newName, setNewName] = useState("");
@@ -23,11 +35,11 @@ export function PstImport({ backend }: { backend: Backend }) {
 
   const pick = async () => {
     setError("");
-    setResult(null);
+    setJob(null);
     try {
       const p = await backend.pstPick();
       if (!p) return;
-      setBusy(true);
+      setScanning(true);
       const list = await backend.pstScan(p);
       setPath(p);
       setFolders(list);
@@ -39,24 +51,24 @@ export function PstImport({ backend }: { backend: Backend }) {
     } catch (e) {
       setError(translateRust(String(e)));
     } finally {
-      setBusy(false);
+      setScanning(false);
     }
   };
 
   const start = async () => {
     if (!path) return;
     setError("");
-    setResult(null);
-    setBusy(true);
-    setProgress({ done: 0, total: folders.filter((f) => chosen.has(f.id)).reduce((n, f) => n + f.count, 0), folder: "" });
+    const run: Job = {
+      path, folders, chosen: [...chosen], result: null, error: "",
+      progress: { done: 0, total: folders.filter((f) => chosen.has(f.id)).reduce((n, f) => n + f.count, 0), folder: "" },
+    };
+    setJob(run);
     try {
       const dest = mode === "existing" ? { target } : mode === "new" ? { newName: newName.trim() } : {};
-      setResult(await backend.pstImport(path, [...chosen], dest, setProgress));
+      const done = await backend.pstImport(path, [...chosen], dest, (progress) => setJob({ ...run, progress }));
+      setJob({ ...run, progress: null, result: done });
     } catch (e) {
-      setError(translateRust(String(e)));
-    } finally {
-      setBusy(false);
-      setProgress(null);
+      setJob({ ...run, progress: null, error: translateRust(String(e)) });
     }
   };
 

@@ -2742,6 +2742,24 @@ fn check_setting(key: &str, value: &str) -> Result<(), String> {
 // ---------- Impor PST ----------
 
 static PST_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PST_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tanda impor sedang berjalan, dilepas saat nilainya dibuang.
+struct PstBusy;
+
+impl Drop for PstBusy {
+    fn drop(&mut self) {
+        PST_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Satu impor dalam satu waktu: tombol Batal dan kemajuannya dipakai bersama.
+fn pst_begin() -> Result<PstBusy, String> {
+    if PST_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return Err("Impor lain masih berjalan. Tunggu sampai selesai, atau batalkan dulu".into());
+    }
+    Ok(PstBusy)
+}
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -3358,6 +3376,7 @@ async fn pst_upload(a: &Active, folder: &str, list: &[crate::pst::PstMail]) -> (
 #[tauri::command]
 pub async fn pst_import(app: AppHandle, state: State<'_, AppState>, path: String, folders: Vec<String>, target: Option<String>, new_name: Option<String>, prefix: Option<String>) -> Result<PstResult, String> {
     let a = active(&state)?;
+    let _busy = pst_begin()?;
     PST_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
     let p = path.clone();
     let all = tauri::async_runtime::spawn_blocking(move || crate::pst::scan(std::path::Path::new(&p))).await.map_err(|e| e.to_string())??;
@@ -3743,6 +3762,14 @@ mod tests {
         let st = Store::memory().unwrap();
         st.set_meta("templates", "[]").unwrap();
         assert_eq!(stored_settings(&st).unwrap().get("templates").map(String::as_str), Some("[]"));
+    }
+
+    #[test]
+    fn hanya_satu_impor_dalam_satu_waktu() {
+        let first = super::pst_begin().unwrap();
+        assert!(super::pst_begin().is_err());
+        drop(first);
+        assert!(super::pst_begin().is_ok());
     }
 
     #[test]

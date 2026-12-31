@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { Backend, PstFolder } from "../data/backend";
 import { PstImport } from "./PstImport";
 
@@ -91,5 +91,28 @@ describe("PstImport", () => {
     setup({ pstScan: vi.fn(async () => { throw "Folder tidak ada di berkas PST"; }) });
     fireEvent.click(screen.getByText("Pilih berkas .pst"));
     expect((await screen.findByRole("alert")).textContent).toContain("Folder tidak ada");
+  });
+});
+
+describe("PstImport, layar ditutup selama impor", () => {
+  it("kemajuan dan tombol Batal ada lagi, lalu hasilnya tampil", async () => {
+    let selesai!: (r: unknown) => void;
+    const pstImport = vi.fn(() => new Promise((r) => { selesai = r; }));
+    const backend = setup({ pstImport } as unknown as Partial<Backend>);
+    fireEvent.click(screen.getByText("Pilih berkas .pst"));
+    fireEvent.click(await screen.findByText("Impor 5 item"));
+    await screen.findByRole("button", { name: "Batal" });
+    cleanup();
+    const lagi = render(<PstImport backend={backend} />);
+    fireEvent.click(screen.getByRole("button", { name: "Batal" }));
+    expect(backend.pstCancel).toHaveBeenCalled();
+    expect((screen.getByRole("button", { name: "Pilih berkas lain" }) as HTMLButtonElement).disabled).toBe(true);
+    lagi.unmount();
+    await act(async () => selesai({ imported: 4, failed: 1, skipped: 0, cancelled: false, error: null }));
+    const akhir = render(<PstImport backend={backend} />);
+    expect(screen.getByRole("status").textContent).toContain("1 gagal.");
+    akhir.unmount();
+    render(<PstImport backend={backend} />);
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });
