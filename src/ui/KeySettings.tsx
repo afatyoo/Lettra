@@ -31,15 +31,23 @@ export function KeySettings({ backend }: { backend: Backend }) {
   const [note, setNote] = useState("");
   const [quantum, setQuantum] = useState(false);
   const [always, setAlways] = useState(false);
+  const [lookup, setLookup] = useState(false);
   const file = useRef<HTMLInputElement>(null);
 
   const load = () => backend.cryptKeys!().then(setKeys).catch((e) => setError(String(e)));
   useEffect(() => {
     if (!backend.cryptKeys) return;
     void load();
-    backend.settings().then((s) => setAlways(s.signAlways === "1")).catch(() => {});
+    backend.settings().then((s) => { setAlways(s.signAlways === "1"); setLookup(s.keyLookup === "1"); }).catch(() => {});
     backend.identities().then((l) => { if (l[0]) { setName((old) => old || l[0].name); setEmail(l[0].email || backend.account); } }).catch(() => {});
   }, [backend]);
+
+  /** Pilihan yang gagal disimpan kembali ke semula, supaya layarnya tidak berbohong. */
+  function choose(name: string, on: boolean, set: (v: boolean) => void) {
+    set(on);
+    setError("");
+    backend.setSetting(name, on ? "1" : "").catch((e) => { set(!on); setError(errorText(e)); });
+  }
 
   function show(next: Panel) {
     setPanel(next); setPassword(""); setAgain(""); setError(""); setNote("");
@@ -153,14 +161,15 @@ export function KeySettings({ backend }: { backend: Backend }) {
         </form>
       )}
       {mine.some((k) => k.canSign) && (
-        <label className="cal-check"><input type="checkbox" checked={always} onChange={(e) => {
-          setAlways(e.target.checked);
-          backend.setSetting("signAlways", e.target.checked ? "1" : "").catch((x) => setError(String(x)));
-        }} />{t("Tandatangani semua email baru dari akun ini")}</label>
+        <label className="cal-check"><input type="checkbox" checked={always} onChange={(e) => choose("signAlways", e.target.checked, setAlways)} />{t("Tandatangani semua email baru dari akun ini")}</label>
       )}
 
       <h4 className="setting-sub">{t("Kunci orang lain")}</h4>
       <p className="note">{t("Dipakai untuk mengirim email terenkripsi. Kunci pengirim juga bisa disimpan langsung dari emailnya.")}</p>
+      {backend.cryptLookup && <>
+        <label className="cal-check"><input type="checkbox" checked={lookup} aria-describedby="lookup-note" onChange={(e) => choose("keyLookup", e.target.checked, setLookup)} />{t("Cari kunci OpenPGP penerima di domain emailnya")}</label>
+        <p className="note" id="lookup-note">{t("Saat Anda mengenkripsi email ke orang yang kuncinya belum ada, Lettra bertanya ke domain email mereka. Domain itu jadi tahu alamat yang dicari dan alamat IP Anda. Kunci yang ditemukan baru dipakai setelah Anda simpan.")}</p>
+      </>}
       {keys && others.length === 0 && <p className="note empty">{t("Belum ada kunci orang lain.")}</p>}
       {others.length > 0 && <div className="key-list">{others.map(row)}</div>}
     </section>

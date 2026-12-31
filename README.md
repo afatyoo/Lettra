@@ -32,6 +32,7 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 * Compose, reply and forward with formatting, attachments, several drafts at once and reply templates
 * Scheduled send: pick a date and time; Lettra sends the email itself, so it has to be open (an email that is overdue goes out on the next start)
 * OpenPGP and S/MIME: sign, encrypt, decrypt and check signatures on every account type, with your own keys and the keys of your contacts kept on this computer
+* Optional lookup of recipients' OpenPGP keys at their email domain (Web Key Directory), off by default
 * Star, labels, mark as read or unread, archive, spam, move, delete
 * Folders: create, rename, delete, mark all as read, empty Trash and Junk
 * Filter rules and block sender on every account type: on the server through JMAP Sieve or ManageSieve (IMAP), otherwise run by Lettra while it is open

@@ -7,3 +7,4 @@ pub mod pgp;
 pub mod ring;
 pub mod seal;
 pub mod smime;
+pub mod wkd;

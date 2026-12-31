@@ -46,6 +46,11 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
 
 const NAMA_LOKAL: [&str; 7] = [".local", ".localhost", ".internal", ".lan", ".home", ".corp", ".intranet"];
 
+/// Nama yang hanya berlaku di komputer atau jaringan sendiri.
+pub fn is_local_name(host: &str) -> bool {
+    !host.contains('.') || NAMA_LOKAL.iter().any(|s| host.ends_with(s))
+}
+
 /// Alamat berhenti berlangganan satu klik: wajib https, tanpa userinfo, port bawaan, dan nama
 /// domain biasa (bukan alamat IP, bukan nama lokal). Mengembalikan nama host huruf kecil.
 pub fn check_unsubscribe_url(url: &Url) -> Result<String, String> {
@@ -61,7 +66,7 @@ pub fn check_unsubscribe_url(url: &Url) -> Result<String, String> {
     match url.host() {
         Some(Host::Domain(d)) => {
             let host = d.to_ascii_lowercase();
-            if !host.contains('.') || host == "localhost" || NAMA_LOKAL.iter().any(|s| host.ends_with(s)) {
+            if is_local_name(&host) {
                 return Err("Alamat berhenti berlangganan mengarah ke jaringan lokal".into());
             }
             Ok(host)

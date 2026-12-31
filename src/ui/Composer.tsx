@@ -2,8 +2,9 @@ import { EMPTY_LIBRARY, signatureBlock, signatureFor, type SignatureLibrary } fr
 import { useEffect, useRef, useState } from "react";
 import { IconBold, IconClock, IconDots, IconItalic, IconLink, IconList, IconLock, IconLockOpen, IconMaximize, IconMinus, IconPaperclip, IconSend, IconTemplate, IconTrash, IconX } from "@tabler/icons-react";
 import type { Backend, CryptChoice, CryptMethod, Identity, Outgoing, Upload } from "../data/backend";
+import { KeyLookup } from "./KeyLookup";
 import { methodName } from "./Protection";
-import { Recipients, wrongAddresses } from "./Recipients";
+import { Recipients, wrongAddresses, parseAddress } from "./Recipients";
 import { extractCidImages, fileSizeLabel, mentionsAttachment, readBase64 } from "./composeHelpers";
 import { dropDraft, dropServerCopy, newDraftId, pushDraft, saveDraft, serverIdOf, type SaveResult } from "./draftStore";
 import { scheduleLabel } from "./schedule";
@@ -59,6 +60,11 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
   const [showReplyTo, setShowReplyTo] = useState(!!draft.replyTo);
   const [showOpts, setShowOpts] = useState(!!draft.requestReceipt || draft.priority === "high");
   const [choices, setChoices] = useState<CryptChoice[]>([]);
+  /** Kunci baru disimpan dari jendela ini: periksa lagi. */
+  const [keysSaved, setKeysSaved] = useState(0);
+  const [lookup, setLookup] = useState(false);
+  /** Alamat yang masih diketik di Kepada dan Cc: domainnya belum boleh ditanya. */
+  const [typing, setTyping] = useState({ to: "", cc: "" });
   const [method, setMethod] = useState<CryptMethod>(draft.protect?.method ?? "pgp");
   const [sign, setSign] = useState(!!draft.protect?.sign);
   const [encrypt, setEncrypt] = useState(!!draft.protect?.encrypt);
@@ -132,11 +138,16 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
       backend.cryptCheck!(fromId || null, `${to},${cc}`).then((list) => { if (live) setChoices(list); }).catch(() => {});
     }, 250);
     return () => { live = false; clearTimeout(wait); };
-  }, [backend, fromId, to, cc, keysOpen]);
+  }, [backend, fromId, to, cc, keysOpen, keysSaved]);
+  useEffect(() => {
+    if (backend.cryptLookup && !keysOpen) backend.settings().then((s) => setLookup(s.keyLookup === "1")).catch(() => {});
+  }, [backend, keysOpen]);
   const usable = choices.filter((c) => c.canSign || c.canEncrypt);
   const choice = choices.find((c) => c.method === method);
   /** Enkripsi diminta tetapi kuncinya belum lengkap. */
   const noKeys = encrypt && !!choice && (!choice.canEncrypt || choice.missing.length > 0);
+  const unfinished = [typing.to, typing.cc].map((a) => parseAddress(a).email.toLowerCase());
+  const toFind = (choice?.missing ?? []).filter((a) => !unfinished.includes(a));
   const [stopped, setStopped] = useState(false);
   useEffect(() => { if (!noKeys) setStopped(false); }, [noKeys]);
   useEffect(() => {
@@ -307,10 +318,10 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
         <button className="icon-btn" aria-label={t("Perbesar")} onClick={() => { setBig(!big); setMin(false); }}><IconMaximize size={15} /></button>
         <button className="icon-btn" aria-label={t("Tutup, draft disimpan")} title={t("Tutup, draft disimpan")} onClick={onClose}><IconX size={16} /></button>
       </div>
-      <Recipients id="to" locked={encrypt ? choice?.missing : undefined} label={t("Kepada")} value={to} onChange={setTo} addresses={addresses} autoFocus={!draft.to}
+      <Recipients id="to" locked={encrypt ? choice?.missing : undefined} label={t("Kepada")} value={to} onChange={(v, now) => { setTo(v); setTyping((old) => ({ ...old, to: now })); }} addresses={addresses} autoFocus={!draft.to}
         extra={!showCc && <button className="cc" onClick={() => setShowCc(true)}>{t("Cc Bcc")}</button>} />
       {showCc && <>
-        <Recipients id="cc" locked={encrypt ? choice?.missing : undefined} label={t("Cc")} value={cc} onChange={setCc} addresses={addresses} />
+        <Recipients id="cc" locked={encrypt ? choice?.missing : undefined} label={t("Cc")} value={cc} onChange={(v, now) => { setCc(v); setTyping((old) => ({ ...old, cc: now })); }} addresses={addresses} />
         <Recipients id="bcc" label={t("Bcc")} value={bcc} onChange={setBcc} addresses={addresses} />
       </>}
       <div className="field"><label htmlFor="subj">{t("Subjek")}</label><input id="subj" value={subject} onChange={(e) => setSubject(e.target.value)} /></div>
@@ -368,6 +379,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
           {noKeys && <button className="btn-line" onClick={toggleEncrypt}>{t("Matikan enkripsi")}</button>}
         </div>
       )}
+      {encrypt && lookup && method === "pgp" && choice?.canEncrypt && toFind.length > 0 && <KeyLookup backend={backend} missing={toFind} onSaved={() => setKeysSaved((n) => n + 1)} />}
       {!encrypt && draft.protect?.encrypt && (
         <div className="composer-confirm" role="alert"><span>{t("Email yang Anda kutip tadinya dienkripsi. Kalau dikirim begini, isinya bisa dibaca di jalan.")}</span></div>
       )}

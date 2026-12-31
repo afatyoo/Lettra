@@ -27,7 +27,9 @@ const same = (a: string, b: string) => parseAddress(a).email.toLowerCase() === p
 
 /** Kolom penerima: tiap alamat jadi kotak sendiri. `value` tetap teks dipisah koma, termasuk yang sedang diketik. */
 export function Recipients({ id, label, value, onChange, addresses, autoFocus, extra, locked = [] }: {
-  id: string; label: string; value: string; onChange: (v: string) => void; addresses: string[]; autoFocus?: boolean; extra?: React.ReactNode;
+  id: string; label: string; value: string;
+  /** `typing`: alamat yang masih diketik, belum jadi kotak. */
+  onChange: (v: string, typing: string) => void; addresses: string[]; autoFocus?: boolean; extra?: React.ReactNode;
   /** Alamat yang belum punya kunci saat email dienkripsi. */
   locked?: string[];
 }) {
@@ -51,7 +53,7 @@ export function Recipients({ id, label, value, onChange, addresses, autoFocus, e
     setMarked(false);
     setActive(null);
     setHidden(false);
-    onChange([...next, typed.trim()].filter(Boolean).join(", "));
+    onChange([...next, typed.trim()].filter(Boolean).join(", "), typed.trim());
   }
   /** Jadikan kotak; alamat yang sudah ada tidak diulang. */
   function add(parts: string[], rest = "", base = chips) {

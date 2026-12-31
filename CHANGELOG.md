@@ -2,6 +2,16 @@
 
 Full notes and installers for each version are on the [releases page](https://github.com/afatyoo/Lettra/releases).
 
+## Unreleased
+
+### New
+
+* Find recipients' OpenPGP keys: when you encrypt an email to someone whose key you do not have, Lettra can ask their email domain for it (Web Key Directory). You see the fingerprint first, and the key is only used after you save it. Off by default, in Settings > Encryption.
+
+### Fixed
+
+* "Sign every new email from this account" is now saved. Since 0.1.0 Lettra rejected the setting and showed an error, so new emails were not signed automatically.
+
 ## 0.1.3 (December 2026)
 
 ### New

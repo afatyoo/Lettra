@@ -15,7 +15,8 @@ Lettra has no server of its own, no account to create, no ads, and no usage trac
 * Drafts and emails waiting in the Outbox are saved on this computer without encryption. A draft you marked for encryption is not copied to the server.
 * The subject, addresses and time of an encrypted email are not encrypted. Mail servers can read them.
 * If someone you write to has no key, Lettra does not send the email instead of sending it unencrypted.
-* Lettra does not look up keys online and does not ask certificate issuers whether a certificate was revoked, so no one learns whom you write to that way.
+* Lettra does not look up keys online unless you turn on "Look up recipients' OpenPGP keys at their email domain" in Settings > Encryption. It is off by default. When it is on and you encrypt an email to someone whose OpenPGP key you do not have, Lettra asks their email domain for it (Web Key Directory). That domain then knows which address you looked for and your IP address. Lettra shows you the key and its fingerprint, and only uses it after you save it.
+* Lettra does not ask certificate issuers whether a certificate was revoked.
 
 ## What Lettra connects to
 
@@ -26,6 +27,7 @@ Lettra has no server of its own, no account to create, no ads, and no usage trac
 | `autoconfig.thunderbird.net` | When you add an account and your domain does not publish its settings | Only the domain part of your email address |
 | `github.com` | When checking for updates | A normal download request. GitHub sees your IP address |
 | Servers of images in an email | Only after you allow images for that email or sender | A normal image request. The sender can see that you opened it |
+| A recipient's email domain (`openpgpkey.` and the domain name, or the domain itself) | Only if you turn on key lookup, when you encrypt an email to someone whose key you do not have | The address you looked for. The domain sees your IP address |
 | The unsubscribe address of a newsletter | Only when you press unsubscribe | The request the newsletter asks for |
 
 When you add an Exchange account, Lettra also signs in to the usual Exchange addresses under your email domain to find the right one.

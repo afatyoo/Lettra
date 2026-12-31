@@ -2687,7 +2687,7 @@ pub async fn contacts_merge(app: AppHandle, state: State<'_, AppState>, primary_
 }
 
 /// Setelan yang disimpan per akun di tabel `meta`.
-const SETTING_KEYS: [&str; 10] = ["signature", "signatures", "templates", "holdSeconds", "theme", "density", "syncMinutes", "notifications", "notifyInboxOnly", "hideOnClose"];
+const SETTING_KEYS: [&str; 12] = ["signAlways", "keyLookup", "signature", "signatures", "templates", "holdSeconds", "theme", "density", "syncMinutes", "notifications", "notifyInboxOnly", "hideOnClose"];
 const SETTING_MAX: usize = 500;
 /// Kumpulan tanda tangan dan template (JSON) boleh lebih panjang dari setelan biasa: logo yang sudah
 /// diperkecil disimpan sebagai data URL di dalamnya.
@@ -3735,6 +3735,11 @@ mod tests {
         }
         assert!(check_setting("signature", &besar).is_err());
         assert!(check_setting("template", "[]").is_err());
+        // Setiap setelan yang ditulis layar Pengaturan harus diterima.
+        for key in ["signAlways", "keyLookup"] {
+            assert_eq!(check_setting(key, "1"), Ok(()), "{key}");
+            assert!(super::SETTING_KEYS.contains(&key));
+        }
         let st = Store::memory().unwrap();
         st.set_meta("templates", "[]").unwrap();
         assert_eq!(stored_settings(&st).unwrap().get("templates").map(String::as_str), Some("[]"));

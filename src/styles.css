@@ -496,6 +496,14 @@ input, textarea { font: inherit; color: inherit; }
 .composer-confirm > span { flex: 1 1 240px; }
 .composer-confirm .btn-line { width: auto; height: 28px; padding: 0 10px; margin: 0; font-size: 12px; color: var(--text); }
 .composer-confirm.nokeys > span { flex-basis: 100%; }
+.key-lookup { flex: none; max-height: 148px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 0 18px 8px; background: var(--bg); font-size: 12px; color: var(--text-2); }
+.key-lookup:empty { display: none; }
+/* Kotaknya memakan tempat isi email, jadi jendelanya ikut meninggi. */
+.composer:not(.min, .big):has(.key-lookup) { height: min(600px, calc(100% - 40px)); }
+.key-found { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; }
+.key-found > span { flex: 1 1 240px; }
+.key-found .key-text .warn { color: var(--danger); }
+.key-found .btn-line { width: auto; height: 28px; padding: 0 10px; margin: 0; font-size: 12px; color: var(--text); }
 .composer-confirm.stop { background: color-mix(in srgb, var(--danger) 10%, var(--surface)); color: var(--danger); }
 .receipt { display: flex; align-items: center; gap: 4px; }
 

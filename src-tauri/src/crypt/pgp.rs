@@ -131,6 +131,40 @@ pub fn check(k: &SignedPublicKey, now: DateTime<Utc>) -> Checked {
     out
 }
 
+/// Kunci yang sama, hanya dengan satu alamat. Foto dan alamat lain dibuang.
+pub fn only_for(mut k: SignedPublicKey, email: &str) -> SignedPublicKey {
+    k.details.users.retain(|u| user(u.id.id()).1 == email);
+    k.details.user_attributes.clear();
+    k
+}
+
+/// Tambahkan yang sudah dikenal dari `old` ke `new`, dua salinan kunci yang sama. Pencabutan dan alamat
+/// yang pernah disimpan tidak boleh hilang; `check` selalu memakai tanda tangan terbaru.
+pub fn merge(mut new: SignedPublicKey, old: SignedPublicKey) -> SignedPublicKey {
+    fn join(into: &mut Vec<Signature>, more: Vec<Signature>) {
+        for s in more {
+            if !into.contains(&s) {
+                into.push(s);
+            }
+        }
+    }
+    join(&mut new.details.revocation_signatures, old.details.revocation_signatures);
+    join(&mut new.details.direct_signatures, old.details.direct_signatures);
+    for u in old.details.users {
+        match new.details.users.iter_mut().find(|n| n.id.id() == u.id.id()) {
+            Some(n) => join(&mut n.signatures, u.signatures),
+            None => new.details.users.push(u),
+        }
+    }
+    for s in old.public_subkeys {
+        match new.public_subkeys.iter_mut().find(|n| n.key == s.key) {
+            Some(n) => join(&mut n.signatures, s.signatures),
+            None => new.public_subkeys.push(s),
+        }
+    }
+    new
+}
+
 pub fn fingerprint(k: &SignedPublicKey) -> String {
     format!("{:X}", k.primary_key.fingerprint())
 }

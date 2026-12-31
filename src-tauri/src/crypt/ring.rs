@@ -265,6 +265,22 @@ impl Ring {
         self.one(&i.id)
     }
 
+    /// Kunci dari domain penerima, yang hanya memuat alamat yang dicari. Kalau kuncinya sudah tersimpan
+    /// untuk alamat lain, keduanya digabung.
+    pub fn add_found(&self, k: SignedPublicKey) -> Result<KeyInfo, String> {
+        let id = pgp::fingerprint(&k);
+        let k = match self.load()?.iter().find(|e| e.id == id) {
+            Some(old) => pgp::merge(k, pgp::public_from(&old.public)?),
+            None => k,
+        };
+        self.add_pgp(&k)
+    }
+
+    /// Pernah menyimpan kunci OpenPGP lain untuk alamat ini, misalnya yang sudah kedaluwarsa.
+    pub fn had_other(&self, email: &str, id: &str) -> Result<bool, String> {
+        Ok(self.list()?.iter().any(|k| k.kind == Method::Pgp && k.id != id && k.emails.iter().any(|e| e == email)))
+    }
+
     /// `k` sudah tanpa kata sandi.
     pub fn add_pgp_secret(&self, k: &SignedSecretKey) -> Result<KeyInfo, String> {
         let public = k.to_public_key();

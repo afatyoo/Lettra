@@ -28,6 +28,8 @@ export type EmailKey = { id: string; kind: CryptMethod; name: string; emails: st
 export type Protection = { method: CryptMethod; encrypted: boolean; opened: boolean; signature: "none" | "valid" | "unverified" | "unknownKey" | "mismatch" | "invalid"; signer: string; fingerprint: string; problem: string | null; /** Kunci pengirim yang belum disimpan. */ offer: EmailKey | null };
 export type Protect = { method: CryptMethod; sign: boolean; encrypt: boolean };
 /** Yang bisa dipakai untuk satu email. `missing`: penerima yang belum punya kunci. */
+/** Hasil mencari kunci satu penerima di domain emailnya. `changed`: pernah ada kunci lain untuk alamat ini. */
+export type KeyFound = { email: string; key: EmailKey | null; changed: boolean; problem: string | null };
 export type CryptChoice = { method: CryptMethod; canSign: boolean; canEncrypt: boolean; missing: string[]; /** Semua kunci untuk email ini tahan komputer kuantum. */ postQuantum?: boolean };
 export type InvitationInfo = { blobId: string; uid: string; title: string; startLocal: string; timeZone: string | null; duration: string; allDay: boolean; location: string; organizer: string; method: string; myStatus: string | null; error: string | null };
 export type Participant = { id: string; name: string; email: string; role: "owner" | "attendee" | string; status: string };
@@ -224,6 +226,9 @@ export interface Backend extends TasksApi, NotesApi {
   cryptExport?(id: string, password: string | null): Promise<string>;
   cryptSaveSender?(emailId: string, id: string): Promise<EmailKey>;
   cryptCheck?(identityId: string | null, to: string): Promise<CryptChoice[]>;
+  /** Hanya jalan kalau setelan `keyLookup` menyala. Tidak menyimpan apa pun. */
+  cryptLookup?(emails: string[]): Promise<KeyFound[]>;
+  cryptLookupSave?(email: string, id: string): Promise<EmailKey>;
 }
 
 export function liveBackend(account: string, server?: string): Backend {
@@ -246,6 +251,8 @@ export function liveBackend(account: string, server?: string): Backend {
     cryptExport: (id, password) => invoke("crypt_export", { id, password }),
     cryptSaveSender: (emailId, id) => invoke("crypt_save_sender", { account, emailId, id }),
     cryptCheck: (identityId, to) => invoke("crypt_check", { account, identityId, to }),
+    cryptLookup: (emails) => invoke("crypt_lookup", { account, emails }),
+    cryptLookupSave: (email, id) => invoke("crypt_lookup_save", { email, id }),
     action: (kind, id, value, mailbox) => invoke("action", { account, kind, id, value, mailbox }),
     send: (message) => invoke("send_email", { account, message }),
     outbox: (id, retry) => invoke("outbox_action", { account, id, retry }),
@@ -934,6 +941,14 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
       const own = demoKeys.some((k) => k.mine);
       const list = to.split(/[,;]/).map((a) => (/<([^>]+)>/.exec(a)?.[1] ?? a).trim().toLowerCase()).filter((a) => /.@./.test(a));
       return [{ method: "pgp", canSign: own, canEncrypt: own, missing: list.filter((a) => !demoKeys.some((k) => k.emails.includes(a))) }];
+    },
+    async cryptLookup(emails) {
+      return emails.map((email) => ({ email, key: email.endsWith(".test") ? demoKey("", email, false, "C41E08B7") : null, changed: false, problem: null }));
+    },
+    async cryptLookupSave(email, id) {
+      const key = { ...demoKey(email, email, false, "C41E08B7"), id };
+      demoKeys = [...demoKeys, key];
+      return key;
     },
     async openNotificationSettings() { throw t("Hanya tersedia di aplikasi Lettra."); },
   };
