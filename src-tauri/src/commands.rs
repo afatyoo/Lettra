@@ -515,8 +515,13 @@ async fn send_waiting(app: &AppHandle, a: &Arc<Active>) {
     let (app, a) = (app.clone(), a.clone());
     tauri::async_runtime::spawn(async move {
         refresh(&app, &a).await;
-        if let Some(e) = problem.filter(|_| is_current(&app, &a.account.email)) {
+        if !is_current(&app, &a.account.email) {
+            return;
+        }
+        if let Some(e) = problem {
             status(&app, Some(&e));
+        } else if let Some(note) = crate::outbox::take_note(&a.db) {
+            let _ = app.emit("status", Status { message: Some(note), ..Status::default() });
         }
     });
 }
@@ -870,6 +875,12 @@ const SEALED: &str = "sealed:";
 
 /// Isi email seperti yang tampil: kalau terenkripsi, dibuka di memori dan tidak pernah disimpan.
 pub(crate) async fn view(a: &Active, id: &str) -> Result<(crate::store::Body, Option<crate::crypt::open::Opened>), String> {
+    let (mut body, sealed) = unsealed(a, id).await?;
+    sanitize::reveal_attachments(&mut body);
+    Ok((body, sealed))
+}
+
+async fn unsealed(a: &Active, id: &str) -> Result<(crate::store::Body, Option<crate::crypt::open::Opened>), String> {
     let mut body = stored_body(a, id).await?;
     if !crate::crypt::open::looks_protected(&body) {
         return Ok((body, None));
@@ -1661,7 +1672,7 @@ pub async fn attachment_preview(state: State<'_, AppState>, account: Option<Stri
         use base64::{Engine, engine::general_purpose::STANDARD};
         format!("data:{};base64,{}", att.mime, STANDARD.encode(&data))
     } else {
-        String::from_utf8_lossy(&data).to_string()
+        crate::mime::readable(&data)
     };
     Ok(Preview { kind: kind.into(), data: isi })
 }

@@ -88,7 +88,7 @@ pub fn crypt_check(state: State<'_, AppState>, account: Option<String>, identity
     let r = ring::global()?;
     [Method::Pgp, Method::Smime]
         .into_iter()
-        .map(|method| Ok(Choice { method, post_quantum: method == Method::Pgp && seal::post_quantum(r, &whole.join(","), &from)?, can_sign: r.can_sign(method, &from)?, can_encrypt: r.can_encrypt_to(method, &from)?, missing: seal::missing(r, method, &whole.join(","))? }))
+        .map(|method| Ok(Choice { method, post_quantum: method == Method::Pgp && seal::post_quantum(r, &whole.join(","), &from)?, can_sign: r.can_sign(method, &from)?, can_encrypt: r.can_encrypt_self(method, &from)?, missing: seal::missing(r, method, &whole.join(","))? }))
         .collect()
 }
 

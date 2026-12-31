@@ -62,7 +62,7 @@ async fn ics(a: &Active, blob: &str) -> Result<String, Error> {
     if data.len() > MAX_ICS_BYTES {
         return Err(Error::Rejected("Berkas paling besar 2 MB".into()));
     }
-    let text = crate::vcard::decode_file(&data);
+    let text = crate::mime::readable(&data);
     keep(a, blob, &text)?;
     Ok(text)
 }

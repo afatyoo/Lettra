@@ -549,7 +549,7 @@ pub struct Pop3<S> {
 pub type Pop3Session = Pop3<Box<dyn Io>>;
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Pop3<S> {
-    fn new(s: S) -> Self {
+    pub(crate) fn new(s: S) -> Self {
         Self { io: BufReader::new(s) }
     }
 
@@ -584,6 +584,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Pop3<S> {
     pub async fn multiline(&mut self, c: &str, max: usize) -> Result<Vec<u8>, String> {
         self.cmd(c).await?;
         let mut out = Vec::new();
+        let mut over = false;
         loop {
             let mut buf = Vec::new();
             let n = with_timeout(async { self.io.read_until(b'\n', &mut buf).await.map_err(|e| e.to_string()) }).await?;
@@ -591,12 +592,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Pop3<S> {
                 return Err("Server POP3 menutup koneksi".into());
             }
             if buf == b".\r\n" || buf == b".\n" {
-                return Ok(out);
+                return if over { Err("Email terlalu besar".into()) } else { Ok(out) };
+            }
+            if over {
+                continue;
             }
             let line = if buf.starts_with(b"..") { &buf[1..] } else { &buf[..] };
             out.extend_from_slice(line);
             if out.len() > max {
-                return Err("Email terlalu besar".into());
+                // Sisanya tetap dibaca tanpa disimpan, supaya perintah berikutnya tidak menerima potongan email ini.
+                over = true;
+                out = Vec::new();
             }
         }
     }
@@ -611,8 +617,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Pop3<S> {
         Ok(())
     }
 
-    pub async fn quit(&mut self) {
-        let _ = self.cmd("QUIT").await;
+    /// Server baru menjalankan DELE setelah QUIT dijawab OK.
+    pub async fn quit(&mut self) -> Result<(), String> {
+        self.cmd("QUIT").await.map(|_| ())
     }
 }
 
@@ -643,7 +650,7 @@ pub async fn pop3_connect(s: &ServerConf, password: &str) -> Result<Pop3Session,
 
 pub async fn test_pop3(s: &ServerConf, password: &str) -> Result<(), String> {
     let mut p = pop3_connect(s, password).await.map_err(|e| e.message)?;
-    p.quit().await;
+    let _ = p.quit().await;
     Ok(())
 }
 
