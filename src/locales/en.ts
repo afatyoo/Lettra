@@ -246,6 +246,8 @@ export const en: Record<string, string> = {
   "Memeriksa…": "Checking…",
   "Pembaruan Lettra datang lewat pengelola paket sistem Anda, bersama aplikasi lain.": "Lettra updates arrive through your system's package manager, along with your other apps.",
   "Periksa pembaruan": "Check for updates",
+  "Ikut versi beta": "Get beta versions",
+  "Versi beta membawa fitur baru lebih awal dan bisa masih bermasalah. Kalau dimatikan, versi yang terpasang tetap dipakai sampai ada versi stabil yang lebih baru.": "Beta versions bring new features early and can still have problems. If you turn this off, the installed version stays until a newer stable version is out.",
   "Lettra sudah versi terbaru.": "Lettra is up to date.",
   "Gagal memeriksa pembaruan: {m}": "Could not update: {m}",
   "Lettra {v} tersedia.": "Lettra {v} is available.",

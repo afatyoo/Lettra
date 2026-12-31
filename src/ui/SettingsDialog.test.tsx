@@ -284,4 +284,35 @@ describe("SettingsDialog", () => {
     expect((screen.getByLabelText("Hanya Kotak Masuk") as HTMLInputElement).checked).toBe(false);
     expect((screen.getByLabelText("Notifikasi email baru") as HTMLInputElement).checked).toBe(true);
   });
+
+  it("ikut versi beta: mati dari awal, dan mengubahnya langsung memeriksa daftar yang tepat", async () => {
+    const asked: unknown[] = [];
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke: async (cmd: string, args: { beta?: boolean }) => {
+      if (cmd === "updates_from_repo") return false;
+      asked.push(args.beta);
+      return args.beta ? { rid: 1, currentVersion: "0.1.2", version: "0.2.0-beta.1", rawJson: {} } : null;
+    } });
+    try {
+      setup();
+      fireEvent.click(screen.getByRole("tab", { name: "Tentang" }));
+      const box = screen.getByRole("checkbox", { name: "Ikut versi beta" }) as HTMLInputElement;
+      expect(box.checked).toBe(false);
+      fireEvent.click(box);
+      expect(await screen.findByText("Versi 0.2.0-beta.1 tersedia.")).toBeTruthy();
+      fireEvent.click(box);
+      expect(await screen.findByText("Lettra sudah versi terbaru.")).toBeTruthy();
+      expect(screen.queryByText("Versi 0.2.0-beta.1 tersedia.")).toBeNull();
+      expect(asked).toEqual([true, false]);
+    } finally { vi.unstubAllGlobals(); localStorage.removeItem("lettra.updateBeta"); }
+  });
+
+  it("dipasang dari repo Linux: pilihan versi beta tidak ada", async () => {
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke: async () => true });
+    try {
+      setup();
+      fireEvent.click(screen.getByRole("tab", { name: "Tentang" }));
+      expect(await screen.findByText(/pengelola paket sistem Anda/)).toBeTruthy();
+      expect(screen.queryByRole("checkbox", { name: "Ikut versi beta" })).toBeNull();
+    } finally { vi.unstubAllGlobals(); }
+  });
 });

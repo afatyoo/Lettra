@@ -48,4 +48,6 @@ Removing the warning needs an Apple Developer ID (paid yearly) and a Windows cod
 
 Open **Settings > About > Check for updates**, or wait for the update banner. Versions 0.1.0-beta.1 and beta.2 have no updater and need one manual download.
 
+To try new features early, turn on **Get beta versions** on the same page. Beta versions can still have problems. If you turn it off again, the installed version stays until a newer stable version is out. The package repository has stable versions only.
+
 On Linux, the `.deb` and `.rpm` packages ask for an administrator password when an update is installed. The `.AppImage` replaces its own file, so keep it in a folder you can write to. If you added the package repository, updates come from apt, dnf or zypper instead.

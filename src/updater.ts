@@ -1,5 +1,6 @@
-// Pembaruan otomatis lewat tauri-plugin-updater. Berkas latest.json diambil dari rilis
-// GitHub bertag "updater" (lihat .github/workflows/updater.yml), lalu paket baru diunduh,
+// Pembaruan otomatis lewat tauri-plugin-updater. Daftar versinya (latest.json, atau beta.json
+// untuk yang ikut versi beta) diambil dari rilis GitHub bertag "updater"
+// (lihat .github/workflows/updater.yml dan src-tauri/src/updates.rs), lalu paket baru diunduh,
 // dicek tanda tangannya dengan kunci publik di tauri.conf.json, dan dipasang.
 
 export type AvailableUpdate = {
@@ -9,7 +10,19 @@ export type AvailableUpdate = {
 };
 
 const LAST_CHECK = "lettra.updateCheckedAt";
+const BETA = "lettra.updateBeta";
+/** Pilihan versi beta berubah: tawaran pembaruan yang sedang tampil tidak berlaku lagi. */
+export const BETA_CHANGED = "lettra:update-beta";
 const INTERVAL_MS = 12 * 60 * 60 * 1000;
+
+export function followsBeta(): boolean {
+  return localStorage.getItem(BETA) === "on";
+}
+
+export function setFollowsBeta(on: boolean): void {
+  if (on) localStorage.setItem(BETA, "on"); else localStorage.removeItem(BETA);
+  window.dispatchEvent(new Event(BETA_CHANGED));
+}
 
 export function inDesktopApp(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -24,10 +37,14 @@ export async function updatesFromRepo(): Promise<boolean> {
 
 export async function checkForUpdate(): Promise<AvailableUpdate | null> {
   if (!inDesktopApp() || await updatesFromRepo()) return null;
-  const { check } = await import("@tauri-apps/plugin-updater");
-  const update = await check();
+  const { invoke } = await import("@tauri-apps/api/core");
+  const beta = followsBeta();
+  const found = await invoke<ConstructorParameters<typeof import("@tauri-apps/plugin-updater").Update>[0] | null>("check_update", { beta });
   localStorage.setItem(LAST_CHECK, String(Date.now()));
-  if (!update) return null;
+  // Pilihannya bisa berubah selagi memeriksa.
+  if (!found || beta !== followsBeta()) return null;
+  const { Update } = await import("@tauri-apps/plugin-updater");
+  const update = new Update(found);
   return {
     version: update.version,
     install: async (onProgress) => {

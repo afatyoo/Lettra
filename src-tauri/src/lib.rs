@@ -66,6 +66,7 @@ pub mod tasks;
 #[cfg(target_os = "macos")]
 mod mac_notify;
 pub mod task_alerts;
+pub mod updates;
 pub mod vacation;
 mod vcard;
 
@@ -122,6 +123,7 @@ pub fn run() {
             commands::mail_password,
             commands::set_lang,
             desktop::updates_from_repo,
+            updates::check_update,
             commands::restore,
             commands::logout,
             commands::accounts_list,
