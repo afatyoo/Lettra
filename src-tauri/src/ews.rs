@@ -544,7 +544,8 @@ fn mailboxes_of(n: Option<&Node>) -> Vec<(String, String)> {
 
 fn join(list: &[(String, String)]) -> String {
     list.iter()
-        .map(|(n, e)| if n.is_empty() || n == e { e.clone() } else { format!("{n} <{e}>") })
+        // Koma di nama ("Doe, John") dibuang supaya daftar alamat tetap bisa dipisah.
+        .map(|(n, e)| if n.is_empty() || n == e { e.clone() } else { format!("{} <{e}>", n.replace([',', '<', '>'], " ")) })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -1315,13 +1316,33 @@ pub async fn mark_all_read(ews: &Ews, ids: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Keadaan folder di server sebelum dihapus: (kosong tanpa subfolder, sudah di dalam Sampah).
+pub async fn folder_state(ews: &Ews, id: &str) -> Result<(bool, bool), Error> {
+    let body = format!(
+        r#"<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="folder:TotalCount"/><t:FieldURI FieldURI="folder:ChildFolderCount"/><t:FieldURI FieldURI="folder:ParentFolderId"/></t:AdditionalProperties></m:FolderShape><m:FolderIds><t:FolderId Id="{}"/><t:DistinguishedFolderId Id="deleteditems"/></m:FolderIds></m:GetFolder>"#,
+        esc(id)
+    );
+    Ok(read_state(&ews.tree(&body).await?))
+}
+
+/// Jumlah yang tidak terbaca dianggap berisi, supaya tidak ada email yang ikut terhapus.
+fn read_state(root: &Node) -> (bool, bool) {
+    let mut msgs = Vec::new();
+    root.find_all("GetFolderResponseMessage", &mut msgs);
+    let zero = |name: &str| msgs.first().and_then(|m| m.find(name)).is_some_and(|n| n.text.trim() == "0");
+    let parent = msgs.first().and_then(|m| m.find("ParentFolderId")).and_then(|n| n.attr("Id"));
+    let trash = msgs.get(1).and_then(|m| m.find("FolderId")).and_then(|n| n.attr("Id"));
+    (zero("TotalCount") && zero("ChildFolderCount"), parent.is_some() && parent == trash)
+}
+
 /// Buat, ganti nama, atau hapus folder (folder baru di bawah akar).
 pub async fn folder_op(ews: &Ews, store: &crate::sync::Db, op: &str, id: &str, name: &str) -> Result<String, Error> {
     let name = esc(name.trim());
     let body = match op {
         "create" => format!(r#"<m:CreateFolder><m:ParentFolderId><t:DistinguishedFolderId Id="msgfolderroot"/></m:ParentFolderId><m:Folders><t:Folder><t:FolderClass>IPF.Note</t:FolderClass><t:DisplayName>{name}</t:DisplayName></t:Folder></m:Folders></m:CreateFolder>"#),
         "rename" => format!(r#"<m:UpdateFolder><m:FolderChanges><t:FolderChange><t:FolderId Id="{}"/><t:Updates><t:SetFolderField><t:FieldURI FieldURI="folder:DisplayName"/><t:Folder><t:DisplayName>{name}</t:DisplayName></t:Folder></t:SetFolderField></t:Updates></t:FolderChange></m:FolderChanges></m:UpdateFolder>"#, esc(id)),
-        _ => format!(r#"<m:DeleteFolder DeleteType="HardDelete"><m:FolderIds><t:FolderId Id="{}"/></m:FolderIds></m:DeleteFolder>"#, esc(id)),
+        // "purge": folder yang sudah ada di Sampah. Selain itu dipindah ke Sampah supaya masih bisa dikembalikan.
+        _ => format!(r#"<m:DeleteFolder DeleteType="{}"><m:FolderIds><t:FolderId Id="{}"/></m:FolderIds></m:DeleteFolder>"#, if op == "purge" { "HardDelete" } else { "MoveToDeletedItems" }, esc(id)),
     };
     let root = ews.tree(&body).await?;
     let new_id = if op == "create" { root.find("FolderId").and_then(|n| n.attr("Id")).unwrap_or_default().to_string() } else { id.to_string() };
@@ -1427,6 +1448,28 @@ pub async fn refresh(store: &crate::sync::Db, conf: &MailConf, password: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn koma_di_nama_tidak_memecah_daftar_alamat() {
+        let list = join(&[("Doe, John".into(), "john@x.test".into()), (String::new(), "ani@x.test".into())]);
+        assert_eq!(list, "Doe  John <john@x.test>, ani@x.test");
+        assert_eq!(crate::ops::parse_addresses(&list).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn folder_berisi_tidak_dianggap_kosong() {
+        let state = |total: &str, children: &str, parent: &str| {
+            read_state(&parse_tree(&format!(
+                r#"<r xmlns:m="m" xmlns:t="t"><m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="f"/><t:ParentFolderId Id="{parent}"/>{total}{children}</t:Folder></m:Folders></m:GetFolderResponseMessage><m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="sampah"/><t:ParentFolderId Id="akar"/><t:TotalCount>9</t:TotalCount></t:Folder></m:Folders></m:GetFolderResponseMessage></r>"#
+            )))
+        };
+        let (t0, c0) = ("<t:TotalCount>0</t:TotalCount>", "<t:ChildFolderCount>0</t:ChildFolderCount>");
+        assert_eq!(state(t0, c0, "akar"), (true, false));
+        assert_eq!(state(t0, c0, "sampah"), (true, true));
+        assert_eq!(state("<t:TotalCount>1</t:TotalCount>", c0, "akar"), (false, false));
+        assert_eq!(state(t0, "<t:ChildFolderCount>2</t:ChildFolderCount>", "akar"), (false, false));
+        assert_eq!(state("", c0, "akar"), (false, false));
+    }
 
     #[test]
     fn bcc_disebut_terpisah_dari_mime() {

@@ -1049,6 +1049,24 @@ pub async fn empty(s: &mut ImapSession, folder: &str) -> Result<(), Error> {
     Ok(())
 }
 
+fn is_child(name: &str, delimiter: Option<&str>, parent: &str) -> bool {
+    delimiter.filter(|d| !d.is_empty()).is_some_and(|d| name.strip_prefix(parent).is_some_and(|rest| rest.starts_with(d)))
+}
+
+/// Folder tanpa email dan tanpa subfolder menurut server. DELETE di IMAP ikut membuang isinya.
+pub async fn folder_empty(s: &mut ImapSession, id: &str) -> Result<bool, Error> {
+    use async_imap::types::NameAttribute as A;
+    let names: Vec<_> = s.list(Some(""), Some("*")).await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+    if names.iter().any(|n| is_child(n.name(), n.delimiter(), id)) {
+        return Ok(false);
+    }
+    // Folder yang hanya wadah tidak bisa berisi email, dan STATUS untuknya ditolak.
+    if names.iter().any(|n| n.name() == id && n.attributes().iter().any(|a| matches!(a, A::NoSelect))) {
+        return Ok(true);
+    }
+    Ok(s.status(id, "(MESSAGES)").await.map_err(imap_err)?.exists == 0)
+}
+
 /// Buat, ganti nama, atau hapus folder. Id folder adalah nama IMAP mentahnya.
 pub async fn folder_op(s: &mut ImapSession, store: &Db, op: &str, id: &str, name: &str) -> Result<String, Error> {
     let raw = utf7_imap::encode_utf7_imap(name.trim().to_string());
@@ -1160,6 +1178,15 @@ pub(crate) async fn watch<F: std::future::Future<Output = ()>>(a: &crate::accoun
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subfolder_dikenali_menurut_pemisah_server() {
+        assert!(is_child("Proyek/2026", Some("/"), "Proyek"));
+        assert!(is_child("INBOX.Proyek.A", Some("."), "INBOX.Proyek"));
+        assert!(!is_child("Proyek", Some("/"), "Proyek"));
+        assert!(!is_child("Proyek Lama", Some("/"), "Proyek"));
+        assert!(!is_child("Proyek/2026", None, "Proyek"));
+    }
 
     #[test]
     fn isi_dari_bagian_dan_lampiran_belum_diunduh() {
