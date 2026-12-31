@@ -34,7 +34,7 @@ pub struct SearchFilter {
 }
 
 /// Awal hari itu menurut zona waktu komputer, dalam UTC.
-fn date_utc(date: &str) -> String {
+pub(crate) fn date_utc(date: &str) -> String {
     day_start(&chrono::Local, date)
 }
 

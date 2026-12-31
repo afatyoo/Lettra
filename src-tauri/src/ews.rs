@@ -870,7 +870,7 @@ pub fn search_query(f: &crate::search::SearchFilter, plain: bool) -> Option<(Str
     for (op, day) in [("IsGreaterThanOrEqualTo", &f.after), ("IsLessThan", &f.before)] {
         if let Some(d) = field(day) {
             let d = chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok()?;
-            all.push(compare(op, &uri("item:DateTimeReceived"), &format!("{}T00:00:00Z", d.format("%Y-%m-%d"))));
+            all.push(compare(op, &uri("item:DateTimeReceived"), &crate::search::date_utc(&d.format("%Y-%m-%d").to_string())));
         }
     }
     // Label Lettra hanya ada di komputer ini.
@@ -1612,8 +1612,8 @@ mod tests {
         assert_eq!(q(SearchFilter { has_attachment: true, ..Default::default() }), one(&cmp("IsEqualTo", &uri("item:HasAttachments"), "true")));
         assert_eq!(q(SearchFilter { unread: true, ..Default::default() }), one(&cmp("IsEqualTo", &uri("message:IsRead"), "false")));
         assert_eq!(q(SearchFilter { flagged: true, ..Default::default() }), one(&cmp("IsEqualTo", r#"<t:ExtendedFieldURI PropertyTag="0x1090" PropertyType="Integer"/>"#, "2")));
-        assert_eq!(q(SearchFilter { after: Some("2026-11-01".into()), ..Default::default() }), one(&cmp("IsGreaterThanOrEqualTo", &uri("item:DateTimeReceived"), "2026-11-01T00:00:00Z")));
-        assert_eq!(q(SearchFilter { before: Some("2026-12-09".into()), ..Default::default() }), one(&cmp("IsLessThan", &uri("item:DateTimeReceived"), "2026-12-09T00:00:00Z")));
+        assert_eq!(q(SearchFilter { after: Some("2026-11-01".into()), ..Default::default() }), one(&cmp("IsGreaterThanOrEqualTo", &uri("item:DateTimeReceived"), &crate::search::date_utc("2026-11-01"))));
+        assert_eq!(q(SearchFilter { before: Some("2026-12-09".into()), ..Default::default() }), one(&cmp("IsLessThan", &uri("item:DateTimeReceived"), &crate::search::date_utc("2026-12-09"))));
         assert_eq!(q(SearchFilter { min_size_kb: Some(2), ..Default::default() }), one(&cmp("IsGreaterThanOrEqualTo", &uri("item:Size"), "2048")));
         assert_eq!(q(SearchFilter::default()), None);
         assert_eq!(q(SearchFilter { before: Some("besok\"/>".into()), ..Default::default() }), None);
