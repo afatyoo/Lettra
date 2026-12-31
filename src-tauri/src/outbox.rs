@@ -37,6 +37,7 @@ impl Watch {
         self.tried.retain(|id, _| pending.iter().any(|(s, _)| s == id));
         let mut go = false;
         let mut wait = TICK;
+        let mut ready = Vec::new();
         for (id, at) in pending {
             if let Ok(left) = (*at - now).to_std() {
                 if !left.is_zero() {
@@ -44,10 +45,12 @@ impl Watch {
                     continue;
                 }
             }
-            if self.tried.get(id).is_none_or(|t| (now - *t).num_seconds() >= RETRY_SECS) {
-                self.tried.insert(*id, now);
-                go = true;
-            }
+            ready.push(*id);
+            go |= self.tried.get(id).is_none_or(|t| (now - *t).num_seconds() >= RETRY_SECS);
+        }
+        if go {
+            // Satu putaran mencoba semuanya, jadi jeda berikutnya dihitung bersama.
+            self.tried.extend(ready.into_iter().map(|id| (id, now)));
         }
         (go, wait)
     }
@@ -75,7 +78,7 @@ pub fn is_scheduled(op: &Op) -> bool {
     op.payload["sendAt"].is_string()
 }
 
-/// Hasil satu email. Yang terjadwal diberitahukan lewat notifikasi.
+/// Hasil satu email. Yang terjadwal dan yang gagal diberitahukan lewat notifikasi.
 pub struct Outcome {
     pub scheduled: bool,
     pub to: String,
@@ -83,11 +86,16 @@ pub struct Outcome {
     pub error: Option<String>,
 }
 
-/// Judul dan isi notifikasi untuk email terjadwal.
+/// Judul dan isi notifikasi untuk email terjadwal, dan email biasa yang ditolak server.
 pub fn notice(list: &[Outcome]) -> Option<(String, String)> {
     use crate::lang::tr;
-    let title = |failed: bool| if failed { tr("Email terjadwal gagal terkirim", "Scheduled email was not sent") } else { tr("Email terjadwal terkirim", "Scheduled email sent") };
-    let list: Vec<&Outcome> = list.iter().filter(|o| o.scheduled).collect();
+    let list: Vec<&Outcome> = list.iter().filter(|o| o.scheduled || o.error.is_some()).collect();
+    let plain = list.iter().any(|o| !o.scheduled);
+    let title = |failed: bool| match failed {
+        true if plain => tr("Email gagal terkirim", "Email was not sent"),
+        true => tr("Email terjadwal gagal terkirim", "Scheduled email was not sent"),
+        false => tr("Email terjadwal terkirim", "Scheduled email sent"),
+    };
     let failed = list.iter().filter(|o| o.error.is_some()).count();
     match list[..] {
         [] => None,
@@ -110,9 +118,16 @@ pub async fn send_due(a: &Active) -> (Vec<Outcome>, Option<Error>) {
     run_due(&a.db, |op| send_one(a, op)).await
 }
 
+/// Server SMTP menolak email ini untuk sementara (4xx). 421 berarti servernya sendiri sedang tutup.
+fn refused_for_now(e: &Error) -> bool {
+    matches!(e, Error::Offline(m) if m.contains("transient error") && !m.contains("transient error (421)"))
+}
+
 /// Galat koneksi menghentikan putaran ini; sisanya dicoba lagi oleh `outbox_loop`.
+/// Email yang ditolak sementara dilewati, supaya tidak menahan email sesudahnya.
 pub async fn run_due<F: Future<Output = Result<(), Error>>>(store: &Db, send: impl Fn(Op) -> F) -> (Vec<Outcome>, Option<Error>) {
     let mut out = Vec::new();
+    let mut later = None;
     let run = async {
         let ids: Vec<i64> = due(&db(store))?.iter().map(|o| o.id).collect();
         for id in ids {
@@ -128,6 +143,10 @@ pub async fn run_due<F: Future<Output = Result<(), Error>>>(store: &Db, send: im
                     db(store).set_op_error(op.id, &m)?;
                     Some(m)
                 }
+                Err(other) if refused_for_now(&other) => {
+                    later.get_or_insert(other);
+                    continue;
+                }
                 Err(other) => return Err(other),
             };
             let text = |k: &str| op.payload[k].as_str().unwrap_or_default().to_string();
@@ -136,7 +155,7 @@ pub async fn run_due<F: Future<Output = Result<(), Error>>>(store: &Db, send: im
         Ok(())
     };
     let stopped = run.await.err();
-    (out, stopped)
+    (out, stopped.or(later))
 }
 
 async fn send_one(a: &Active, op: Op) -> Result<(), Error> {
@@ -327,6 +346,10 @@ mod tests {
         assert_eq!(notice(&[o(Some("x"))]).unwrap().0, "Email terjadwal gagal terkirim");
         assert_eq!(notice(&[o(None), o(Some("x"))]).unwrap().1, "1 dari 2 email");
         assert!(notice(&[Outcome { scheduled: false, ..o(None) }]).is_none(), "email biasa tanpa notifikasi");
+        let plain = || Outcome { scheduled: false, ..o(Some("x")) };
+        assert_eq!(notice(&[plain()]).unwrap(), ("Email gagal terkirim".into(), "Laporan\nKepada: budi@x.test".into()));
+        assert_eq!(notice(&[plain(), Outcome { scheduled: false, ..o(None) }]).unwrap().1, "Laporan\nKepada: budi@x.test");
+        assert_eq!(notice(&[o(None), plain()]).unwrap(), ("Email gagal terkirim".into(), "1 dari 2 email".into()));
     }
 
     #[tokio::test]
@@ -345,6 +368,41 @@ mod tests {
         assert_eq!(done.iter().map(|o| o.error.is_some()).collect::<Vec<_>>(), [true, false]);
         let left: Vec<(i64, bool)> = db.lock().unwrap().ops().unwrap().iter().map(|o| (o.id, o.error.is_some())).collect();
         assert_eq!(left, [(ids[0], true), (ids[2], false), (ids[3], false)]);
+    }
+
+    #[tokio::test]
+    async fn ditolak_sementara_tidak_menahan_email_sesudahnya() {
+        let db: Db = Mutex::new(Store::memory().unwrap());
+        let ids: Vec<i64> = ["nanti", "ok", "tutup", "sisa"].iter().map(|s| queue_send(&db.lock().unwrap(), "uji@x.test", Outgoing { hold_seconds: 0, ..mail(s, None) }).unwrap()).collect();
+        let (done, stopped) = run_due(&db, |op| async move {
+            match op.payload["subject"].as_str().unwrap() {
+                "nanti" => Err(Error::Offline("SMTP: transient error (451): nanti".into())),
+                "ok" => Ok(()),
+                "tutup" => Err(Error::Offline("SMTP: transient error (421): tutup".into())),
+                _ => panic!("server sedang tutup"),
+            }
+        }).await;
+        assert!(matches!(stopped, Some(Error::Offline(m)) if m.contains("421")));
+        assert_eq!(done.len(), 1);
+        let left: Vec<(i64, bool)> = db.lock().unwrap().ops().unwrap().iter().map(|o| (o.id, o.error.is_some())).collect();
+        assert_eq!(left, [(ids[0], false), (ids[2], false), (ids[3], false)], "yang ditolak sementara tetap menunggu");
+
+        db.lock().unwrap().delete_op(ids[2]).unwrap();
+        let (done, stopped) = run_due(&db, |op| async move {
+            if op.payload["subject"] == "nanti" { Err(Error::Offline("SMTP: transient error (451): nanti".into())) } else { Ok(()) }
+        }).await;
+        assert_eq!(done.len(), 1);
+        assert!(matches!(stopped, Some(Error::Offline(m)) if m.contains("451")), "alasannya tetap terlihat");
+    }
+
+    #[test]
+    fn putaran_bersama_tidak_mengulang_tiap_email_sendiri_sendiri() {
+        let mut w = Watch::default();
+        let list = [(1, at("2026-12-24T01:00:00Z")), (2, at("2026-12-24T01:00:30Z"))];
+        assert!(w.check(&list, at("2026-12-24T01:00:00Z")).0);
+        assert!(w.check(&list, at("2026-12-24T01:00:30Z")).0, "email baru langsung dicoba");
+        assert!(!w.check(&list, at("2026-12-24T01:01:00Z")).0, "email 1 ikut dicoba 30 detik lalu");
+        assert!(w.check(&list, at("2026-12-24T01:01:30Z")).0);
     }
 
     #[test]

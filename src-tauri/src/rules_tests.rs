@@ -80,6 +80,51 @@ fn pop3_memakai_penanda_bukan_tanggal() {
     assert!(!run(&mut st, true).unwrap());
 }
 
+fn to(folder: &str) -> Rule {
+    rule(vec![from("is", "a@b.test")], vec![Action::MoveTo { folder: folder.into() }, Action::Flag])
+}
+
+#[test]
+fn aturan_mengikuti_nama_folder_yang_baru() {
+    let mb = |id: &str, name: &str| Mailbox { id: id.into(), name: name.into(), ..Default::default() };
+    let boxes = [mb("A/Proyek", "Proyek"), mb("B/Proyek", "Proyek"), mb("Lain", "Lain")];
+    let v = Vacation { enabled: true, text_body: "Cuti".into(), ..Default::default() };
+    let rules = [to("Proyek"), to("Lain")];
+    let old = sieve::generate_with(&rules, &rules, Some(&v));
+
+    let r = Renamed::new(&boxes, "A/Proyek", " Klien ").unwrap();
+    let text = r.script(&old, <[Rule]>::to_vec).unwrap();
+    assert_eq!(sieve::parse_header(&text).unwrap(), [to("Klien"), to("Lain")]);
+    assert_eq!(sieve::parse_vacation(&text), Some(v));
+    assert!(text.contains("fileinto \"Klien\";") && !text.contains("Proyek"), "{text}");
+
+    // Folder lain dengan nama yang sama bukan tujuan aturan itu.
+    assert_eq!(Renamed::new(&boxes, "B/Proyek", "Klien").unwrap().script(&old, <[Rule]>::to_vec), None);
+    assert_eq!(r.script("require [\"fileinto\"];\nfileinto \"Proyek\";\n", <[Rule]>::to_vec), None, "skrip buatan tempat lain dibiarkan");
+    assert!(Renamed::new(&boxes, "tidak ada", "Klien").is_none());
+}
+
+#[test]
+fn jalur_subfolder_ikut_berubah_bersama_induknya() {
+    let mb = |id: &str, name: &str| Mailbox { id: id.into(), name: name.into(), ..Default::default() };
+    let before = [mb("Kerja", "Kerja"), mb("Kerja/Proyek", "Proyek")];
+    let after = [mb("Kantor", "Kantor"), mb("Kantor/Proyek", "Proyek")];
+    let rules = [to("Proyek")];
+    let old = sieve::generate_with(&rules, &paths(&rules, &before), None);
+    let text = Renamed::new(&before, "Kerja", "Kantor").unwrap().script(&old, |r| paths(r, &after)).unwrap();
+    assert!(text.contains("fileinto \"Kantor/Proyek\";"), "{text}");
+}
+
+#[tokio::test]
+async fn aturan_lokal_mengikuti_nama_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = crate::pim_live_tests::offline_pop3(dir.path());
+    let boxes = [Mailbox { id: "f1".into(), name: "Proyek".into(), ..Default::default() }];
+    save_local(&mut db(&a), &[to("Proyek"), to("Lain")], true).unwrap();
+    rename_folder(&a, &Renamed::new(&boxes, "f1", "Klien").unwrap()).await.unwrap();
+    assert_eq!(local(&db(&a)).unwrap(), [to("Klien"), to("Lain")]);
+}
+
 #[test]
 fn jalur_folder_untuk_server() {
     let boxes = [Mailbox { id: "INBOX/Tagihan &- Pajak".into(), name: "Tagihan & Pajak".into(), ..Default::default() }];

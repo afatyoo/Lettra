@@ -1394,18 +1394,10 @@ pub async fn import_batch(ews: &Ews, folder: &str, list: &[crate::pst::PstMail])
 
 /// Kirim antrean aksi.
 pub async fn flush(ews: &Ews, store: &crate::sync::Db) -> Result<Vec<String>, Error> {
-    let mut queued = crate::ops::ready(&db(store))?;
+    let queued = crate::ops::ready(&db(store))?;
     if queued.is_empty() {
         return Ok(Vec::new());
     }
-    let stale = crate::ops::redundant(&queued);
-    {
-        let st = db(store);
-        for id in &stale {
-            st.delete_op(*id)?;
-        }
-    }
-    queued.retain(|o| !stale.contains(&o.id));
     let mut problems = Vec::new();
     for op in queued {
         let id = op.payload["id"].as_str().unwrap_or_default().to_string();
@@ -1421,7 +1413,14 @@ pub async fn flush(ews: &Ews, store: &crate::sync::Db) -> Result<Vec<String>, Er
             Ok(()) => db(store).delete_op(op.id)?,
             Err(Error::Rejected(m)) => {
                 problems.push(format!("Perubahan pada \"{}\" ditolak server: {m}", crate::ops::subject_of(store, &id)));
-                db(store).delete_op(op.id)?;
+                let mut st = db(store);
+                if crate::ops::EMAIL_KINDS.contains(&op.kind.as_str()) && !crate::ops::undo_local(&mut st, &op)? {
+                    // Folder asalnya tidak diketahui, jadi semua folder diambil ulang.
+                    for b in st.mailboxes()? {
+                        st.remove_meta(&format!("ews.sync.{}", b.id))?;
+                    }
+                }
+                st.delete_op(op.id)?;
             }
             Err(other) => return Err(other),
         }

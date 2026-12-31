@@ -1,6 +1,6 @@
 //! Antrean aksi: diterapkan ke store dulu, lalu dikirim ke server.
 use crate::jmap::{Error, Session};
-use crate::store::{Op, Store};
+use crate::store::{Email, Op, Store};
 use crate::sync::Db;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -434,9 +434,72 @@ pub fn held_for(op: &Op) -> Option<std::time::Duration> {
     (after.to_utc() - chrono::Utc::now()).to_std().ok()
 }
 
-/// Antrean untuk putaran sinkron. Email keluar punya jalur sendiri di `outbox::send_due`.
+/// Di IMAP dan Exchange id email berubah begitu dipindah, jadi pemindahan ditahan sedikit lebih lama
+/// dari tombol Urungkan di layar (6 detik).
+pub const MOVE_HOLD: std::time::Duration = std::time::Duration::from_secs(7);
+
+/// Terapkan aksi email ke cache dan masukkan ke antrean, beserta keadaan emailnya sebelum itu
+/// supaya bisa dikembalikan kalau ditolak server. `hold`: pemindahan ditahan dulu selama `MOVE_HOLD`.
+pub fn queue_email(st: &mut Store, kind: &str, mut payload: Value, hold: bool) -> Result<(), String> {
+    if let Some(m) = st.email(payload["id"].as_str().unwrap_or_default())? {
+        payload["before"] = serde_json::to_value(&m).map_err(|e| e.to_string())?;
+    }
+    if hold && kind == "move" {
+        payload["sendAfter"] = json!((chrono::Utc::now() + MOVE_HOLD).to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    }
+    apply_local(st, kind, &payload)?;
+    st.push_op(kind, &payload).map(|_| ())
+}
+
+fn before(op: &Op) -> Option<Email> {
+    serde_json::from_value(op.payload["before"].clone()).ok()
+}
+
+/// Jam komputer yang mundur tidak boleh menahan pemindahan lebih lama dari seharusnya.
+fn move_held(op: &Op) -> bool {
+    op.kind == "move" && held_for(op).is_some_and(|left| left <= MOVE_HOLD)
+}
+
+/// Pemindahan yang ditahan boleh dikirim sekarang juga.
+pub fn release_moves(st: &Store) -> Result<(), String> {
+    for mut op in st.ops()?.into_iter().filter(|o| o.kind == "move" && held_for(o).is_some()) {
+        op.payload["sendAfter"] = json!("1970-01-01T00:00:00Z");
+        st.set_op_payload(op.id, &op.payload)?;
+    }
+    Ok(())
+}
+
+/// Ada pemindahan yang belum sampai ke server.
+pub fn moving(st: &Store) -> Result<bool, String> {
+    Ok(st.ops()?.iter().any(|o| o.kind == "move"))
+}
+
+/// Antrean untuk putaran sinkron, sudah diringkas. Email keluar punya jalur sendiri di `outbox::send_due`,
+/// dan pemindahan yang masih ditahan menunggu putaran berikutnya.
 pub fn ready(st: &Store) -> Result<Vec<Op>, String> {
-    Ok(st.ops()?.into_iter().filter(|o| o.kind != "send").collect())
+    let mut ops: Vec<Op> = st.ops()?.into_iter().filter(|o| o.kind != "send").collect();
+    let stale = redundant(&ops);
+    // Mulai dari yang terbaru, supaya aksi yang tersisa membawa keadaan paling awal.
+    for id in stale.iter().rev() {
+        let Some(i) = ops.iter().position(|o| o.id == *id) else { continue };
+        let old = ops.remove(i);
+        if let Some(next) = ops[i..].iter_mut().find(|o| replaces(o, &old)) {
+            next.payload["before"] = old.payload["before"].clone();
+            st.set_op_payload(next.id, &next.payload)?;
+        }
+        st.delete_op(old.id)?;
+    }
+    let mut out = Vec::new();
+    for op in ops {
+        // Diurungkan sebelum terkirim: emailnya masih di folder asalnya.
+        let undone = op.kind == "move" && op.payload["sendAfter"].is_string() && before(&op).is_some_and(|m| m.mailbox_ids.len() == 1 && op.payload["mailbox"] == json!(m.mailbox_ids[0]));
+        if undone {
+            st.delete_op(op.id)?;
+        } else if !move_held(&op) {
+            out.push(op);
+        }
+    }
+    Ok(out)
 }
 
 /// Masukkan email ke antrean, ditahan dulu selama `hold_seconds` atau sampai `send_at`. Mengembalikan id antreannya.
@@ -608,16 +671,54 @@ pub fn redundant(ops: &[Op]) -> Vec<i64> {
         if !EMAIL_KINDS.contains(&op.kind.as_str()) || op.kind == "destroy" {
             continue;
         }
-        let id = op.payload["id"].as_str().unwrap_or_default();
-        let key = coalesce_key(op);
-        let superseded = ops[i + 1..].iter().any(|o| {
-            (key.is_some() && coalesce_key(o) == key) || (o.kind == "destroy" && o.payload["id"].as_str() == Some(id))
-        });
-        if superseded {
+        if ops[i + 1..].iter().any(|o| replaces(o, op)) {
             out.push(op.id);
         }
     }
     out
+}
+
+/// `new` membuat `old` tidak perlu dikirim atau dikembalikan lagi.
+fn replaces(new: &Op, old: &Op) -> bool {
+    let key = coalesce_key(old);
+    (key.is_some() && coalesce_key(new) == key) || (new.kind == "destroy" && new.payload["id"].as_str() == Some(old.payload["id"].as_str().unwrap_or_default()))
+}
+
+/// Kembalikan email di cache ke keadaan sebelum aksi yang ditolak server. `false`: keadaan sebelumnya
+/// tidak diketahui (antrean dari versi lama), jadi foldernya harus disinkron ulang.
+pub(crate) fn undo_local(st: &mut Store, op: &Op) -> Result<bool, String> {
+    if let Some(mut next) = st.ops()?.into_iter().find(|o| o.id > op.id && replaces(o, op)) {
+        // Sudah diubah lagi oleh pengguna: aksi itu yang mewarisi keadaan awalnya.
+        next.payload["before"] = op.payload["before"].clone();
+        st.set_op_payload(next.id, &next.payload)?;
+        return Ok(true);
+    }
+    let Some(old) = before(op) else { return Ok(false) };
+    if op.kind == "destroy" {
+        st.upsert_emails(&[old])?;
+        return Ok(true);
+    }
+    // Sinkron sudah lebih dulu membuangnya: emailnya memang tidak ada lagi di server.
+    let Some(mut m) = st.email(&old.id)? else { return Ok(true) };
+    let had = |key: &str| old.keywords.iter().any(|k| k == key);
+    match op.kind.as_str() {
+        "flag" => m.flagged = old.flagged,
+        "seen" => m.unread = old.unread,
+        "move" => m.mailbox_ids = old.mailbox_ids.clone(),
+        "label" => {
+            let key = format!("$label-{}", op.payload["label"].as_str().unwrap_or_default());
+            return st.set_keyword(&old.id, &key, had(&key)).map(|_| true);
+        }
+        "junk" => {
+            for key in ["$junk", "$notjunk"] {
+                st.set_keyword(&old.id, key, had(key))?;
+            }
+            return Ok(true);
+        }
+        _ => return Ok(false),
+    }
+    st.upsert_emails(&[m])?;
+    Ok(true)
 }
 
 /// Email yang dihapus di server sejak sync terakhir, tanpa mengubah cache.
@@ -645,17 +746,9 @@ pub(crate) fn subject_of(store: &Db, id: &str) -> String {
 /// Menjalankan antrean berurutan. Sebelum itu antrean diringkas, dan aksi atas email
 /// yang sudah dihapus di server dibuang. Aksi yang ditolak dibatalkan. Mengembalikan pesan untuk pengguna.
 pub async fn flush(s: &Session, store: &Db) -> Result<Vec<String>, Error> {
-    let mut queued = ready(&db(store))?;
+    let queued = ready(&db(store))?;
     if queued.is_empty() {
         return Ok(Vec::new());
-    }
-    let drop = redundant(&queued);
-    if !drop.is_empty() {
-        let st = db(store);
-        for id in &drop {
-            st.delete_op(*id)?;
-        }
-        queued.retain(|o| !drop.contains(&o.id));
     }
     let gone = if queued.iter().any(|o| EMAIL_KINDS.contains(&o.kind.as_str())) {
         destroyed_on_server(s, store).await.unwrap_or_default()
@@ -726,13 +819,111 @@ mod tests {
         assert_eq!(redundant(&ops), vec![1, 2, 7]);
     }
 
+    fn mail_store() -> Store {
+        let mut st = Store::memory().unwrap();
+        st.upsert_emails(&[Email { id: "a".into(), received_at: "2026-12-01T00:00:00Z".into(), mailbox_ids: vec!["inbox".into()], unread: true, keywords: vec!["$label-x".into()], ..Default::default() }]).unwrap();
+        st
+    }
+    fn move_to(st: &mut Store, folder: &str, hold: bool) {
+        queue_email(st, "move", json!({ "id": "a", "mailbox": folder }), hold).unwrap();
+    }
+
+    #[test]
+    fn pemindahan_ditahan_sampai_tidak_bisa_diurungkan() {
+        let mut st = mail_store();
+        move_to(&mut st, "arsip", true);
+        queue_email(&mut st, "seen", json!({ "id": "a", "value": true }), true).unwrap();
+        assert_eq!(st.email("a").unwrap().unwrap().mailbox_ids, ["arsip"], "layar langsung berubah");
+        let kinds = |st: &Store| ready(st).unwrap().into_iter().map(|o| o.kind).collect::<Vec<_>>();
+        assert_eq!(kinds(&st), ["seen"], "aksi lain tidak ikut menunggu");
+        assert!(moving(&st).unwrap());
+        release_moves(&st).unwrap();
+        assert_eq!(kinds(&st), ["move", "seen"]);
+        // Jam komputer mundur jauh.
+        let mut op = st.ops().unwrap().remove(0);
+        op.payload["sendAfter"] = json!("2999-01-01T00:00:00Z");
+        st.set_op_payload(op.id, &op.payload).unwrap();
+        assert_eq!(kinds(&st), ["move", "seen"]);
+    }
+
+    #[test]
+    fn pemindahan_yang_diurungkan_tidak_dikirim() {
+        let mut st = mail_store();
+        move_to(&mut st, "arsip", true);
+        assert!(ready(&st).unwrap().is_empty());
+        move_to(&mut st, "inbox", true);
+        assert!(ready(&st).unwrap().is_empty());
+        assert!(st.ops().unwrap().is_empty());
+        assert_eq!(st.email("a").unwrap().unwrap().mailbox_ids, ["inbox"]);
+        // Tanpa penahanan (JMAP), pemindahan pertama bisa saja sudah sampai, jadi kebalikannya tetap dikirim.
+        move_to(&mut st, "arsip", false);
+        move_to(&mut st, "inbox", false);
+        assert_eq!(ready(&st).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn dihapus_selama_ditahan_hanya_mengirim_penghapusan() {
+        let mut st = mail_store();
+        move_to(&mut st, "sampah", true);
+        queue_email(&mut st, "destroy", json!({ "id": "a" }), false).unwrap();
+        let left = ready(&st).unwrap();
+        assert_eq!(left.iter().map(|o| o.kind.as_str()).collect::<Vec<_>>(), ["destroy"]);
+        assert_eq!(st.ops().unwrap().len(), 1);
+        // Penghapusan ditolak: kembali ke folder asalnya, bukan ke Sampah.
+        assert!(undo_local(&mut st, &left[0]).unwrap());
+        assert_eq!(st.email("a").unwrap().unwrap().mailbox_ids, ["inbox"]);
+    }
+
+    #[test]
+    fn aksi_yang_ditolak_dikembalikan() {
+        let mut st = mail_store();
+        let start = st.email("a").unwrap().unwrap();
+        for (kind, p) in [
+            ("flag", json!({ "id": "a", "value": true })),
+            ("seen", json!({ "id": "a", "value": true })),
+            ("move", json!({ "id": "a", "mailbox": "arsip" })),
+            ("label", json!({ "id": "a", "label": "x", "value": false })),
+            ("junk", json!({ "id": "a", "value": true })),
+            ("destroy", json!({ "id": "a" })),
+        ] {
+            queue_email(&mut st, kind, p, false).unwrap();
+            assert_ne!(st.email("a").unwrap(), Some(start.clone()), "{kind}");
+            let op = ready(&st).unwrap().remove(0);
+            assert!(undo_local(&mut st, &op).unwrap(), "{kind}");
+            assert_eq!(st.email("a").unwrap(), Some(start.clone()), "{kind}");
+            st.delete_op(op.id).unwrap();
+        }
+        // Yang dikembalikan adalah keadaan sebelum aksi pertama yang diringkas.
+        move_to(&mut st, "arsip", false);
+        move_to(&mut st, "proyek", false);
+        let op = ready(&st).unwrap().remove(0);
+        assert!(undo_local(&mut st, &op).unwrap());
+        assert_eq!(st.email("a").unwrap(), Some(start));
+    }
+
+    #[test]
+    fn penolakan_tidak_menimpa_aksi_yang_lebih_baru() {
+        let mut st = mail_store();
+        move_to(&mut st, "arsip", false);
+        let first = ready(&st).unwrap().remove(0);
+        // Pengguna memindahkan lagi selama yang pertama dikirim.
+        move_to(&mut st, "proyek", false);
+        assert!(undo_local(&mut st, &first).unwrap());
+        assert_eq!(st.email("a").unwrap().unwrap().mailbox_ids, ["proyek"]);
+        st.delete_op(first.id).unwrap();
+        let second = ready(&st).unwrap().remove(0);
+        assert!(undo_local(&mut st, &second).unwrap());
+        assert_eq!(st.email("a").unwrap().unwrap().mailbox_ids, ["inbox"]);
+        // Antrean dari versi lama tidak menyimpan keadaan sebelumnya.
+        assert!(!undo_local(&mut st, &op(99, "move", json!({ "id": "a", "mailbox": "arsip" }))).unwrap());
+    }
+
     #[test]
     fn ringkasan_pesan() {
         assert_eq!(summary(&[]), None);
         assert_eq!(summary(&["a".into()]).unwrap(), "a");
         assert_eq!(summary(&["a".into(), "b".into(), "c".into()]).unwrap(), "a (dan 2 lainnya)");
     }
-    use crate::store::Email;
 
     #[test]
     fn tunda_dan_urungkan_kirim() {

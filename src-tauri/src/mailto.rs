@@ -100,7 +100,7 @@ pub fn parse_mailto(url: &str) -> Result<MailtoDraft, String> {
             _ => {}
         }
     }
-    if to.is_empty() && cc.is_empty() && bcc.is_empty() {
+    if to.is_empty() && cc.is_empty() && bcc.is_empty() && subject.is_empty() && body.trim().is_empty() {
         return Err("Tautan mailto tidak memuat alamat".into());
     }
     for daftar in [&to, &cc, &bcc] {
@@ -171,7 +171,14 @@ mod tests {
     fn skema_salah_dan_kosong_ditolak() {
         assert!(parse_mailto("https://x.test").is_err());
         assert!(parse_mailto("mailto:").is_err());
+        assert!(parse_mailto("mailto:?subject=&body=%20").is_err());
         assert!(parse_mailto("MAILTO:a@x.test").is_ok());
+    }
+
+    #[test]
+    fn tautan_bagikan_tanpa_alamat_tetap_dibuka() {
+        let d = parse_mailto("mailto:?subject=Artikel&body=https%3A%2F%2Fx.test").unwrap();
+        assert_eq!((d.to.as_str(), d.subject.as_str(), d.body.as_str()), ("", "Artikel", "https://x.test"));
     }
 
     #[test]
