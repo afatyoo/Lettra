@@ -262,6 +262,7 @@ export const RUST_EN: [string, string][] = [
   ["ID catatan tidak valid", "Invalid note ID"],
   ["Tanggal catatan tidak valid", "Invalid note date"],
   ["Tugas tidak ditemukan", "Task not found"],
+  ["Tugas ini sudah diubah di tempat lain", "This task was changed elsewhere"],
   ["Catatan tidak ditemukan", "Note not found"],
   ["Catatan ini hanya bisa dibaca", "This note is read only"],
   ["Catatan ini sudah diubah di perangkat lain. Muat versi terbaru dulu.", "This note was changed on another device. Load the latest version first."],

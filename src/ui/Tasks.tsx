@@ -17,6 +17,10 @@ const SAVE_DELAY = 800;
 /** Sama dengan MAX_TITLE di tasks.rs. */
 const MAX_TITLE = 200;
 
+/** Sama dengan CHANGED di pim_sync.rs. */
+const CHANGED = "Tugas ini sudah diubah di tempat lain";
+const messageOf = (e: unknown) => String(e instanceof Error ? e.message : e);
+
 type Patch = Partial<Task>;
 type Entry = {
   /** Ketikan yang belum dikirim. Tidak pernah dibuang walau gagal disimpan. */
@@ -47,6 +51,9 @@ class TaskStore {
   private touched = new Map<string, number>();
   private gate: Promise<unknown> = Promise.resolve();
   private active = 0;
+
+  /** Daftar yang tugas terakhirnya baru saja dihapus atau dipindah di sini; namanya harus tetap ada. */
+  emptied = new Set<string>();
 
   /** uid lama ke uid baru untuk tugas yang dihapus di tempat lain lalu disimpan ulang. */
   renamed = new Map<string, string>();
@@ -162,6 +169,23 @@ class TaskStore {
     return this.queue(uid, () => this.push(uid, e));
   }
 
+  private noteEmptied(names: string[]) {
+    for (const name of names) if (name && !this.base.some((x) => x.list === name)) this.emptied.add(name);
+  }
+
+  /** Kalau tugasnya berubah di tempat lain sejak dimuat, hanya kolom yang diubah di sini yang ditimpakan ke isi terbarunya. */
+  private async save(base: Task, send: Patch): Promise<Task> {
+    try {
+      return await this.api.saveTask({ ...base, ...send });
+    } catch (e) {
+      if (messageOf(e) !== CHANGED) throw e;
+      const fresh = (await this.api.tasks()).find((x) => x.uid === base.uid);
+      if (!fresh) throw "Tugas tidak ditemukan";
+      // Tanpa `updated` tidak diperiksa lagi, jadi ulangan ini tidak bisa ditolak dengan alasan yang sama.
+      return this.api.saveTask({ ...fresh, ...send, updated: "" });
+    }
+  }
+
   private async push(uid: string, e: Entry): Promise<boolean> {
     const base = this.base.find((x) => x.uid === uid);
     if (!base) return true;
@@ -176,16 +200,17 @@ class TaskStore {
     e.error = "";
     this.emit();
     try {
-      const saved = await this.api.saveTask({ ...base, ...send });
+      const saved = await this.save(base, send);
       e.echo = (["title", "notes"] as const).flatMap((field) => {
         const shown = send[field];
         return shown !== undefined && shown !== saved[field] ? [{ field, shown, saved: saved[field] }] : [];
       });
       this.put(saved);
+      if (send.list !== undefined) this.noteEmptied([base.list]);
       e.saved = true;
       return true;
     } catch (err) {
-      if (String(err instanceof Error ? err.message : err) === "Tugas tidak ditemukan") return this.resave(uid, e, base, send);
+      if (messageOf(err) === "Tugas tidak ditemukan") return this.resave(uid, e, base, send);
       e.patch = { ...send, ...e.patch };
       e.error = errorText(err);
       return false;
@@ -289,7 +314,9 @@ class TaskStore {
         await this.api.deleteTask(uid);
         stop();
         family.forEach((id) => { this.touch(id); this.entries.delete(id); });
+        const lists = this.base.filter((x) => family.includes(x.uid)).map((x) => x.list);
         this.base = this.base.filter((x) => !family.includes(x.uid));
+        this.noteEmptied(lists);
         this.error = "";
         return true;
       } catch (err) {
@@ -706,7 +733,7 @@ function Detail({ task, subs, lists, store, now, ask, setAsk, focusTitle, onOpen
   );
 }
 
-export function Tasks({ backend, accountNote, refresh, onOpenEmail, initialUid, empty }: {
+export function Tasks({ backend, accountNote, refresh, onOpenEmail, initialUid, request = 0, empty }: {
   /** Isi panel kanan selama belum ada tugas dipilih. */
   empty?: ReactNode;
   backend: TasksApi;
@@ -714,6 +741,8 @@ export function Tasks({ backend, accountNote, refresh, onOpenEmail, initialUid, 
   refresh: number;
   onOpenEmail?: (messageId: string) => void;
   initialUid?: string | null;
+  /** Naik tiap kali diminta membuka, supaya tugas yang sama bisa dibuka lagi setelah ditutup. */
+  request?: number;
 }) {
   const store = useMemo(() => storeFor(backend), [backend]);
   const [, redraw] = useReducer((n: number) => n + 1, 0);
@@ -751,7 +780,7 @@ export function Tasks({ backend, accountNote, refresh, onOpenEmail, initialUid, 
     setOpenUid(initialUid);
     setView({ kind: "all" });
     setAsk(false);
-  }, [initialUid]);
+  }, [initialUid, request]);
 
   const now = new Date();
   const tasks = store.tasks();
@@ -781,7 +810,9 @@ export function Tasks({ backend, accountNote, refresh, onOpenEmail, initialUid, 
   const real = listNames(store.base).join("\n");
   useEffect(() => {
     const used = new Set(real.split("\n"));
-    if (localLists.some((x) => used.has(x))) saveLocal(localLists.filter((x) => !used.has(x)));
+    const next = [...new Set([...localLists, ...store.emptied])].filter((x) => !used.has(x));
+    store.emptied.clear();
+    if (next.join("\n") !== localLists.join("\n")) saveLocal(next);
   });
 
   useEffect(() => {

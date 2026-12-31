@@ -175,6 +175,43 @@ fn tugas_berulang_membuat_berikutnya_sekali_dan_bisa_dibatalkan() {
 }
 
 #[test]
+fn batal_centang_tidak_membuang_subtugas_berikutnya_yang_sudah_disentuh() {
+    let rule = crate::calendar::Rule { frequency: "weekly".into(), interval: 1, ..Default::default() };
+    for ubah in [false, true] {
+        let st = st();
+        let a = save_task(&st, Task { title: "Laporan".into(), due: Some("2026-12-21".into()), rule: Some(rule.clone()), ..Default::default() }, ME, now(), false).unwrap();
+        save_task(&st, Task { title: "Kumpulkan angka".into(), parent: Some(a.uid.clone()), ..Default::default() }, ME, now(), false).unwrap();
+        toggle(&st, &a.uid, true, ME, now(), false).unwrap();
+        let all = live_tasks(&st).unwrap();
+        let next = all.iter().find(|t| t.status != "done" && t.parent.is_none()).unwrap().clone();
+        let baru = if ubah {
+            let c = all.iter().find(|t| t.parent.as_deref() == Some(next.uid.as_str())).unwrap().clone();
+            save_task(&st, Task { title: "Angka Januari".into(), ..c }, ME, now(), false).unwrap()
+        } else {
+            save_task(&st, Task { title: "Subtugas baru".into(), parent: Some(next.uid.clone()), ..Default::default() }, ME, now(), false).unwrap()
+        };
+        toggle(&st, &a.uid, false, ME, now(), false).unwrap();
+        let sisa = live_tasks(&st).unwrap();
+        assert!(sisa.iter().any(|t| t.uid == next.uid) && sisa.iter().any(|t| t.uid == baru.uid));
+    }
+}
+
+#[test]
+fn tugas_yang_berubah_di_tempat_lain_tidak_ditimpa_isi_lama() {
+    let st = st();
+    let a = baru(&st, "satu");
+    let b = save_task(&st, Task { notes: "dari tempat lain".into(), ..a.clone() }, ME, now(), false).unwrap();
+    // Versi lama ditolak dan tidak mengubah apa pun.
+    assert_eq!(save_task(&st, Task { title: "dua".into(), ..a.clone() }, ME, now(), false).unwrap_err(), CHANGED);
+    assert_eq!(live_tasks(&st).unwrap()[0].notes, "dari tempat lain");
+    // Simpanan beruntun yang memakai jawaban sebelumnya selalu diterima, begitu juga tanpa `updated`.
+    let c = save_task(&st, Task { title: "dua".into(), ..b }, ME, now(), false).unwrap();
+    let d = save_task(&st, Task { title: "tiga".into(), ..c }, ME, now(), false).unwrap();
+    save_task(&st, Task { title: "empat".into(), updated: String::new(), ..d }, ME, now(), false).unwrap();
+    assert_eq!(judul(&st), ["empat"]);
+}
+
+#[test]
 fn pop3_hanya_lokal() {
     let st = st();
     let a = save_task(&st, Task { title: "x".into(), ..Default::default() }, ME, now(), true).unwrap();

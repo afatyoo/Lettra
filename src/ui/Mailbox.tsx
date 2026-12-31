@@ -65,7 +65,7 @@ const NARROW = 1060;
 const empty: Snapshot = { folders: [], emails: [], outbox: [], addresses: [] };
 
 /** Email dari notifikasi akun lain, dibuka setelah akunnya berganti. */
-let openAfterSwitch: { account: string; id: string; mailboxId: string } | null = null;
+let openAfterSwitch: { account: string; id: string; mailboxId: string } | { account: string; uid: string } | null = null;
 
 export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAccount: (next: AccountInfo | null) => void }) {
   const backend = useMemo(() => routed(chosen), [chosen]);
@@ -111,6 +111,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   const [calendarRequest, setCalendarRequest] = useState<CalendarRequest | null>(null);
   // Tugas atau catatan yang dibuka saat pindah layar; dibuang begitu layarnya ditinggal.
   const [taskUid, setTaskUid] = useState<string | null>(null);
+  const [taskAsk, setTaskAsk] = useState(0);
   const [noteUid, setNoteUid] = useState<string | null>(null);
   // Email yang dibuka dari tugas, walau tidak ada di daftar folder yang termuat.
   const [linked, setLinked] = useState<Email | null>(null);
@@ -233,15 +234,18 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   useEffect(() => {
     const bawa = backend.subscribeDesktop;
     if (!bawa) return;
+    // Akun lain dibuka dulu; isinya menyusul setelah layarnya dimuat ulang. Jendela tulis tidak diganggu.
+    const switchThenOpen = (target: NonNullable<typeof openAfterSwitch>) => {
+      if (draftRef.current) return;
+      openAfterSwitch = target;
+      backend.switchAccount(target.account).then(onAccount).catch((e) => { openAfterSwitch = null; setToast({ text: errorText(e) }); });
+    };
     return bawa.call(backend, {
       onMailto: (draft) => { const d = draftFromMailto(draft); openDraft({ ...emptyDraft, ...d }); },
       onNew: () => compose(),
       onOpenEmail: (target) => {
         if (target.account !== backend.account) {
-          // Akun lain dibuka dulu; emailnya menyusul setelah layarnya dimuat ulang. Jendela tulis tidak diganggu.
-          if (draftRef.current) return;
-          openAfterSwitch = target;
-          backend.switchAccount(target.account).then(onAccount).catch((e) => { openAfterSwitch = null; setToast({ text: errorText(e) }); });
+          switchThenOpen(target);
           return;
         }
         const rencana = planOpenEmail(data.emails.map((m) => m.id), target);
@@ -254,8 +258,9 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
         go({ mailbox: rencana.mailbox });
       },
       onOpenTask: (target) => {
-        if (target.account !== backend.account) return;
+        if (target.account !== backend.account) { switchThenOpen(target); return; }
         setTaskUid(target.uid);
+        setTaskAsk((n) => n + 1);
         setSection("tasks");
       },
     });
@@ -395,6 +400,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     const target = openAfterSwitch;
     openAfterSwitch = null;
     if (target?.account !== backend.account) return;
+    if ("uid" in target) { setTaskUid(target.uid); setSection("tasks"); return; }
     pendingOpen.current = target.id;
     go({ mailbox: target.mailboxId });
   }, [backend]);
@@ -1036,7 +1042,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       {section === "contacts" ? (
         <Contacts empty={today(t("Pilih kontak untuk dilihat"))} backend={backend} readOnly={!!caps?.contactsReadOnly} onCompose={(email) => { setSection("mail"); openDraft({ ...emptyDraft, to: email, html: signatureHtml() }); }} />
       ) : section === "tasks" ? (
-        <Tasks empty={today(t("Pilih tugas untuk dilihat"), false)} backend={backend} refresh={pimTick} initialUid={taskUid} onOpenEmail={(id) => void openLinked(id)} accountNote={caps?.pimLocal ? t("Hanya disimpan di komputer ini") : undefined} />
+        <Tasks empty={today(t("Pilih tugas untuk dilihat"), false)} backend={backend} refresh={pimTick} initialUid={taskUid} request={taskAsk} onOpenEmail={(id) => void openLinked(id)} accountNote={caps?.pimLocal ? t("Hanya disimpan di komputer ini") : undefined} />
       ) : section === "notes" ? (
         <Notes empty={today(t("Pilih catatan untuk dibuka"))} backend={backend} refresh={pimTick} initialUid={noteUid} accountNote={caps?.pimLocal ? t("Hanya disimpan di komputer ini") : undefined} />
       ) : section === "calendar" ? (

@@ -64,6 +64,35 @@ describe("Mailbox, pintasan keyboard", () => {
     await waitFor(() => expect(document.querySelector(".card.selected")?.textContent).toContain("Penawaran proyek migrasi email"));
   });
 
+  it("pengingat tugas akun lain berpindah akun lalu membuka tugasnya, tanpa mengganggu jendela tulis", async () => {
+    type Buka = Parameters<NonNullable<Backend["subscribeDesktop"]>>[0];
+    let h: Buka | undefined;
+    const backend = demoBackend();
+    backend.subscribeDesktop = (x) => { h = x; return () => {}; };
+    backend.switchAccount = vi.fn(async (email: string) => ({ email }) as AccountInfo);
+    const onAccount = vi.fn();
+    const { unmount } = render(<Mailbox backend={backend} onAccount={onAccount} />);
+    await screen.findByText("Penawaran proyek migrasi email");
+    const lain = demoBackend();
+    Object.defineProperty(lain, "account", { value: "lain@contoh.id" });
+    const tugas = (await lain.tasks()).find((x) => !x.parent)!;
+
+    h!.onNew();
+    await screen.findByRole("dialog", { name: "Email baru" });
+    h!.onOpenTask!({ account: "lain@contoh.id", uid: tugas.uid });
+    expect(backend.switchAccount).not.toHaveBeenCalled();
+    unmount();
+
+    const { unmount: tutup } = render(<Mailbox backend={backend} onAccount={onAccount} />);
+    await screen.findByText("Penawaran proyek migrasi email");
+    h!.onOpenTask!({ account: "lain@contoh.id", uid: tugas.uid });
+    await waitFor(() => expect(onAccount).toHaveBeenCalledWith({ email: "lain@contoh.id" }));
+    tutup();
+
+    render(<Mailbox backend={lain} onAccount={() => {}} />);
+    expect((await screen.findByLabelText<HTMLInputElement>("Judul")).value).toBe(tugas.title);
+  });
+
   it("mailto dari OS mengisi alamat, subjek, dan isi", async () => {
     const backend = demoBackend();
     const tangkap: { onMailto?: (d: { to: string; cc: string; bcc: string; subject: string; body: string }) => void } = {};

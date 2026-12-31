@@ -118,6 +118,61 @@ describe("Tasks", () => {
     expect(screen.getByLabelText<HTMLTextAreaElement>("Catatan").value).toBe("Catatan server");
   });
 
+  it("tugas yang berubah di tempat lain digabung, dan ketikan beruntun tidak pernah ditolak", async () => {
+    vi.useFakeTimers();
+    const { api, set } = setup();
+    let clock = 0;
+    let rejected = 0;
+    const save = api.saveTask.getMockImplementation()!;
+    // Seperti pim_sync.rs: `updated` naik tiap simpan, dan versi basi ditolak.
+    api.saveTask.mockImplementation(async (input) => {
+      const old = (await api.tasks()).find((x) => x.uid === input.uid);
+      if (old && input.updated && input.updated !== old.updated) { rejected += 1; throw "Tugas ini sudah diubah di tempat lain"; }
+      return save({ ...input, updated: `v${++clock}` });
+    });
+    await flush();
+    fireEvent.click(row("Siapkan rapat"));
+    for (const text of ["Satu", "Dua", "Tiga"]) { type(title(), text); await flush(800); }
+    expect(rejected).toBe(0);
+    set((d) => d.map((x) => (x.uid === "b" ? { ...x, notes: "dari laptop lain", due: day(5), updated: "lain" } : x)));
+    type(title(), "Empat");
+    await flush(800);
+    expect(rejected).toBe(1);
+    expect((await api.tasks()).find((x) => x.uid === "b")).toMatchObject({ title: "Empat", notes: "dari laptop lain", due: day(5) });
+    expect(screen.queryByRole("alert")).toBeNull();
+    type(title(), "Lima");
+    await flush(800);
+    expect(rejected).toBe(1);
+  });
+
+  it("tugas yang sama bisa dibuka lagi dari pengingat setelah ditutup", async () => {
+    const { api, rerender } = setup({}, { initialUid: "a", request: 1 });
+    await screen.findByLabelText("Judul");
+    fireEvent.click(screen.getByLabelText("Kembali"));
+    expect(screen.queryByLabelText("Judul")).toBeNull();
+    rerender(<Tasks backend={api} refresh={0} initialUid="a" request={2} />);
+    expect(title().value).toBe("Kirim penawaran");
+  });
+
+  it("daftar tetap ada setelah tugas terakhirnya dihapus atau dipindah", async () => {
+    setup();
+    await screen.findByText("Kirim penawaran");
+    nav(/Semua/);
+    fireEvent.click(row("Kirim penawaran"));
+    fireEvent.change(screen.getByLabelText("Daftar"), { target: { value: "Rumah" } });
+    fireEvent.click(screen.getByLabelText("Kembali"));
+    await waitFor(() => expect(localStorage.getItem("lettra.taskLists:")).toBe('["Kerja"]'));
+    fireEvent.click(screen.getByRole("button", { name: /Sudah selesai \(/ }));
+    for (const name of ["Beli kado", "Kirim penawaran"]) {
+      fireEvent.click(row(name));
+      fireEvent.click(screen.getByRole("button", { name: "Hapus" }));
+      fireEvent.click(screen.getByRole("button", { name: "Ya, hapus" }));
+      await waitFor(() => expect(screen.queryByText(name)).toBeNull());
+    }
+    expect(screen.getByRole("button", { name: "Menu Kerja" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Menu Rumah" })).toBeTruthy();
+  });
+
   it("simpanan satu tugas berurutan: jawaban lama tidak menimpa teks baru", async () => {
     vi.useFakeTimers();
     const waiting: (() => void)[] = [];
