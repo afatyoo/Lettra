@@ -39,10 +39,23 @@ describe("MailFrame", () => {
     expect(open).not.toHaveBeenCalled();
 
     window.dispatchEvent(new MessageEvent("message", { data: msg, source: frame.contentWindow }));
-    expect(open).toHaveBeenCalledWith("https://a.test/");
+    expect(open).toHaveBeenCalledWith("https://a.test/", "");
 
     window.dispatchEvent(new MessageEvent("message", { data: { lettra: "link", href: "javascript:alert(1)" }, source: frame.contentWindow }));
     expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("klik tautan mengirim juga teksnya, supaya alamat palsu dikenali", () => {
+    const post = vi.spyOn(window, "postMessage").mockImplementation(() => {});
+    const a = document.createElement("a");
+    a.href = "https://jahat.test/";
+    a.innerHTML = "<b>bank.test</b>";
+    document.body.append(a);
+    new Function(LINK_SCRIPT_BODY)();
+    a.firstElementChild!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(post).toHaveBeenCalledWith({ lettra: "link", href: "https://jahat.test/", text: "bank.test" }, "*");
+    post.mockRestore();
+    a.remove();
   });
 
   it("iframe baru terlihat setelah isinya melapor, juga saat pindah email", () => {

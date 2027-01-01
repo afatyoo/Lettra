@@ -402,6 +402,9 @@ describe("Mailbox, membuka email", () => {
     expect(buka).not.toHaveBeenCalled();
     fireEvent.click(tanya.getByRole("button", { name: "Ya, buka" }));
     expect(buka).toHaveBeenCalledWith("http://a.test/x");
+    act(() => { window.dispatchEvent(new MessageEvent("message", { data: { lettra: "link", href: "https://jahat.test/x", text: "www.bank.test" }, source: frame.contentWindow })); });
+    expect(within(screen.getByRole("alertdialog")).getByText("https://jahat.test/x")).toBeTruthy();
+    expect(buka).toHaveBeenCalledTimes(1);
   });
 });
 

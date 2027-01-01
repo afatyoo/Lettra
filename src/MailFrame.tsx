@@ -4,12 +4,12 @@ import { useEffect, useRef, useState } from "react";
 /// halaman web). Klik ditahan, lalu URL dikirim ke induk lewat postMessage. Tinggi isi juga dilaporkan
 /// supaya email tampil utuh tanpa gulir di dalam gulir; jumlah laporannya dibatasi agar tidak berputar terus.
 /// Pintasan palet perintah juga diteruskan, karena tombol yang ditekan di dalam iframe tidak sampai ke induk.
-export const LINK_SCRIPT_BODY = `document.addEventListener("click",function(e){var t=e.target;var a=t&&t.closest?t.closest("a[href]"):null;if(!a)return;e.preventDefault();parent.postMessage({lettra:"link",href:a.getAttribute("href")||""},"*");});(function(){var n=0,p=0;function h(){var b=document.body;if(!b)return;var v=Math.ceil(b.getBoundingClientRect().height)+16;if(Math.abs(v-p)<2||n>40)return;p=v;n++;parent.postMessage({lettra:"height",height:v},"*");}addEventListener("load",h);if(window.ResizeObserver)new ResizeObserver(h).observe(document.body);h();})();addEventListener("keydown",function(e){if(!(e.metaKey||e.ctrlKey)||!e.shiftKey||e.altKey||e.key.toLowerCase()!=="p")return;e.preventDefault();if(!e.repeat)parent.postMessage({lettra:"palette"},"*");},true);`;
+export const LINK_SCRIPT_BODY = `document.addEventListener("click",function(e){var t=e.target;var a=t&&t.closest?t.closest("a[href]"):null;if(!a)return;e.preventDefault();parent.postMessage({lettra:"link",href:a.getAttribute("href")||"",text:(a.textContent||"").slice(0,200)},"*");});(function(){var n=0,p=0;function h(){var b=document.body;if(!b)return;var v=Math.ceil(b.getBoundingClientRect().height)+16;if(Math.abs(v-p)<2||n>40)return;p=v;n++;parent.postMessage({lettra:"height",height:v},"*");}addEventListener("load",h);if(window.ResizeObserver)new ResizeObserver(h).observe(document.body);h();})();addEventListener("keydown",function(e){if(!(e.metaKey||e.ctrlKey)||!e.shiftKey||e.altKey||e.key.toLowerCase()!=="p")return;e.preventDefault();if(!e.repeat)parent.postMessage({lettra:"palette"},"*");},true);`;
 
 /// Hash SHA-256 dari LINK_SCRIPT_BODY. CSP hanya mengizinkan skrip ini, jadi skrip atau
 /// event handler lain yang lolos dari sanitasi tidak bisa jalan. Test memeriksa kecocokannya;
 /// kalau LINK_SCRIPT_BODY diubah, hitung ulang hash-nya.
-const LINK_SCRIPT_HASH = "sha256-DB5scaOgU418oSB8uOULZBgZV9j2VAc0hHTievCWCgg=";
+const LINK_SCRIPT_HASH = "sha256-GDWnelNQPZttG+4/jMoxoauQpWagby0uHajkeLVwmmc=";
 
 /// Email tanpa warna atau tata letak sendiri (teks biasa, atau HTML sederhana) aman digelapkan.
 /// Email HTML yang mengatur warna, latar, atau tabel tetap di latar putih supaya tidak rusak.
@@ -48,7 +48,7 @@ function useDark(): boolean {
 }
 
 export function MailFrame({ html, allowRemote, onOpenLink }: {
-  html: string; allowRemote: boolean; onOpenLink?: (url: string) => void;
+  html: string; allowRemote: boolean; onOpenLink?: (url: string, text: string) => void;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const dark = useDark() && canDarken(html);
@@ -61,7 +61,7 @@ export function MailFrame({ html, allowRemote, onOpenLink }: {
       // Iframe email berorigin opaque, jadi origin tidak bisa dipakai. Identitas jendelanya bisa:
       // hanya pesan dari iframe ini yang diproses.
       if (!frame.current || e.source !== frame.current.contentWindow) return;
-      const data = e.data as { lettra?: string; href?: unknown; height?: unknown } | null;
+      const data = e.data as { lettra?: string; href?: unknown; text?: unknown; height?: unknown } | null;
       if (!data || typeof data !== "object") return;
       if (data.lettra === "height" && typeof data.height === "number" && Number.isFinite(data.height)) {
         setHeight(Math.min(Math.max(Math.ceil(data.height), 40), 30000));
@@ -74,7 +74,7 @@ export function MailFrame({ html, allowRemote, onOpenLink }: {
       }
       if (data.lettra !== "link" || typeof data.href !== "string") return;
       const url = data.href.trim();
-      if (/^(https?:|mailto:)/i.test(url)) onOpenLink?.(url);
+      if (/^(https?:|mailto:)/i.test(url)) onOpenLink?.(url, typeof data.text === "string" ? data.text : "");
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
