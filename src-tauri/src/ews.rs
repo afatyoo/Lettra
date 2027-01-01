@@ -678,18 +678,26 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
     let mut state = db(store).meta(&key)?;
     let more_key = format!("ews.more.{folder}");
     // Unduhan awal bisa butuh beberapa putaran; isinya email lama, bukan email masuk.
-    let first = state.is_none() || db(store).meta(&more_key)?.is_some();
-    let found = found_ids(&db(store), folder)?;
-    let pending: HashSet<String> = db(store).ops()?.iter().filter_map(|o| o.payload["id"].as_str().map(str::to_string)).collect();
+    let mut first = state.is_none() || db(store).meta(&more_key)?.is_some();
+    let mut found = found_ids(&db(store), folder)?;
     let mut fresh = Vec::new();
     let mut more = false;
     for _ in 0..PAGES {
-        let st = state.as_deref().map(|s| format!("<m:SyncState>{}</m:SyncState>", esc(s))).unwrap_or_default();
-        let body = format!(
-            r#"<m:SyncFolderItems><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{ITEM_PROPS}</t:AdditionalProperties></m:ItemShape><m:SyncFolderId><t:FolderId Id="{}"/></m:SyncFolderId>{st}<m:MaxChangesReturned>{PAGE_SIZE}</m:MaxChangesReturned></m:SyncFolderItems>"#,
-            esc(folder)
+        let body = |state: Option<&str>| format!(
+            r#"<m:SyncFolderItems><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{ITEM_PROPS}</t:AdditionalProperties></m:ItemShape><m:SyncFolderId><t:FolderId Id="{}"/></m:SyncFolderId>{}<m:MaxChangesReturned>{PAGE_SIZE}</m:MaxChangesReturned></m:SyncFolderItems>"#,
+            esc(folder),
+            state.map(|s| format!("<m:SyncState>{}</m:SyncState>", esc(s))).unwrap_or_default()
         );
-        let root = ews.tree(&body).await?;
+        let root = match ews.tree(&body(state.as_deref())).await {
+            // Server tidak lagi menerima catatan sinkronnya (misalnya kotak surat dipindah): mulai dari awal.
+            Err(Error::Rejected(_)) if state.is_some() => {
+                let root = ews.tree(&body(None)).await?;
+                first = true;
+                found = restart(&db(store), folder)?;
+                root
+            }
+            other => other?,
+        };
         let changes = root.find("Changes");
         let mut upserts = Vec::new();
         let mut deletes = Vec::new();
@@ -699,9 +707,7 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
                 match ch.name.as_str() {
                     "Create" | "Update" => {
                         if let Some(m) = ch.children.iter().find_map(|i| email_of(i, folder)) {
-                            if !pending.contains(&m.id) {
-                                upserts.push(m);
-                            }
+                            upserts.push(m);
                         }
                     }
                     "Delete" => {
@@ -732,9 +738,6 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
             }
             let mut changed = upserts;
             for (id, read) in reads {
-                if pending.contains(&id) {
-                    continue;
-                }
                 if let Some(mut m) = st.email(&id)? {
                     m.unread = !read;
                     m.keywords.retain(|k| k != "$seen");
@@ -744,7 +747,7 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
                     changed.push(m);
                 }
             }
-            st.upsert_emails(&changed)?;
+            crate::ops::from_server(&mut st, &changed)?;
             st.delete_emails(&deletes)?;
         }
         let new_state = root.find("SyncState").map(|n| n.text.trim().to_string()).filter(|s| !s.is_empty());
@@ -780,12 +783,15 @@ pub async fn sync(ews: &Ews, store: &crate::sync::Db) -> Result<(Vec<crate::stor
     let old = db(store).mailboxes()?;
     let mut fresh = Vec::new();
     let mut more = false;
+    // Jumlah yang sama belum tentu isinya sama: satu email masuk selagi satu keluar, atau bintang yang berubah.
+    // Kotak Masuk selalu diperiksa, folder lain tiap 10 putaran.
+    let full = db(store).meta("ews.round")?.and_then(|r| r.parse::<u64>().ok()).unwrap_or(0) % 10 == 0;
     for b in &boxes {
         // Folder tak berubah (jumlah sama) dilewati, kecuali sync-nya belum tuntas.
         let prev = old.iter().find(|o| o.id == b.id);
         // Email hasil pencarian yang belum dipastikan juga membuat folder tetap diperiksa.
         let unfinished = db(store).meta(&format!("ews.more.{}", b.id))?.is_some() || !found_ids(&db(store), &b.id)?.is_empty();
-        if !unfinished && prev.map(|p| p.total == b.total && p.unread == b.unread).unwrap_or(false) && db(store).meta(&format!("ews.sync.{}", b.id))?.is_some() {
+        if !full && !unfinished && b.role.as_deref() != Some("inbox") && prev.map(|p| p.total == b.total && p.unread == b.unread).unwrap_or(false) && db(store).meta(&format!("ews.sync.{}", b.id))?.is_some() {
             continue;
         }
         match sync_folder(ews, store, &b.id).await {
@@ -1010,6 +1016,15 @@ fn found_ids(st: &crate::store::Store, folder: &str) -> Result<HashSet<String>, 
     Ok(st.meta(&found_key(folder))?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
 }
 
+/// Lupakan catatan sinkron folder ini. Penghapusan selama itu tidak akan dikabarkan, jadi semua email
+/// yang sudah di cache ikut dipastikan setelah sinkron ulangnya tuntas.
+fn restart(st: &crate::store::Store, folder: &str) -> Result<HashSet<String>, Error> {
+    let ids: HashSet<String> = st.emails_in(folder, 1_000_000)?.into_iter().map(|m| m.id).collect();
+    st.set_meta(&found_key(folder), &serde_json::to_string(&ids).unwrap_or_default())?;
+    st.remove_meta(&format!("ews.sync.{folder}"))?;
+    Ok(ids)
+}
+
 /// Simpan email hasil pencarian yang belum ada di cache. Id-nya dicatat: SyncFolderItems tidak mengabarkan
 /// penghapusan email yang belum pernah ia sebut, jadi email itu bisa tertinggal di cache selamanya.
 pub(crate) fn cache_found(store: &crate::sync::Db, list: &[crate::store::Email]) -> Result<(), Error> {
@@ -1130,9 +1145,15 @@ pub async fn set_flags(ews: &Ews, ids: &[String], field: &str, on: bool) -> Resu
     ews.tree(&body).await.map(|_| ())
 }
 
-pub async fn move_items(ews: &Ews, ids: &[String], folder: &str) -> Result<(), Error> {
-    let body = format!(r#"<m:MoveItem><m:ToFolderId><t:FolderId Id="{}"/></m:ToFolderId><m:ItemIds>{}</m:ItemIds></m:MoveItem>"#, esc(folder), item_ids(ids));
-    ews.tree(&body).await.map(|_| ())
+/// Pindahkan satu email. Exchange memberinya id baru, jadi cache dan antrean ikut memakainya.
+async fn move_item(ews: &Ews, store: &crate::sync::Db, id: &str, folder: &str) -> Result<Option<String>, Error> {
+    let body = format!(r#"<m:MoveItem><m:ToFolderId><t:FolderId Id="{}"/></m:ToFolderId><m:ItemIds>{}</m:ItemIds></m:MoveItem>"#, esc(folder), item_ids(&[id.to_string()]));
+    let root = ews.tree(&body).await?;
+    let new = root.find("ItemId").and_then(|i| i.attr("Id")).filter(|n| !n.is_empty() && *n != id).map(str::to_string);
+    if let Some(new) = &new {
+        db(store).rename_email(id, new)?;
+    }
+    Ok(new)
 }
 
 /// Hapus permanen (sama seperti expunge di IMAP).
@@ -1152,34 +1173,35 @@ pub async fn delete_items(ews: &Ews, ids: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
-/// Jalankan satu aksi dari antrean.
-pub async fn execute(ews: &Ews, store: &crate::sync::Db, op: &crate::store::Op) -> Result<(), Error> {
+/// Jalankan satu aksi dari antrean. Mengembalikan id baru emailnya bila berubah.
+pub async fn execute(ews: &Ews, store: &crate::sync::Db, op: &crate::store::Op) -> Result<Option<String>, Error> {
     let id = op.payload["id"].as_str().unwrap_or_default().to_string();
     if id.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let on = op.payload["value"].as_bool().unwrap_or(false);
     let ids = vec![id];
     match op.kind.as_str() {
-        "seen" => set_flags(ews, &ids, "seen", on).await,
-        "flag" => set_flags(ews, &ids, "flag", on).await,
+        "seen" => set_flags(ews, &ids, "seen", on).await?,
+        "flag" => set_flags(ews, &ids, "flag", on).await?,
         // Label Lettra tidak punya padanan di EWS 2010: cukup lokal.
-        "label" => Ok(()),
+        "label" => {}
         "junk" => {
             let spam = op.payload["value"].as_bool().unwrap_or(true);
             let target = folder_by_role(store, if spam { "junk" } else { "inbox" })?;
-            move_items(ews, &ids, &target).await
+            return move_item(ews, store, &ids[0], &target).await;
         }
         "move" => {
             let target = op.payload["mailbox"].as_str().unwrap_or_default();
             if target.is_empty() {
                 return Err(Error::Rejected("Pilih folder tujuan".into()));
             }
-            move_items(ews, &ids, target).await
+            return move_item(ews, store, &ids[0], target).await;
         }
-        "destroy" => delete_items(ews, &ids).await,
-        other => Err(Error::Rejected(format!("Aksi tidak dikenal: {other}"))),
+        "destroy" => delete_items(ews, &ids).await?,
+        other => return Err(Error::Rejected(format!("Aksi tidak dikenal: {other}"))),
     }
+    Ok(None)
 }
 
 /// Lampiran untuk email keluar: data dari antrean, atau diambil dari email Exchange lain.
@@ -1399,25 +1421,37 @@ pub async fn flush(ews: &Ews, store: &crate::sync::Db) -> Result<Vec<String>, Er
         return Ok(Vec::new());
     }
     let mut problems = Vec::new();
-    for op in queued {
-        let id = op.payload["id"].as_str().unwrap_or_default().to_string();
+    let mut renamed: std::collections::HashMap<String, String> = Default::default();
+    for mut op in queued {
+        let mut id = op.payload["id"].as_str().unwrap_or_default().to_string();
+        // Dipindahkan lebih dari sekali: ikuti sampai id terakhirnya.
+        while let Some(new) = renamed.get(&id) {
+            id = new.clone();
+            op.rename(&id);
+        }
         let result = if crate::ops::EMAIL_KINDS.contains(&op.kind.as_str()) {
             execute(ews, store, &op).await
         } else if crate::ops::PIM_KINDS.contains(&op.kind.as_str()) {
             db(store).set_meta("ews.pim.dirty", "1")?;
-            crate::ews_pim::execute(ews, &op).await
+            crate::ews_pim::execute(ews, &op).await.map(|_| None)
         } else {
             Err(Error::Rejected("Belum tersedia untuk akun Exchange".into()))
         };
         match result {
-            Ok(()) => db(store).delete_op(op.id)?,
+            Ok(new) => {
+                db(store).delete_op(op.id)?;
+                if let Some(new) = new {
+                    renamed.remove(&new);
+                    renamed.insert(id, new);
+                }
+            }
             Err(Error::Rejected(m)) => {
                 problems.push(format!("Perubahan pada \"{}\" ditolak server: {m}", crate::ops::subject_of(store, &id)));
                 let mut st = db(store);
                 if crate::ops::EMAIL_KINDS.contains(&op.kind.as_str()) && !crate::ops::undo_local(&mut st, &op)? {
                     // Folder asalnya tidak diketahui, jadi semua folder diambil ulang.
                     for b in st.mailboxes()? {
-                        st.remove_meta(&format!("ews.sync.{}", b.id))?;
+                        restart(&st, &b.id)?;
                     }
                 }
                 st.delete_op(op.id)?;
