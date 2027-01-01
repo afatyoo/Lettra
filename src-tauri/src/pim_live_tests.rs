@@ -1659,7 +1659,7 @@ async fn pim_live_undangan_dijawab_lewat_email() {
 async fn guest_sends(g: &Active, subject: &str, receipt: bool) {
     g.db.lock().unwrap().set_meta("setting.displayName", "Tamu Uji").unwrap();
     let o = crate::ops::Outgoing { to: var("LETTRA_LIVE_USER"), subject: subject.into(), html: "<p>Isi</p>".into(), text: "Isi".into(), request_receipt: receipt, message_id: format!("{}@lettra.test", crate::auth::pkce::random_token()), ..Default::default() };
-    crate::smtp::deliver(&g.db, g.mail().unwrap(), &g.password().unwrap(), &g.account.email, &o, &[]).await.unwrap();
+    crate::smtp::deliver(&g.db, g.mail().unwrap(), &g.password().unwrap(), &g.account.email, None, &o, &[]).await.unwrap();
 }
 
 /// Satu putaran seperti `commands::refresh`: antrean, sinkron, lalu aturan lokal.

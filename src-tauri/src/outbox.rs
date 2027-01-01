@@ -221,12 +221,8 @@ fn db(d: &Db) -> std::sync::MutexGuard<'_, Store> {
 }
 
 /// Dipanggil tepat sebelum email diserahkan ke server SMTP atau Exchange, yang tidak bisa mengenali kiriman ulang.
-/// Email terjadwal terkirim tanpa ditunggui, jadi percobaan yang hasilnya tidak diketahui (aplikasi tertutup,
-/// koneksi putus) tidak diulang sendiri: pengguna yang memutuskan. `false`: emailnya sudah dibuang.
+/// Percobaan yang hasilnya tidak diketahui (aplikasi tertutup, koneksi putus) tidak diulang sendiri: pengguna yang memutuskan. `false`: emailnya sudah dibuang.
 pub fn begin(store: &Db, op: &Op) -> Result<bool, Error> {
-    if !is_scheduled(op) {
-        return Ok(true);
-    }
     let st = store.lock().unwrap_or_else(|p| p.into_inner());
     let Some(mut now) = st.ops()?.into_iter().find(|o| o.id == op.id) else { return Ok(false) };
     let before = now.payload["sending"] == json!(true);
@@ -246,7 +242,7 @@ pub fn end<T>(store: &Db, op: &Op, result: &Result<T, Error>) -> Result<(), Erro
         Err(Error::Offline(m)) => m.contains("transient error"),
         Err(_) => true,
     };
-    if !refused || !is_scheduled(op) {
+    if !refused {
         return Ok(());
     }
     let st = store.lock().unwrap_or_else(|p| p.into_inner());
