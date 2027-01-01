@@ -757,12 +757,21 @@ async fn body_partial(s: &mut ImapSession, id: &str) -> Result<Body, Error> {
 }
 
 /// Isi email: dari cache, atau diunduh lalu disimpan. Pratinjau di daftar ikut diisi.
-pub async fn body(s: &mut ImapSession, store: &Db, id: &str) -> Result<Body, Error> {
+pub async fn body(a: &crate::account::Active, id: &str) -> Result<Body, Error> {
+    let first = body_with(&mut *a.imap().await?, &a.db, id, false).await;
+    match first {
+        // Daftar bagiannya tidak bisa dibaca dengan aman. Unduh utuh lewat koneksi baru: yang tadi sudah rusak.
+        Err(Error::Offline(m)) if m.contains(crate::mailconf::TOO_DEEP) => body_with(&mut *a.imap().await?, &a.db, id, true).await,
+        other => other,
+    }
+}
+
+async fn body_with(s: &mut ImapSession, store: &Db, id: &str, whole: bool) -> Result<Body, Error> {
     if let Some(b) = db(store).body(id)? {
         return Ok(b);
     }
     let big = db(store).email(id)?.map(|m| m.size > PARTIAL_FROM).unwrap_or(false);
-    let b = if big {
+    let b = if big && !whole {
         body_partial(s, id).await?
     } else {
         let bytes = raw(s, id).await?;

@@ -862,9 +862,7 @@ async fn stored_body(a: &Active, id: &str) -> Result<crate::store::Body, String>
         return Ok(crate::ews::body(&a.ews()?, &a.db, id).await?);
     }
     if a.mail().is_some() {
-        let mut s = a.imap().await?;
-        let b = crate::imap::body(&mut s, &a.db, id).await?;
-        return Ok(b);
+        return Ok(crate::imap::body(a, id).await?);
     }
     let s = a.session().await?;
     Ok(sync::body(Some(&s), &a.db, id).await?)

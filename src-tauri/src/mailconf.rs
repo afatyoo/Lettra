@@ -409,6 +409,65 @@ fn stall() -> Duration {
     STALL
 }
 
+/// Pesan galat untuk email yang daftar bagiannya bertumpuk terlalu dalam.
+pub const TOO_DEEP: &str = "Susunan email terlalu dalam";
+
+/// Kedalaman tanda kurung di jawaban IMAP. Pustaka IMAP mengurainya secara rekursif, jadi email jahat dengan ratusan
+/// lapis menghabiskan stack dan menjatuhkan aplikasi. Isi literal dan teks dalam tanda kutip tidak dihitung.
+#[derive(Debug, Default)]
+struct Depth {
+    open: u32,
+    quoted: bool,
+    escaped: bool,
+    /// Sisa byte literal yang sedang lewat.
+    literal: u64,
+    /// Angka di dalam `{…}` yang mungkin menjadi awal literal.
+    size: Option<u64>,
+}
+
+impl Depth {
+    const MAX: u32 = 40;
+
+    /// `false`: terlalu dalam.
+    fn feed(&mut self, mut data: &[u8]) -> bool {
+        while let Some((&b, rest)) = data.split_first() {
+            if self.literal > 0 {
+                let n = self.literal.min(data.len() as u64);
+                self.literal -= n;
+                data = &data[n as usize..];
+                continue;
+            }
+            data = rest;
+            match b {
+                b'\n' => {
+                    // Setelah literal, jawabannya masih berlanjut.
+                    match self.size.take() {
+                        Some(n) => self.literal = n,
+                        None => self.open = 0,
+                    }
+                    (self.quoted, self.escaped) = (false, false);
+                }
+                _ if self.escaped => self.escaped = false,
+                b'\\' if self.quoted => self.escaped = true,
+                b'"' => (self.quoted, self.size) = (!self.quoted, None),
+                _ if self.quoted => {}
+                b'{' => self.size = Some(0),
+                b'0'..=b'9' => self.size = self.size.map(|n| n.saturating_mul(10).saturating_add((b - b'0').into())),
+                b'}' | b'+' | b'\r' => {}
+                b'(' => {
+                    (self.open, self.size) = (self.open + 1, None);
+                    if self.open > Self::MAX {
+                        return false;
+                    }
+                }
+                b')' => (self.open, self.size) = (self.open.saturating_sub(1), None),
+                _ => self.size = None,
+            }
+        }
+        true
+    }
+}
+
 /// Penjaga koneksi IMAP. Koneksi yang diam terlalu lama atau ditutup server menjadi error; tanpa ini
 /// sinkron bisa menunggu selamanya, dan daftar UID yang terpotong dikira lengkap sehingga email lokal dihapus.
 #[derive(Debug)]
@@ -417,11 +476,12 @@ pub struct Guard {
     limit: Duration,
     timer: Option<Pin<Box<tokio::time::Sleep>>>,
     broken: bool,
+    depth: Depth,
 }
 
 impl Guard {
     pub fn new(io: Box<dyn Io>) -> Self {
-        Guard { io, limit: stall(), timer: None, broken: false }
+        Guard { io, limit: stall(), timer: None, broken: false, depth: Depth::default() }
     }
 
     /// Koneksi pernah gagal, jadi tidak boleh dipakai lagi.
@@ -460,6 +520,8 @@ impl AsyncRead for Guard {
         let mut got = Pin::new(&mut self.io).poll_read(cx, buf);
         if matches!(got, Poll::Ready(Ok(()))) && room > 0 && buf.filled().len() == before {
             got = Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "Server IMAP menutup koneksi")));
+        } else if matches!(got, Poll::Ready(Ok(()))) && !self.depth.feed(&buf.filled()[before..]) {
+            got = Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::InvalidData, TOO_DEEP)));
         }
         self.watch(cx, got)
     }
@@ -971,6 +1033,21 @@ mod tests {
         });
         let c = ServerConf { host: "127.0.0.1".into(), port, security: Security::None, username: "u\r\nDELE 1".into(), pinned_cert: None };
         assert_eq!(test_pop3(&c, "p").await.unwrap_err(), "Isian tidak boleh berisi baris baru");
+    }
+
+    #[test]
+    fn kedalaman_jawaban_imap_dihitung_tanpa_isi_literal() {
+        let deep = "(".repeat(200);
+        let fed = |parts: &[&str]| {
+            let mut d = Depth::default();
+            parts.iter().all(|p| d.feed(p.as_bytes()))
+        };
+        assert!(!fed(&["* 1 FETCH (BODYSTRUCTURE ", &deep[..60], &deep[..60]]));
+        // Isi email dan subjek boleh berisi kurung sebanyak apa pun, terpotong di mana pun.
+        assert!(fed(&["* 1 FETCH (BODY[] {2", "05}\r", "\n", &deep, "\r\nabc)\r\n* 2 FETCH (X \"a\\\"", &deep, "\")\r\n"]));
+        assert!(!fed(&["* 1 FETCH (BODY[] {3}\r\nabc ", &deep]));
+        // Kurung yang tidak ditutup di satu baris tidak terbawa ke baris berikutnya.
+        assert!(fed(&["* OK (((\r\n"; 90]));
     }
 
     #[tokio::test]

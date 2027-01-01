@@ -1312,7 +1312,7 @@ async fn pim_live_undangan_dijawab_imap() {
                 let list: Vec<_> = guest.db.lock().unwrap().emails_in(&inbox, 500).unwrap().into_iter().filter(|m| m.subject.contains(&g.tag)).collect();
                 if list.len() >= n {
                     let id = list.into_iter().max_by_key(|m| crate::imap::parse_id(&m.id).unwrap().1).unwrap().id;
-                    let body = crate::imap::body(&mut s, &guest.db, &id).await.unwrap();
+                    let body = crate::imap::body(&guest, &id).await.unwrap();
                     drop(s);
                     let mut cards = crate::imap_invite::cards(&guest, &body.attachments.iter().collect::<Vec<_>>()).await;
                     assert_eq!(cards.len(), 1, "{:?}", body.attachments);
@@ -1621,7 +1621,7 @@ async fn pim_live_undangan_dijawab_lewat_email() {
     let mut s = guest.imap().await.unwrap();
     crate::imap::sync(&mut s, &guest.db).await.unwrap();
     let id = guest.db.lock().unwrap().recent(500).unwrap().into_iter().find(|m| m.subject.contains(&g.tag)).unwrap().id;
-    let body = crate::imap::body(&mut s, &guest.db, &id).await.unwrap();
+    let body = crate::imap::body(&guest, &id).await.unwrap();
     let files: Vec<_> = body.attachments.iter().collect();
     let card = crate::imap_invite::cards(&guest, &files).await.remove(0);
     let send = async || {
@@ -1776,8 +1776,7 @@ async fn pim_live_cuti_imap() {
     assert_eq!(crate::rules::vacation_get(&a).await.unwrap(), on);
     guest_sends(&g, &tag, false).await;
     let reply = wait_for(&g, &format!("Cuti {tag}")).await.1;
-    let mut s = g.imap().await.unwrap();
-    let body = crate::imap::body(&mut s, &g.db, &reply).await.unwrap();
+    let body = crate::imap::body(&g, &reply).await.unwrap();
     crate::rules::vacation_set(&a, &crate::vacation::Vacation { enabled: false, ..on }).await.unwrap();
     assert_eq!(body.text.trim(), "Saya \"cuti\"");
 }
@@ -2019,7 +2018,7 @@ async fn jadwal_kirim(make: fn(&std::path::Path) -> Arc<Active>) {
     } else if a.is_pop3() {
         crate::pop3::body(&a.db, &mail.id).unwrap()
     } else if a.is_imap() {
-        crate::imap::body(&mut a.imap().await.unwrap(), &a.db, &mail.id).await.unwrap()
+        crate::imap::body(&a, &mail.id).await.unwrap()
     } else {
         crate::sync::body(Some(&a.session().await.unwrap()), &a.db, &mail.id).await.unwrap()
     };
@@ -2601,4 +2600,38 @@ async fn pim_live_item_baru_tidak_ganda_ews() {
         }
         assert_eq!(mine.len(), 1, "{kind}");
     }
+}
+
+/// Email besar dengan susunan bertumpuk dalam tidak menjatuhkan aplikasi saat dibuka lewat IMAP.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_susunan_dalam_imap() {
+    let d = tempfile::tempdir().unwrap();
+    let a = imap(d.path());
+    let tag = format!("dalam{}", chrono::Utc::now().timestamp_millis());
+    for (i, depth) in [50, 200, 1000, 5000].into_iter().enumerate() {
+        for multi in [true, false] {
+            let subject = format!("{tag} {i} {multi}");
+            let head = format!("From: a@lettra.test\r\nTo: uji@lettra.test\r\nSubject: {subject}\r\nMIME-Version: 1.0\r\n");
+            let nest: String = if multi {
+                (0..depth).map(|i| format!("Content-Type: multipart/mixed; boundary=b{i}\r\n\r\n--b{i}\r\n")).collect()
+            } else {
+                "Content-Type: message/rfc822\r\n\r\n".repeat(depth)
+            };
+            let text = format!("{head}{nest}Content-Type: text/plain\r\n\r\n{}", "isi panjang\r\n".repeat(50_000));
+            let mut s = a.imap().await.unwrap();
+            if let Err(e) = s.append("INBOX", None, None, text.into_bytes()).await {
+                println!("{depth} {multi}: ditolak server {e}");
+                continue;
+            }
+            drop(s);
+            pull(&a).await;
+            let m = a.db.lock().unwrap().emails_in("INBOX", 10_000).unwrap().into_iter().find(|m| m.subject == subject).unwrap();
+            println!("{depth} {multi}: membuka {} byte", m.size);
+            let r = crate::imap::body(&a, &m.id).await;
+            println!("{depth} {multi}: {:?}", r.as_ref().map(|b| (b.html.len(), b.attachments.len())));
+            assert!(r.is_ok());
+        }
+    }
+    erase(&a, &tag).await;
 }
