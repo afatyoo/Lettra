@@ -30,6 +30,7 @@ Email
 * An email is no longer sent again and again when the connection drops right after it was handed to the SMTP or Exchange server. Lettra stops and lets you decide.
 * A mail server that stops answering, or one address it cannot accept, no longer blocks everything else in the Outbox.
 * An email with thousands of nested parts no longer crashes Lettra.
+* IMAP servers without the MOVE command: an email is no longer duplicated when the connection drops while it is being moved.
 * Send waits until attachments have been read. Empty files can be attached.
 * An email is not sent from another address when the sender address you chose no longer exists.
 * A draft that was sent or discarded while offline is also removed from the server.
@@ -74,6 +75,7 @@ Accounts and servers
 Encryption
 
 * A key offered in an email is trusted only for the address that sent it. Before this, a key that also listed another address, such as your bank, was accepted for that address too. S/MIME certificates from an unknown issuer with several addresses are not offered. If you saved a key from an email before, check its addresses in Settings > Encryption.
+* Encrypted emails that wait in the Outbox, and drafts of encrypted emails, are now stored encrypted on this computer. Before this they were readable in Lettra's own files until they were sent. The key is in the system password store.
 * An OpenPGP message that was only signed is no longer shown as encrypted, and signatures from version 6 keys are checked correctly.
 * "Sign every new email from this account" is now saved. Since 0.1.0 Lettra rejected the setting and showed an error, so new emails were not signed automatically.
 * Lettra no longer encrypts an email when you do not have your own private key, because you could not open your copy again.
@@ -81,8 +83,10 @@ Encryption
 Calendar and contacts
 
 * A new event or contact is no longer created twice when the server's answer is lost, and an edit or deletion made while it is being sent is kept.
+* A new event or contact that you delete before the server has answered stays deleted, and invited people get a cancellation.
 * Changing one field of an event no longer undoes changes made on another device.
 * Merging contacts keeps addresses, notes, birthdays and other details of the contacts that are removed.
+* A task reminder that you missed because the computer was off or asleep appears when you are back, up to 7 days later. More than three missed tasks become one notification.
 * Reminders more than a week ahead appear, a reminder at a fixed time appears once for a series, and a moved event is announced again.
 * Events from other apps with long text or many people can be edited, and importing from Outlook keeps events with a long description.
 * "Fourth Thursday of November" repeats in November on every server, not on the fourth Thursday of the year.

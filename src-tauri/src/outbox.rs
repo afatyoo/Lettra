@@ -61,6 +61,7 @@ pub fn send_now(st: &Store, id: i64) -> Result<(), String> {
     let Some(op) = st.ops()?.into_iter().find(|o| o.id == id && o.kind == "send") else {
         return Err("Email ini sudah tidak ada di Kotak Keluar".into());
     };
+    crate::store::readable(&op.payload)?;
     if op.error.is_none() && crate::ops::held_for(&op).is_none() {
         // Sudah waktunya, jadi mungkin sedang dikirim.
         return Ok(());

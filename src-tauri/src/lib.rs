@@ -121,6 +121,8 @@ pub fn run() {
             crypt::commands::crypt_check,
             crypt::commands::crypt_lookup,
             crypt::commands::crypt_lookup_save,
+            crypt::commands::draft_seal,
+            crypt::commands::draft_open,
             commands::mail_discover,
             commands::mail_test,
             commands::mail_add,

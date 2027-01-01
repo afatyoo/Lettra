@@ -2373,15 +2373,13 @@ fn check_reminders(app: &AppHandle, a: &Active, last_check: chrono::DateTime<chr
 async fn reminder_loop(app: AppHandle, a: Arc<Active>) {
     let stored = a.db.lock().unwrap_or_else(|p| p.into_inner()).meta(reminders::CHECK_KEY).ok().flatten();
     let stored = stored.and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok()).map(|d| d.with_timezone(&chrono::Utc));
-    let mut last = reminders::catch_up_from(stored, chrono::Utc::now());
-    let mut last_tasks = reminders::start_from(stored, chrono::Utc::now());
+    let mut window = reminders::Window::new(stored, chrono::Utc::now());
     loop {
         let now = chrono::Utc::now();
-        crate::task_alerts::check(&app, &a, last_tasks, now);
-        check_reminders(&app, &a, last, now);
-        last_tasks = now;
+        let from = window.next(now);
+        crate::task_alerts::check(&app, &a, from, now);
+        check_reminders(&app, &a, from, now);
         check_snoozed(&app, &a, now);
-        last = now;
         let wait = crate::snooze::next_check(&a_db(&a), chrono::Utc::now(), Duration::from_secs(30));
         let _ = tokio::time::timeout(wait, a.snooze_wake.notified()).await;
     }
@@ -2592,7 +2590,12 @@ pub(crate) fn queue_delete(a: &Active, save_kind: &str, delete_kind: &str, paylo
         for o in db.ops()?.into_iter().filter(|o| o.kind == save_kind && o.payload["tempId"].as_str() == Some(id)) {
             db.delete_op(o.id)?;
         }
-        return ops::apply_local(&mut db, delete_kind, &payload);
+        ops::apply_local(&mut db, delete_kind, &payload)?;
+        // Pernah dikirim tanpa jawaban, atau sedang dikirim: mungkin sudah ada di server.
+        if let Some(p) = ops::unmake(&db, save_kind, id)? {
+            db.push_op(delete_kind, &p)?;
+        }
+        return Ok(());
     }
     if a.is_imap() && delete_kind == "event_delete" {
         crate::dav_events::hide(&mut db, id)?;

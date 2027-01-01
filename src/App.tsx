@@ -6,6 +6,7 @@ import { demoBackend, liveBackend, type AccountInfo, type Backend } from "./data
 import { nextAfterLogout } from "./ui/accountFlow";
 import { Login } from "./ui/Login";
 import { Mailbox } from "./ui/Mailbox";
+import { setVault } from "./ui/draftStore";
 import { Splash } from "./ui/Splash";
 import { watchModals } from "./ui/modalFocus";
 import { applyDensity, applyTheme } from "./ui/theme";
@@ -19,6 +20,9 @@ export default function App() {
     if (isTauri()) invoke("set_lang", { lang }).catch(() => {});
   }, [lang]);
   useEffect(() => watchModals(), []);
+  useEffect(() => {
+    if (isTauri()) void setVault({ seal: (text) => invoke("draft_seal", { text }), open: (sealed) => invoke("draft_open", { sealed }) });
+  }, []);
   // Di browser tidak ada server yang bisa dihubungi, jadi langsung buka data contoh (demo di landing page).
   const [backend, setBackend] = useState<Backend | null>(() => (isTauri() ? null : demoBackend()));
   const [checking, setChecking] = useState(isTauri());

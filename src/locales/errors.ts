@@ -381,6 +381,7 @@ export const RUST_EN: [string, string][] = [
   ["Penyimpanan kunci belum siap", "The key store is not ready yet"],
   ["Berkas kunci email rusak", "The email key file is damaged"],
   ["Kunci penyegel di penyimpanan kata sandi sistem rusak", "The sealing key in the system password store is damaged"],
+  ["Email terenkripsi ini tidak bisa dibuka karena kuncinya di penyimpanan kata sandi sistem tidak bisa dibaca.", "This encrypted email cannot be opened because its key in the system password store cannot be read."],
   ["Kunci pribadi Anda tidak bisa dibuka karena kunci penyegelnya hilang dari penyimpanan kata sandi sistem. Impor lagi kunci dari cadangan.", "Your private keys cannot be opened because their sealing key is missing from the system password store. Import your key again from a backup."],
   ["Kunci pribadi Anda tidak bisa dibuka. Impor lagi kunci dari cadangan.", "Your private key cannot be opened. Import your key again from a backup."],
   ["Kunci ini sudah dicabut pemiliknya", "This key was revoked by its owner"],

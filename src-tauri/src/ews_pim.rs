@@ -1014,12 +1014,16 @@ async fn save_contact(ews: &Ews, input: &ContactInput, before: Option<&Contact>,
 /// dibuat dan diundang dua kali.
 pub async fn execute(ews: &Ews, store: &crate::sync::Db, op: &crate::store::Op) -> Result<(), Error> {
     let db = || db(store);
-    let filled = |k: &str| op.payload[k].as_str().is_some_and(|v| !v.is_empty());
-    if !matches!(op.kind.as_str(), "contact_save" | "event_save") || filled("id") || !filled("tempId") {
-        return execute_marked(ews, store, op, "").await;
+    if op.payload["made"].is_object() {
+        // Dihapus sebelum jelas apakah pembuatannya sampai.
+        let save = if op.kind == "event_delete" { "event_save" } else { "contact_save" };
+        let first = crate::store::Op { kind: save.into(), payload: op.payload["made"].clone(), ..op.clone() };
+        let Some(id) = find_made(ews, store, &first, op.payload["id"].as_str().unwrap_or_default()).await? else { return Ok(()) };
+        let real = crate::store::Op { payload: serde_json::json!({ "id": id, "notify": op.payload["notify"] }), ..op.clone() };
+        return execute_marked(ews, store, &real, "").await;
     }
-    let mark = op.payload["tempId"].as_str().unwrap_or_default();
-    let key = format!("ews.making.{mark}");
+    let Some(mark) = crate::ops::creates(op) else { return execute_marked(ews, store, op, "").await };
+    let key = crate::ops::making_key(mark);
     let before = db().meta(&key)?.and_then(|v| serde_json::from_str(&v).ok());
     if let Some(payload) = before {
         let first = crate::store::Op { payload, ..op.clone() };
@@ -1029,11 +1033,9 @@ pub async fn execute(ews: &Ews, store: &crate::sync::Db, op: &crate::store::Op) 
             return Ok(db().remove_meta(&key)?);
         }
     }
-    db().set_meta(&key, &op.payload.to_string())?;
+    crate::ops::making(store, op)?;
     let result = execute_marked(ews, store, op, mark).await;
-    if !matches!(result, Err(Error::Offline(_))) {
-        db().remove_meta(&key)?;
-    }
+    crate::ops::made(store, op, &result)?;
     result
 }
 

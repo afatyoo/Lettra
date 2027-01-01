@@ -104,7 +104,10 @@ fn claim_db(dir: &Path, email: &str) -> Result<(), String> {
 }
 
 fn open(dir: &Path, account: Account, token: Option<(String, Instant)>) -> Result<Arc<Active>, String> {
-    let db = Mutex::new(Store::open(&db_file(dir, &account.email))?);
+    let store = Store::open(&db_file(dir, &account.email))?;
+    // Gagal di sini (mis. Keychain terkunci) tidak boleh menghalangi akunnya; dicoba lagi saat Lettra dibuka berikutnya.
+    let _ = store.seal_old();
+    let db = Mutex::new(store);
     Ok(Arc::new(Active { account, db, token: tokio::sync::Mutex::new(token), busy: Default::default(), sending: Default::default(), outbox_wake: Default::default(), snooze_wake: Default::default(), imap_idle: Default::default(), imap_slots: Arc::new(tokio::sync::Semaphore::new(3)), search_turn: Default::default(), searching: Default::default() }))
 }
 

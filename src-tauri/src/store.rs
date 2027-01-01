@@ -207,6 +207,39 @@ const DELETE_EMAIL: [&str; 5] = [
     "DELETE FROM meta WHERE key='pop.raw.' || ?1",
 ];
 
+/// Isi antrean untuk disimpan. Email yang akan dienkripsi disegel; yang tetap terbaca hanya waktu kirimnya dan
+/// lampiran mana yang masih harus diunduh, karena dipakai saat mencari di database.
+fn pack(payload: &Value) -> Result<String> {
+    if payload["protect"]["encrypt"] != true {
+        return Ok(payload.to_string());
+    }
+    let mut out = serde_json::json!({ "sealed": crate::crypt::ring::global()?.seal_text("outbox", &payload.to_string())? });
+    for k in ["sendAfter", "sendAt"] {
+        if payload[k].is_string() {
+            out[k] = payload[k].clone();
+        }
+    }
+    let missing = |f: &Value| f["blobId"].as_str().is_some_and(|b| !b.is_empty()) && f["data"].as_str().unwrap_or_default().is_empty();
+    if payload["attachments"].as_array().into_iter().flatten().any(missing) {
+        out["attachments"] = serde_json::json!([{ "blobId": "x" }]);
+    }
+    Ok(out.to_string())
+}
+
+fn unpack(payload: Value) -> (Value, Option<String>) {
+    let Some(sealed) = payload["sealed"].as_str() else { return (payload, None) };
+    let open = || serde_json::from_str(&crate::crypt::ring::global()?.open_text("outbox", sealed)?).map_err(e);
+    match open() {
+        Ok(p) => (p, None),
+        Err(m) => (payload, Some(m)),
+    }
+}
+
+/// Galat bila isi antrean ini masih tersegel.
+pub fn readable(payload: &Value) -> Result<()> {
+    if payload["sealed"].is_string() { Err(crate::crypt::ring::UNREADABLE.into()) } else { Ok(()) }
+}
+
 pub struct Store {
     db: Connection,
 }
@@ -688,7 +721,7 @@ impl Store {
     }
 
     pub fn push_op(&self, kind: &str, payload: &Value) -> Result<i64> {
-        self.db.execute("INSERT INTO ops(kind, payload) VALUES(?1, ?2)", params![kind, payload.to_string()]).map_err(e)?;
+        self.db.execute("INSERT INTO ops(kind, payload) VALUES(?1, ?2)", params![kind, pack(payload)?]).map_err(e)?;
         Ok(self.db.last_insert_rowid())
     }
 
@@ -700,7 +733,8 @@ impl Store {
         let mut out = Vec::new();
         for row in rows {
             let (id, kind, payload, error) = row.map_err(e)?;
-            out.push(Op { id, kind, payload: serde_json::from_str(&payload).map_err(e)?, error });
+            let (payload, locked) = unpack(serde_json::from_str(&payload).map_err(e)?);
+            out.push(Op { id, kind, payload, error: locked.or(error) });
         }
         Ok(out)
     }
@@ -740,8 +774,24 @@ impl Store {
     }
 
     pub fn set_op_payload(&self, id: i64, payload: &Value) -> Result<()> {
-        self.db.execute("UPDATE ops SET payload=?2 WHERE id=?1", params![id, payload.to_string()]).map_err(e)?;
+        readable(payload)?;
+        self.db.execute("UPDATE ops SET payload=?2 WHERE id=?1", params![id, pack(payload)?]).map_err(e)?;
         Ok(())
+    }
+
+    /// Segel email terenkripsi yang diantrekan versi lama.
+    pub fn seal_old(&self) -> Result<()> {
+        let mut stmt = self.db.prepare("SELECT id, payload FROM ops WHERE kind='send' AND json_extract(payload, '$.protect.encrypt') = 1").map_err(e)?;
+        let old: Vec<(i64, String)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?.collect::<std::result::Result<_, _>>().map_err(e)?;
+        if old.is_empty() {
+            return Ok(());
+        }
+        // Isi lama ditimpa nol, bukan hanya ditandai kosong.
+        self.db.execute_batch("PRAGMA secure_delete=ON;").map_err(e)?;
+        for (id, payload) in old {
+            self.set_op_payload(id, &serde_json::from_str(&payload).map_err(e)?)?;
+        }
+        self.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA secure_delete=OFF;").map_err(e)
     }
 
     pub fn delete_op(&self, id: i64) -> Result<()> {
@@ -810,6 +860,42 @@ mod tests {
         m.to = "Budi <budi@x.test>, c@x.test".into();
         s.upsert_emails(&[m]).unwrap();
         assert_eq!(s.addresses().unwrap(), ["a@x.test", "budi@x.test", "c@x.test"]);
+    }
+
+    /// Email yang akan dienkripsi tidak boleh terbaca dari berkas database selama menunggu.
+    #[test]
+    fn email_terenkripsi_di_antrean_tersegel() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.db");
+        let secret = json!({ "to": "budi@x.test", "subject": "RahasiaSubjek", "html": "RahasiaIsi", "sendAfter": "2030-01-01T00:00:00Z", "sendAt": "2030-01-01T00:00:00Z",
+            "attachments": [{ "blobId": "b1", "name": "RahasiaBerkas.pdf", "data": "" }], "protect": { "method": "pgp", "sign": true, "encrypt": true } });
+        let s = Store::open(&path).unwrap();
+        let id = s.push_op("send", &secret).unwrap();
+        // Antrean dari versi lama, masih terbuka.
+        s.db.execute("INSERT INTO ops(kind, payload) VALUES('send', ?1)", [secret.to_string()]).unwrap();
+        s.seal_old().unwrap();
+        drop(s);
+        for f in std::fs::read_dir(dir.path()).unwrap() {
+            let raw = String::from_utf8_lossy(&std::fs::read(f.unwrap().path()).unwrap()).to_string();
+            assert!(!raw.contains("Rahasia") && !raw.contains("budi@x.test"));
+        }
+        let s = Store::open(&path).unwrap();
+        assert!(s.ops().unwrap().iter().all(|o| o.payload == secret && o.error.is_none()));
+        assert_eq!((s.pending_sends().unwrap().len(), s.unsent().unwrap(), s.unsecured_sends().unwrap().len()), (2, (2, 2), 2));
+        let mut full = secret.clone();
+        full["attachments"][0]["data"] = json!("QQ==");
+        s.set_op_payload(id, &full).unwrap();
+        assert_eq!(s.unsecured_sends().unwrap().len(), 1);
+        // Kunci hilang: isinya tidak bisa dibuka, tidak terkirim kosong, dan tidak tertimpa.
+        s.db.execute("UPDATE ops SET payload=json_set(payload, '$.sealed', 'AAAA') WHERE id=?1", [id]).unwrap();
+        let op = s.ops().unwrap().remove(0);
+        assert_eq!(op.error.as_deref(), Some(crate::crypt::ring::UNREADABLE));
+        assert!(s.set_op_payload(id, &op.payload).is_err() && crate::ops::cancel_send(&s, id).is_err() && crate::outbox::send_now(&s, id).is_err());
+        assert!(crate::outbox::due(&s).unwrap().iter().all(|o| o.id != id));
+        s.delete_op(id).unwrap();
+        // Email biasa tetap seperti semula.
+        let id = s.push_op("send", &json!({ "subject": "Biasa" })).unwrap();
+        assert_eq!(s.db.query_row("SELECT payload FROM ops WHERE id=?1", [id], |r| r.get::<_, String>(0)).unwrap(), r#"{"subject":"Biasa"}"#);
     }
 
     const OLD_SCHEMA: &str = "CREATE TABLE mailboxes(id TEXT PRIMARY KEY, data TEXT NOT NULL);

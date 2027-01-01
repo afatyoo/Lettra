@@ -1018,7 +1018,7 @@ pub async fn flush(s: &mut ImapSession, store: &Db) -> Result<Vec<String>, Error
         let result = if op.kind == "destroy" && id.starts_with("draft:") {
             crate::smtp::destroy_draft(s, store, &id).await
         } else if crate::ops::EMAIL_KINDS.contains(&op.kind.as_str()) {
-            execute(s, &caps, &op).await
+            execute(s, store, &caps, &op).await
         } else {
             Err(Error::Rejected("Tidak tersedia untuk akun IMAP".into()))
         };
@@ -1138,8 +1138,141 @@ pub async fn caps(s: &mut ImapSession) -> Caps {
     }
 }
 
+/// Jejak pemindahan yang sedang dikirim. Tetap ada kalau koneksi putus di tengah jalan, supaya percobaan berikutnya
+/// mengenali email yang sudah tersalin dan tidak menyalinnya lagi.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Trail {
+    target: String,
+    /// Hanya tanpa perintah MOVE, yang menyalin dulu lalu menghapus.
+    copy: Option<Copied>,
+}
+
+/// Ciri salinan di folder tujuan: UID-nya paling kecil `next`, ukuran dan kepalanya sama dengan aslinya.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Copied {
+    validity: u32,
+    next: u32,
+    size: u32,
+    head: String,
+}
+
+pub(crate) fn trail_key(id: &str) -> String {
+    format!("imap.moving.{id}")
+}
+
+fn trail(store: &Db, id: &str) -> Result<Option<Trail>, Error> {
+    Ok(db(store).meta(&trail_key(id))?.and_then(|t| serde_json::from_str(&t).ok()))
+}
+
+/// Ukuran dan sidik kepala email di folder yang terbuka.
+async fn prints(s: &mut ImapSession, uids: &[u32]) -> Result<Vec<(u32, u32, String)>, Error> {
+    use sha2::{Digest, Sha256};
+    let got: Vec<_> = s.uid_fetch(uid_set(uids), "(UID RFC822.SIZE BODY.PEEK[HEADER])").await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+    Ok(got.iter().filter_map(|f| Some((f.uid?, f.size?, Sha256::digest(f.header()?).iter().map(|b| format!("{b:02x}")).collect()))).collect())
+}
+
+/// Ciri email yang akan disalin. None: server tidak memberi cukup keterangan.
+async fn before_copy(s: &mut ImapSession, uid: u32, target: &str) -> Result<Option<Copied>, Error> {
+    let found = async {
+        let to = s.status(target, "(UIDNEXT UIDVALIDITY)").await.map_err(imap_err)?;
+        let print = prints(s, &[uid]).await?.into_iter().find(|p| p.0 == uid);
+        Ok(to.uid_validity.zip(to.uid_next).zip(print).map(|((validity, next), (_, size, head))| Copied { validity, next, size, head }))
+    }
+    .await;
+    match found {
+        Err(Error::Rejected(_)) => Ok(None),
+        other => other,
+    }
+}
+
+/// Buka folder tujuan dan cari salinan dari percobaan sebelumnya.
+async fn copied(s: &mut ImapSession, t: &Trail) -> Result<Vec<u32>, Error> {
+    let Some(c) = &t.copy else { return Ok(Vec::new()) };
+    let found = async {
+        if s.select(&t.target).await.map_err(imap_err)?.uid_validity != Some(c.validity) {
+            return Ok(Vec::new());
+        }
+        // `n:*` selalu memuat email terakhir, walau UID-nya di bawah n.
+        let mut new: Vec<u32> = uid_search(s, &format!("UID {}:*", c.next)).await?.into_iter().filter(|u| *u >= c.next).collect();
+        new.sort_unstable();
+        let mut out = Vec::new();
+        for part in new.chunks(200) {
+            out.extend(prints(s, part).await?.into_iter().filter(|(_, size, head)| *size == c.size && *head == c.head).map(|p| p.0));
+        }
+        // Cukup satu: yang lain memang email kembar.
+        out.truncate(1);
+        Ok(out)
+    }
+    .await;
+    match found {
+        Err(Error::Rejected(_)) => Ok(Vec::new()),
+        other => other,
+    }
+}
+
+async fn open_folder(s: &mut ImapSession, folder: &str) -> Result<(), Error> {
+    s.select(folder).await.map(|_| ()).map_err(imap_err)
+}
+
+/// Pindahkan satu email dari folder yang terbuka.
+async fn transfer(s: &mut ImapSession, caps: &Caps, uid: u32, target: &str) -> Result<(), Error> {
+    if caps.mv {
+        return s.uid_mv(uid.to_string(), target).await.map_err(imap_err);
+    }
+    s.uid_copy(uid.to_string(), target).await.map_err(imap_err)?;
+    expunge_uids(s, &[uid], caps.uidplus).await
+}
+
+async fn relocate(s: &mut ImapSession, store: &Db, caps: &Caps, id: &str, uid: u32, folder: &str, target: &str) -> Result<(), Error> {
+    if target.is_empty() {
+        return Err(Error::Rejected("Pilih folder tujuan".into()));
+    }
+    // Perintah atas UID yang sudah tidak ada dijawab OK tanpa berbuat apa-apa.
+    let here = !uid_search(s, &format!("UID {uid}")).await?.is_empty();
+    let old = trail(store, id)?;
+    let copy = match &old {
+        Some(t) => copied(s, t).await?.first().copied(),
+        None => None,
+    };
+    let arrived = old.as_ref().is_some_and(|t| t.target == target);
+    if !here {
+        return match copy {
+            // Jawaban percobaan sebelumnya hilang, tetapi emailnya sudah pindah.
+            _ if arrived => Ok(()),
+            // Sudah pindah, lalu pengguna memilih folder lain.
+            Some(c) => transfer(s, caps, c, target).await,
+            None => Err(Error::Rejected("Email sudah tidak ada di folder asalnya".into())),
+        };
+    }
+    if let Some(c) = copy {
+        if arrived {
+            open_folder(s, folder).await?;
+            return expunge_uids(s, &[uid], caps.uidplus).await;
+        }
+        expunge_uids(s, &[c], caps.uidplus).await?;
+    }
+    if target == folder {
+        return Ok(());
+    }
+    if old.is_some() {
+        open_folder(s, folder).await?;
+    }
+    let copy = if caps.mv { None } else { before_copy(s, uid, target).await? };
+    let t = serde_json::to_string(&Trail { target: target.to_string(), copy }).unwrap_or_default();
+    db(store).set_meta(&trail_key(id), &t)?;
+    transfer(s, caps, uid, target).await
+}
+
 /// Jalankan satu aksi email di server. Email yang sudah tidak ada dianggap selesai.
-pub async fn execute(s: &mut ImapSession, caps: &Caps, op: &Op) -> Result<(), Error> {
+pub async fn execute(s: &mut ImapSession, store: &Db, caps: &Caps, op: &Op) -> Result<(), Error> {
+    let result = run(s, store, caps, op).await;
+    if matches!(op.kind.as_str(), "move" | "destroy") && matches!(result, Ok(()) | Err(Error::Rejected(_))) {
+        db(store).remove_meta(&trail_key(op.payload["id"].as_str().unwrap_or_default()))?;
+    }
+    result
+}
+
+async fn run(s: &mut ImapSession, store: &Db, caps: &Caps, op: &Op) -> Result<(), Error> {
     let id = op.payload["id"].as_str().unwrap_or_default();
     let on = op.payload["value"].as_bool().unwrap_or(false);
     let Some((uid, folder)) = select_for(s, id).await? else { return Ok(()) };
@@ -1165,25 +1298,19 @@ pub async fn execute(s: &mut ImapSession, caps: &Caps, op: &Op) -> Result<(), Er
             Ok(())
         }
         "move" => {
-            let target = op.payload["mailbox"].as_str().unwrap_or_default();
-            if target.is_empty() {
-                return Err(Error::Rejected("Pilih folder tujuan".into()));
-            }
-            // Perintah atas UID yang sudah tidak ada dijawab OK tanpa berbuat apa-apa.
-            if uid_search(s, &format!("UID {uid}")).await?.is_empty() {
-                return Err(Error::Rejected("Email sudah tidak ada di folder asalnya".into()));
-            }
-            if target == folder {
-                return Ok(());
-            }
-            if caps.mv {
-                s.uid_mv(uid.to_string(), target).await.map_err(imap_err)
-            } else {
-                s.uid_copy(uid.to_string(), target).await.map_err(imap_err)?;
-                expunge_uids(s, &[uid], caps.uidplus).await
-            }
+            relocate(s, store, caps, id, uid, &folder, op.payload["mailbox"].as_str().unwrap_or_default()).await
         }
-        "destroy" => expunge_uids(s, &[uid], caps.uidplus).await,
+        "destroy" => {
+            expunge_uids(s, &[uid], caps.uidplus).await?;
+            // Salinan dari pemindahan yang terputus ikut dihapus.
+            if let Some(t) = trail(store, id)? {
+                let extra = copied(s, &t).await?;
+                if !extra.is_empty() {
+                    expunge_uids(s, &extra, caps.uidplus).await?;
+                }
+            }
+            Ok(())
+        }
         other => Err(Error::Rejected(format!("Aksi tidak dikenal: {other}"))),
     }
 }
@@ -1520,6 +1647,126 @@ mod tests {
         (c.login("u", "p").await.map_err(|(e, _)| e).unwrap(), log)
     }
 
+    /// Isi server tanpa MOVE: (folder, uid, isi kepala).
+    #[derive(Default)]
+    struct Boxes {
+        mails: Vec<(String, u32, String)>,
+        marked: HashSet<(String, u32)>,
+        /// Putuskan koneksi sesudah perintah yang berawalan ini dikerjakan.
+        cut: Option<&'static str>,
+    }
+
+    impl Boxes {
+        fn next(&self, f: &str) -> u32 {
+            self.mails.iter().filter(|m| m.0 == f).map(|m| m.1).max().unwrap_or(0) + 1
+        }
+        fn answer(&mut self, at: &mut String, cmd: &str) -> String {
+            let words: Vec<&str> = cmd.split(' ').collect();
+            let plain = |w: &str| w.trim_matches('"').to_string();
+            let hit = |set: &str, u: u32, last: u32| match set.split_once(':') {
+                Some((a, _)) => u >= a.parse().unwrap() || u == last,
+                None => set.split(',').any(|x| x.parse() == Ok(u)),
+            };
+            let here: Vec<(u32, String)> = self.mails.iter().filter(|m| m.0 == *at).map(|m| (m.1, m.2.clone())).collect();
+            let last = here.iter().map(|m| m.0).max().unwrap_or(0);
+            match words[..] {
+                ["CAPABILITY"] => "* CAPABILITY IMAP4rev1 UIDPLUS\r\n".into(),
+                ["SELECT", f] => {
+                    *at = plain(f);
+                    format!("* {} EXISTS\r\n* OK [UIDVALIDITY 1] x\r\n* OK [UIDNEXT {}] x\r\n", self.mails.iter().filter(|m| m.0 == *at).count(), self.next(at))
+                }
+                ["STATUS", f, ..] => format!("* STATUS {f} (UIDNEXT {} UIDVALIDITY 1)\r\n", self.next(&plain(f))),
+                ["UID", "SEARCH", "UID", set] => {
+                    let got: Vec<String> = here.iter().filter(|m| hit(set, m.0, last)).map(|m| m.0.to_string()).collect();
+                    format!("* SEARCH {}\r\n", got.join(" "))
+                }
+                ["UID", "FETCH", set, ..] => here.iter().enumerate().filter(|(_, m)| hit(set, m.0, last))
+                    .map(|(i, (u, h))| format!("* {} FETCH (UID {u} RFC822.SIZE {} BODY[HEADER] {{{}}}\r\n{h})\r\n", i + 1, h.len() + 10, h.len())).collect(),
+                ["UID", "COPY", u, f] => {
+                    let (to, text) = (plain(f), here.iter().find(|m| m.0.to_string() == u).unwrap().1.clone());
+                    let uid = self.next(&to);
+                    self.mails.push((to, uid, text));
+                    String::new()
+                }
+                ["UID", "STORE", u, "+FLAGS.SILENT", ..] => {
+                    self.marked.insert((at.clone(), u.parse().unwrap()));
+                    String::new()
+                }
+                ["UID", "EXPUNGE", u] => {
+                    let (at, marked) = (at.clone(), &self.marked);
+                    self.mails.retain(|m| !(m.0 == at && m.1.to_string() == u && marked.contains(&(m.0.clone(), m.1))));
+                    String::new()
+                }
+                _ => String::new(),
+            }
+        }
+    }
+
+    async fn no_move(world: &std::sync::Arc<std::sync::Mutex<Boxes>>) -> ImapSession {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let (near, far) = tokio::io::duplex(1 << 16);
+        let world = world.clone();
+        tokio::spawn(async move {
+            let (mut s, mut line, mut at) = (BufReader::new(far), String::new(), String::new());
+            s.write_all(b"* OK siap\r\n").await.unwrap();
+            while s.read_line(&mut line).await.unwrap_or(0) > 0 {
+                let (tag, cmd) = line.trim_end().split_once(' ').map(|(t, c)| (t.to_string(), c.to_string())).unwrap();
+                let out = {
+                    let mut w = world.lock().unwrap();
+                    let out = w.answer(&mut at, &cmd);
+                    if w.cut.is_some_and(|c| cmd.starts_with(c)) {
+                        w.cut = None;
+                        return;
+                    }
+                    out
+                };
+                s.write_all(format!("{out}{tag} OK x\r\n").as_bytes()).await.unwrap();
+                line.clear();
+            }
+        });
+        let mut c = async_imap::Client::new(crate::mailconf::Guard::new(Box::new(near) as Box<dyn crate::mailconf::Io>));
+        c.read_response().await.unwrap();
+        c.login("u", "p").await.map_err(|(e, _)| e).unwrap()
+    }
+
+    /// Koneksi putus di tengah pemindahan pada server tanpa MOVE: emailnya tetap satu, apa pun langkah pengguna berikutnya.
+    #[tokio::test]
+    async fn pindah_yang_terputus_tidak_menggandakan_email() {
+        for cut in ["UID COPY", "UID STORE", "UID EXPUNGE"] {
+            for (next, place) in [("coba lagi", Some("Arsip")), ("folder lain", Some("Klien")), ("urungkan", Some("INBOX")), ("hapus", None)] {
+                let head = |n: &str| format!("Subject: {n}\r\nMessage-ID: <{n}@x>\r\n\r\n");
+                let world = std::sync::Arc::new(std::sync::Mutex::new(Boxes { cut: Some(cut), ..Default::default() }));
+                // Arsip sudah punya email kembar lama, dan email lain tiba sesudahnya.
+                world.lock().unwrap().mails = vec![("INBOX".into(), 5, head("a")), ("INBOX".into(), 6, head("b")), ("Arsip".into(), 9, head("a"))];
+                let mut st = Store::memory().unwrap();
+                let mail = Email { id: "i1.5.INBOX".into(), mailbox_ids: vec!["INBOX".into()], ..Default::default() };
+                st.upsert_emails(&[mail]).unwrap();
+                let push = |st: &mut Store, kind: &str, to: &str| {
+                    crate::ops::queue_email(st, kind, serde_json::json!({ "id": "i1.5.INBOX", "mailbox": to }), true).unwrap();
+                    crate::ops::release_moves(st).unwrap();
+                };
+                push(&mut st, "move", "Arsip");
+                let store: Db = std::sync::Mutex::new(st);
+                assert!(flush(&mut no_move(&world).await, &store).await.is_err());
+                world.lock().unwrap().mails.push(("Arsip".into(), 50, head("c")));
+                match next {
+                    "coba lagi" => {}
+                    "hapus" => push(&mut db(&store), "destroy", ""),
+                    _ => push(&mut db(&store), "move", place.unwrap()),
+                }
+                let problems = flush(&mut no_move(&world).await, &store).await.unwrap();
+                assert!(problems.is_empty(), "{cut}, {next}: {problems:?}");
+                let w = world.lock().unwrap();
+                let mut at: Vec<&str> = w.mails.iter().filter(|m| m.2 == head("a") && (m.0.as_str(), m.1) != ("Arsip", 9)).map(|m| m.0.as_str()).collect();
+                at.sort_unstable();
+                assert_eq!(at, place.into_iter().collect::<Vec<_>>(), "{cut}, {next}");
+                assert_eq!(w.mails.len(), 3 + place.iter().count(), "email lain tidak tersentuh: {cut}, {next}");
+                let st = db(&store);
+                assert!(st.ops().unwrap().is_empty() && st.meta(&trail_key("i1.5.INBOX")).unwrap().is_none());
+            }
+        }
+    }
+
     fn sent(log: &Log, start: &str) -> Vec<String> {
         log.lock().unwrap().iter().filter(|c| c.starts_with(start)).cloned().collect()
     }
@@ -1562,8 +1809,9 @@ mod tests {
             let st = Store::memory().unwrap();
             let id = st.push_op(kind, &payload).unwrap();
             let op = st.ops().unwrap().into_iter().find(|o| o.id == id).unwrap();
+            let st: Db = std::sync::Mutex::new(st);
             for caps in [&plain, &Caps { mv: true, uidplus: true }] {
-                assert!(matches!(execute(&mut s, caps, &op).await, Err(Error::Rejected(_))), "{kind}");
+                assert!(matches!(execute(&mut s, &st, caps, &op).await, Err(Error::Rejected(_))), "{kind}");
             }
         }
         assert!(matches!(uid_search(&mut s, "ALL").await, Err(Error::Rejected(m)) if m.contains("tidak boleh")));

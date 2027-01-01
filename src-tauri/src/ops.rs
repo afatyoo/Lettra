@@ -515,7 +515,8 @@ pub fn ready(st: &Store) -> Result<Vec<Op>, String> {
     for op in ops {
         // Diurungkan sebelum terkirim: emailnya masih di folder asalnya.
         let undone = op.kind == "move" && op.payload["sendAfter"].is_string() && before(&op).is_some_and(|m| m.mailbox_ids.len() == 1 && op.payload["mailbox"] == json!(m.mailbox_ids[0]));
-        if undone {
+        // Pemindahan yang terputus bisa sudah sampai sebagian: server yang membereskannya.
+        if undone && st.meta(&crate::imap::trail_key(op.payload["id"].as_str().unwrap_or_default()))?.is_none() {
             st.delete_op(op.id)?;
         } else if !move_held(&op) {
             out.push(op);
@@ -552,6 +553,7 @@ pub fn queue_send(st: &Store, account: &str, mut message: Outgoing) -> Result<i6
 /// sampai jendela tulis terbuka, supaya tidak hilang kalau aplikasi tertutup di antaranya.
 pub fn cancel_send(st: &Store, id: i64) -> Result<Value, String> {
     let op = st.ops()?.into_iter().find(|o| o.id == id && o.kind == "send").ok_or("Email sudah terkirim dan tidak bisa dibatalkan")?;
+    crate::store::readable(&op.payload)?;
     if op.error.is_none() {
         if held_for(&op).is_none() {
             return Err("Email sudah mulai dikirim dan tidak bisa dibatalkan".into());
@@ -595,7 +597,61 @@ pub async fn send_mdn(s: &Session, store: &Db, email_id: &str) -> Result<(), Err
     check_mdn_response(&r).map_err(Error::Rejected)
 }
 
+/// Catatan bahwa item baru sedang atau pernah dikirim: isinya, menurut id sementaranya. Tetap ada bila hasilnya tidak
+/// diketahui, jadi hapusan sesudahnya tahu bahwa itemnya mungkin sudah ada di server.
+pub(crate) fn making_key(temp: &str) -> String {
+    format!("making.{temp}")
+}
+
+/// Id sementara bila `op` membuat item baru.
+pub(crate) fn creates(op: &Op) -> Option<&str> {
+    let filled = |k: &str| op.payload[k].as_str().filter(|v| !v.is_empty());
+    filled("tempId").filter(|_| matches!(op.kind.as_str(), "contact_save" | "event_save") && filled("id").is_none())
+}
+
+pub(crate) fn making(store: &Db, op: &Op) -> Result<(), Error> {
+    Ok(match creates(op) {
+        Some(temp) => db(store).set_meta(&making_key(temp), &op.payload.to_string())?,
+        None => (),
+    })
+}
+
+/// Dipanggil setelah pengiriman. Catatannya dibuang kalau hasilnya jelas.
+pub(crate) fn made<T>(store: &Db, op: &Op, result: &Result<T, Error>) -> Result<(), Error> {
+    Ok(match creates(op) {
+        Some(temp) if matches!(result, Ok(_) | Err(Error::Rejected(_))) => db(store).remove_meta(&making_key(temp))?,
+        _ => (),
+    })
+}
+
+/// Isian hapusan untuk item baru yang mungkin sudah telanjur dibuat. None: belum pernah dikirim.
+pub(crate) fn unmake(st: &Store, save_kind: &str, temp: &str) -> Result<Option<Value>, String> {
+    let Some(sent) = st.meta(&making_key(temp))?.and_then(|v| serde_json::from_str::<Value>(&v).ok()) else { return Ok(None) };
+    Ok(Some(json!({ "id": temp, "made": sent, "notify": save_kind == "event_save" && invited(&sent) })))
+}
+
+/// Undangannya terkirim bersama pembuatannya, jadi pembatalannya juga.
+fn invited(sent: &Value) -> bool {
+    serde_json::from_value::<crate::calendar::EventInput>(sent.clone()).is_ok_and(|i| crate::calendar::notify(&i) != crate::calendar::Notify::None)
+}
+
 pub async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
+    making(store, op)?;
+    let result = run(s, store, op).await;
+    made(store, op, &result)?;
+    result
+}
+
+/// Id di server untuk item yang dihapus. None: pembuatannya ternyata tidak pernah sampai.
+async fn to_delete(s: &Session, account: &str, kind: &str, op: &Op) -> Result<Option<String>, Error> {
+    let id = op.payload["id"].as_str().unwrap_or_default();
+    if !op.payload["made"].is_object() {
+        return Ok(Some(id.to_string()));
+    }
+    crate::jmap::id_by_uid(s, kind, account, &crate::dav::uid_for(account, id)).await
+}
+
+async fn run(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
     let id = op.payload["id"].as_str().unwrap_or_default();
     match op.kind.as_str() {
         "label" => {
@@ -650,7 +706,10 @@ pub async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
         }
         "contact_delete" => {
             let account = s.account_for(crate::jmap::CONTACTS).unwrap_or(&s.account_id).to_string();
-            crate::contacts::delete(s, store, &account, id).await
+            match to_delete(s, &account, "ContactCard", op).await? {
+                Some(id) => crate::contacts::delete(s, store, &account, &id).await,
+                None => Ok(()),
+            }
         }
         "event_save" => {
             let input: crate::calendar::EventInput = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
@@ -668,7 +727,10 @@ pub async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
             if crate::occurrence::split(id).is_some() {
                 return crate::occurrence::delete(s, store, &account, id, tell).await;
             }
-            crate::calendar::delete(s, store, &account, id, tell).await
+            match to_delete(s, &account, "CalendarEvent", op).await? {
+                Some(id) => crate::calendar::delete(s, store, &account, &id, tell).await,
+                None => Ok(()),
+            }
         }
         other => Err(Error::Rejected(format!("Aksi tidak dikenal: {other}"))),
     }
@@ -705,10 +767,13 @@ pub(crate) fn after_create(store: &Db, op: &Op, id: &str) -> Result<(), Error> {
             p["before"] = serde_json::to_value(crate::contacts::parse_contact(&crate::contacts::build_create(&input, ""))).unwrap_or_default();
             ("contact_save", p)
         }
-        // Undangannya sudah terkirim bersama pembuatannya, jadi pembatalannya juga.
-        None if event => ("event_delete", json!({ "id": id, "notify": crate::calendar::notify(&read(sent)?) != crate::calendar::Notify::None })),
-        None => ("contact_delete", json!({ "id": id })),
+        None => (if event { "event_delete" } else { "contact_delete" }, json!({ "id": id, "notify": event && invited(sent) })),
     };
+    // Hapusannya sudah antre dengan id sementara: cukup diarahkan ke id aslinya.
+    if let Some(o) = st.ops()?.into_iter().find(|o| o.kind == kind && o.payload["made"].is_object() && o.payload["id"] == json!(temp)) {
+        apply_local(&mut st, kind, &p)?;
+        return Ok(st.set_op_payload(o.id, &p)?);
+    }
     apply_local(&mut st, kind, &p)?;
     st.push_op(kind, &p)?;
     Ok(())

@@ -6,7 +6,7 @@ import { KeyLookup } from "./KeyLookup";
 import { methodName } from "./Protection";
 import { Recipients, wrongAddresses, parseAddress } from "./Recipients";
 import { extractCidImages, fileSizeLabel, linkUrl, mentionsAttachment, readBase64 } from "./composeHelpers";
-import { dropDraft, dropServerCopy, newDraftId, pushDraft, saveDraft, serverIdOf, type SaveResult } from "./draftStore";
+import { draftResult, dropDraft, dropServerCopy, newDraftId, onDraftsChanged, pushDraft, saveDraft, serverIdOf, type SaveResult } from "./draftStore";
 import { scheduleLabel } from "./schedule";
 import { ScheduleMenu } from "./ScheduleMenu";
 import { TemplateMenu } from "./TemplateMenu";
@@ -103,6 +103,8 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
       identityId: fromId || null, sendAt, requestReceipt: receipt, priority, replyTo, holdSeconds: holdPicked.current ? hold : undefined, protect, missingFiles: draft.missingFiles,
     }));
   };
+  // Draft terenkripsi disegel sesaat setelah disimpan, jadi kegagalannya menyusul.
+  useEffect(() => onDraftsChanged((id) => { if (id === draftId) setStored(draftResult(backend.account, draftId)); }), [backend, draftId]);
   const holdPicked = useRef(draft.holdSeconds !== undefined);
   const readBody = () => { body.current = editor.current!.innerHTML; text.current = editor.current!.innerText ?? ""; };
   // Dipakai juga oleh kode yang selesai belakangan, jadi isian lain harus yang terbaru.

@@ -12,7 +12,7 @@ Lettra has no server of its own, no account to create, no ads, and no usage trac
 
 * Your private keys stay on this computer, sealed with a key kept in the same password store. Lettra never uploads them. If you lose them without a backup, email encrypted for them cannot be opened again.
 * An encrypted email is stored in its encrypted form and opened in memory each time you read it. The opened text is not saved and does not appear in search.
-* Drafts and emails waiting in the Outbox are saved on this computer without encryption. A draft you marked for encryption is not copied to the server.
+* Drafts and emails waiting in the Outbox are saved on this computer without encryption, except the ones you marked for encryption. Those are stored encrypted with a key in the system password store, and their drafts are not copied to the server.
 * The subject, addresses and time of an encrypted email are not encrypted. Mail servers can read them.
 * If someone you write to has no key, Lettra does not send the email instead of sending it unencrypted.
 * Lettra does not look up keys online unless you turn on "Look up recipients' OpenPGP keys at their email domain" in Settings > Encryption. It is off by default. When it is on and you encrypt an email to someone whose OpenPGP key you do not have, Lettra asks their email domain for it (Web Key Directory). That domain then knows which address you looked for and your IP address. Lettra shows you the key and its fingerprint, and only uses it after you save it.

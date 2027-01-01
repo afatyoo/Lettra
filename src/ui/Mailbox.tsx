@@ -29,7 +29,7 @@ import { AdvancedSearch } from "./AdvancedSearch";
 import { chips as searchChips, formatSearch, parseSearch } from "./searchQuery";
 import { labelDeletedText, readableTextColor } from "./labels";
 import { draftFromMailto, draftFromOutgoing } from "./drafts";
-import { dropDraft, loadDraft, newDraftId, saveDraft, type DraftInfo } from "./draftStore";
+import { draftSettled, dropDraft, loadDraft, newDraftId, saveDraft, type DraftInfo } from "./draftStore";
 import { LocalDrafts } from "./LocalDrafts";
 import { scheduleLabel } from "./schedule";
 import { planOpenEmail } from "./openEmail";
@@ -719,8 +719,9 @@ export function Mailbox({ backend: chosen, initialNotice = "", onAccount }: { ba
       }
       const lib = await libraryOf(account);
       const next = { ...draftFromOutgoing(message), account, id: newDraftId(), saved: true };
-      const kept = saveDraft(account ?? backend.account, next.id, next);
+      saveDraft(account ?? backend.account, next.id, next);
       openDraft(next, lib);
+      const kept = await draftSettled(account ?? backend.account, next.id);
       // Baris di Kotak Keluar baru dibuang kalau isinya sudah aman sebagai draft.
       if (kept === "ok") mailer(account).outbox(id, false).catch(fail);
       else setToast({ text: t("Penyimpanan penuh, jadi salinan email ini tetap di Kotak Keluar sampai Anda membuangnya.") });

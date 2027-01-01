@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { IconFilePencil } from "@tabler/icons-react";
 import { t } from "../i18n";
-import { listDrafts, onDraftsChanged, type DraftInfo } from "./draftStore";
+import { listDrafts, onDraftsChanged, openSealed, type DraftInfo } from "./draftStore";
 import { shortTime } from "./format";
 
 /** Email yang belum selesai ditulis, dari semua akun. Yang sedang terbuka di jendela tulis tidak ikut. */
@@ -28,6 +28,16 @@ export function LocalDrafts({ accounts, current, openId, collapsed, onExpand, on
     <section className="outbox" aria-label={t("Draft di komputer ini")}>
       <b>{title}</b>
       {shown.map((d) => {
+        if (d.locked) {
+          return (
+            <div key={`${d.account}|${d.id}`}>
+              <span>{t("Draft terenkripsi")}</span>
+              <small className="error">{t("Tidak bisa dibuka: kuncinya di penyimpanan kata sandi sistem tidak bisa dibaca.")}</small>
+              <button className="link" onClick={() => void openSealed()}>{t("Coba lagi")}</button>
+              <button className="link" aria-label={t("Buang draft {subject}", { subject: t("Draft terenkripsi") })} onClick={() => onDiscard(d)}>{t("Buang")}</button>
+            </div>
+          );
+        }
         const subject = d.subject.trim() || t("(tanpa subjek)");
         return (
           <div key={`${d.account}|${d.id}`}>

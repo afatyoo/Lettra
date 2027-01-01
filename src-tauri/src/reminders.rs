@@ -116,6 +116,35 @@ pub fn start_from(stored: Option<DateTime<Utc>>, now: DateTime<Utc>) -> DateTime
     }
 }
 
+/// Jendela pemeriksaan pengingat. Setelah Lettra dibuka atau komputer bangun, batas bawahnya ditahan beberapa menit:
+/// acara dan tugas yang dibuat di perangkat lain baru tiba setelah sinkron. Yang sudah muncul tidak muncul lagi.
+pub struct Window {
+    from: DateTime<Utc>,
+    seen: DateTime<Utc>,
+    hold: DateTime<Utc>,
+}
+
+const HOLD_MINUTES: i64 = 5;
+
+impl Window {
+    pub fn new(stored: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Window {
+        Window { from: catch_up_from(stored, now), seen: now, hold: now + Duration::minutes(HOLD_MINUTES) }
+    }
+
+    /// Batas bawah untuk pemeriksaan pada `now`.
+    pub fn next(&mut self, now: DateTime<Utc>) -> DateTime<Utc> {
+        if now < self.seen || now - self.seen > Duration::minutes(CATCH_UP_MINUTES) {
+            *self = Window::new(Some(self.from.max(self.seen)), now);
+        }
+        let from = self.from;
+        self.seen = now;
+        if now >= self.hold {
+            self.from = now;
+        }
+        from
+    }
+}
+
 /// Tambah kunci baru ke daftar yang sudah dimunculkan, simpan paling banyak `MAX_FIRED` yang terakhir.
 pub fn remember(mut list: Vec<String>, keys: &[String]) -> Vec<String> {
     list.extend(keys.iter().cloned());
@@ -152,6 +181,8 @@ pub struct DueTask {
     pub title: String,
     pub due: String,
     pub due_at: DateTime<Utc>,
+    /// Waktu pengingatnya seharusnya muncul.
+    pub when: DateTime<Utc>,
 }
 
 /// Kunci pengingat satu tugas. Diawali "task|" supaya tidak pernah sama dengan kunci acara.
@@ -179,7 +210,7 @@ pub fn due_tasks(
             if when <= last_check || when > now || fired.contains(&key) {
                 continue;
             }
-            out.push(DueTask { key, base: base.clone(), uid: t.uid.clone(), title: t.title.clone(), due: t.due.clone().unwrap_or_default(), due_at: at });
+            out.push(DueTask { key, base: base.clone(), uid: t.uid.clone(), title: t.title.clone(), due: t.due.clone().unwrap_or_default(), due_at: at, when });
         }
     }
     out
@@ -345,6 +376,34 @@ mod tests {
     }
 
     #[test]
+    fn jendela_ditahan_setelah_komputer_bangun() {
+        let mut w = Window::new(Some(at("2026-12-02T10:00:00Z")), at("2026-12-03T10:00:00Z"));
+        assert_eq!(w.next(at("2026-12-03T10:00:00Z")), at("2026-12-02T10:00:00Z"));
+        // Tugas dari perangkat lain yang baru tiba lewat sinkron masih terjangkau.
+        assert_eq!(w.next(at("2026-12-03T10:02:00Z")), at("2026-12-02T10:00:00Z"));
+        assert_eq!(w.next(at("2026-12-03T10:05:00Z")), at("2026-12-02T10:00:00Z"));
+        assert_eq!(w.next(at("2026-12-03T10:05:30Z")), at("2026-12-03T10:05:00Z"));
+        // Tidur tiga jam, lalu bangun.
+        assert_eq!(w.next(at("2026-12-03T13:00:00Z")), at("2026-12-03T10:05:30Z"));
+        assert_eq!(w.next(at("2026-12-03T13:01:00Z")), at("2026-12-03T10:05:30Z"));
+        // Jam komputer mundur.
+        assert_eq!(w.next(at("2026-12-03T09:00:00Z")), at("2026-12-03T08:50:00Z"));
+        // Mati lebih dari seminggu, dan akun yang belum pernah diperiksa.
+        assert_eq!(Window::new(Some(at("2026-10-01T00:00:00Z")), at("2026-12-10T00:00:00Z")).from, at("2026-12-03T00:00:00Z"));
+        assert_eq!(Window::new(None, at("2026-12-10T10:00:00Z")).from, at("2026-12-10T09:50:00Z"));
+    }
+
+    #[test]
+    fn pengingat_tugas_yang_terlewat_berjam_jam_tetap_muncul() {
+        let now = at("2026-12-03T09:00:00Z");
+        let mut w = Window::new(Some(at("2026-12-02T12:00:00Z")), now);
+        let mut done = tugas("t2", "2026-12-03T10:00:00", Some(0));
+        done.status = "done".into();
+        let due = due_tasks(&[tugas("t1", "2026-12-03T10:00:00", Some(0)), done], w.next(now), now, &HashSet::new(), &HashMap::new());
+        assert_eq!(due.iter().map(|d| (d.uid.as_str(), d.when)).collect::<Vec<_>>(), [("t1", at("2026-12-03T03:00:00Z"))]);
+    }
+
+    #[test]
     fn ingat_hanya_500_terakhir() {
         let lama: Vec<String> = (0..499).map(|n| n.to_string()).collect();
         let baru = remember(lama, &["x".into(), "y".into()]);
@@ -408,7 +467,7 @@ mod tests {
         let _g = crate::lang::TEST_LOCK.lock().unwrap();
         crate::lang::set("id");
         let z = chrono::FixedOffset::east_opt(7 * 3600).unwrap();
-        let mk = |due: &str, at_: &str| DueTask { key: String::new(), base: String::new(), uid: "u".into(), title: "x".into(), due: due.into(), due_at: at(at_) };
+        let mk = |due: &str, at_: &str| DueTask { key: String::new(), base: String::new(), uid: "u".into(), title: "x".into(), due: due.into(), due_at: at(at_), when: at(at_) };
         let now = at("2026-12-03T01:00:00Z");
         assert_eq!(task_body_in(&mk("2026-12-03T16:00:00", "2026-12-03T09:00:00Z"), now, &z), "Tenggat 16:00");
         assert_eq!(task_body_in(&mk("2026-12-04T16:00:00", "2026-12-04T09:00:00Z"), now, &z), "Tenggat 04/12 16:00");

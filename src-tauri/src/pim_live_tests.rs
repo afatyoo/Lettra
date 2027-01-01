@@ -555,18 +555,18 @@ async fn folder_berubah() {
     let id = a.db.lock().unwrap().emails_in(&folder, 100).unwrap().into_iter().find(|m| m.subject == "Email 1").unwrap().id;
     let caps = crate::imap::caps(&mut o).await;
     let op = |kind: &str| Op { id: 0, kind: kind.into(), payload: serde_json::json!({ "id": id, "value": true }), error: None };
-    crate::imap::execute(&mut o, &caps, &op("seen")).await.unwrap();
+    crate::imap::execute(&mut o, &std::sync::Mutex::new(crate::store::Store::memory().unwrap()), &caps, &op("seen")).await.unwrap();
     let fresh = sync().await;
     assert!(fresh.is_empty(), "perubahan flag bukan email baru: {:?}", fresh.iter().map(|m| (&m.id, &m.subject)).collect::<Vec<_>>());
     assert_eq!(subjects(), [row(1, false), row(2, true)]);
-    crate::imap::execute(&mut o, &caps, &op("destroy")).await.unwrap();
+    crate::imap::execute(&mut o, &std::sync::Mutex::new(crate::store::Store::memory().unwrap()), &caps, &op("destroy")).await.unwrap();
     sync().await;
     assert_eq!(subjects(), [row(2, true)]);
 
     // Folder dikosongkan: email berikutnya tetap email baru, bukan sinkron pertama.
     let id = a.db.lock().unwrap().emails_in(&folder, 100).unwrap()[0].id.clone();
     let op = Op { id: 0, kind: "destroy".into(), payload: serde_json::json!({ "id": id, "value": true }), error: None };
-    crate::imap::execute(&mut o, &caps, &op).await.unwrap();
+    crate::imap::execute(&mut o, &std::sync::Mutex::new(crate::store::Store::memory().unwrap()), &caps, &op).await.unwrap();
     assert!(sync().await.is_empty());
     assert!(subjects().is_empty());
     o.append(&folder, None, None, mail(3)).await.unwrap();
@@ -2584,7 +2584,7 @@ async fn pim_live_item_baru_tidak_ganda_ews() {
         let op = a.db.lock().unwrap().ops().unwrap().into_iter().find(|o| o.id == id).unwrap();
         crate::ews_pim::execute(&e, &a.db, &op).await.unwrap();
         // Seolah-olah jawabannya tidak pernah sampai.
-        a.db.lock().unwrap().set_meta(&format!("ews.making.{}", op.payload["tempId"].as_str().unwrap()), &op.payload.to_string()).unwrap();
+        a.db.lock().unwrap().set_meta(&format!("making.{}", op.payload["tempId"].as_str().unwrap()), &op.payload.to_string()).unwrap();
         crate::ews_pim::execute(&e, &a.db, &op).await.unwrap();
         a.db.lock().unwrap().delete_op(id).unwrap();
         let body = format!(r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>AllProperties</t:BaseShape></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="500" Offset="0" BasePoint="Beginning"/><m:ParentFolderIds><t:DistinguishedFolderId Id="{folder}"/></m:ParentFolderIds></m:FindItem>"#);

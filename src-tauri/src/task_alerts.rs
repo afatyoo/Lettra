@@ -111,6 +111,22 @@ fn snooze(a: &Active, base: &str, now: DateTime<Utc>) {
     let _ = a.db.lock().unwrap_or_else(|p| p.into_inner()).set_meta(reminders::SNOOZE_KEY, &serde_json::to_string(&map.iter().map(|(k, v)| (k.clone(), v.to_rfc3339())).collect::<HashMap<_, _>>()).unwrap_or_default());
 }
 
+/// Setelah komputer lama mati, pengingat yang terlewat bisa banyak: lebih dari tiga cukup satu notifikasi.
+fn split_late(due: Vec<DueTask>, now: DateTime<Utc>) -> (Vec<DueTask>, Vec<DueTask>) {
+    let (late, fresh): (Vec<_>, Vec<_>) = due.into_iter().partition(|d| d.when < now - Duration::minutes(reminders::CATCH_UP_MINUTES));
+    if late.len() > 3 { (late, fresh) } else { (Vec::new(), [late, fresh].concat()) }
+}
+
+fn missed(late: &[DueTask]) -> (String, String) {
+    let n = late.len();
+    let title = if crate::lang::is_english() { format!("{n} tasks passed their reminder") } else { format!("{n} tugas melewati pengingatnya") };
+    let mut names = late.iter().take(3).map(|d| d.title.as_str()).collect::<Vec<_>>().join("\n");
+    if n > 3 {
+        names.push_str(&format!("\n{} {}", crate::lang::tr("dan lainnya:", "and more:"), n - 3));
+    }
+    (title, names)
+}
+
 /// Satu putaran pengingat tugas, memakai daftar "sudah dimunculkan" yang sama dengan acara.
 pub fn check(app: &AppHandle, a: &Active, last_check: DateTime<Utc>, now: DateTime<Utc>) {
     let Ok(tasks) = crate::pim_sync::tasks(a) else { return };
@@ -131,6 +147,12 @@ pub fn check(app: &AppHandle, a: &Active, last_check: DateTime<Utc>, now: DateTi
         return;
     }
     let many = crate::commands::account_count(app) > 1;
+    let (late, due) = split_late(due, now);
+    if !late.is_empty() {
+        let (title, body) = missed(&late);
+        let title = if many { format!("{} · {title}", a.account.email) } else { title };
+        crate::desktop::notify(app, &title, &body, None);
+    }
     for d in due {
         let title = if many { format!("{} · {}", a.account.email, d.title) } else { d.title.clone() };
         show(app, &a.account.email, &d, &title, &reminders::task_body(&d, now));
@@ -140,6 +162,17 @@ pub fn check(app: &AppHandle, a: &Active, last_check: DateTime<Utc>, now: DateTi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn banyak_pengingat_terlewat_jadi_satu_notifikasi() {
+        let now = Utc::now();
+        let mk = |n: i64, ago: i64| DueTask { key: String::new(), base: String::new(), uid: n.to_string(), title: format!("T{n}"), due: String::new(), due_at: now, when: now - Duration::minutes(ago) };
+        let (late, due) = split_late((0..3).map(|n| mk(n, 300)).chain([mk(9, 1)]).collect(), now);
+        assert_eq!((late.len(), due.len()), (0, 4));
+        let (late, due) = split_late((0..5).map(|n| mk(n, 300)).chain([mk(9, 1)]).collect(), now);
+        assert_eq!((late.len(), due.len()), (5, 1));
+        assert!(missed(&late).1.starts_with("T0\nT1\nT2\n"));
+    }
 
     #[test]
     fn aksi_notifikasi_dikenali() {

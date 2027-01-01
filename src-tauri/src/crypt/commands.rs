@@ -8,6 +8,17 @@ use tauri_plugin_opener::OpenerExt;
 
 const MAX_FILE: usize = 5 * 1024 * 1024;
 
+/// Draft email terenkripsi disimpan di jendela aplikasi dalam keadaan disegel.
+#[tauri::command(async)]
+pub fn draft_seal(text: String) -> Result<String, String> {
+    ring::global()?.seal_text("draft", &text)
+}
+
+#[tauri::command(async)]
+pub fn draft_open(sealed: String) -> Result<String, String> {
+    ring::global()?.open_text("draft", &sealed)
+}
+
 #[tauri::command(async)]
 pub fn crypt_keys() -> Result<Vec<KeyInfo>, String> {
     ring::global()?.list()

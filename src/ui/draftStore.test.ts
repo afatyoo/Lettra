@@ -1,6 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import type { Backend } from "../data/backend";
-import { dropDraft, listDrafts, loadDraft, pushDraft, saveDraft, serverIdOf } from "./draftStore";
+import { draftResult, draftSettled, dropDraft, listDrafts, loadDraft, openSealed, pushDraft, saveDraft, serverIdOf, setVault } from "./draftStore";
 
 const A = "uji@lettra.test";
 const kosong = { to: "", cc: "", subject: "", html: "", inReplyTo: null };
@@ -135,5 +135,95 @@ describe("lampiran yang tidak muat", () => {
     expect(lagi.missingFiles).toEqual(["besar.pdf"]);
     saveDraft(A, "m", { ...lagi, files: [berkas(10)] });
     expect(loadDraft(A, "m")!.missingFiles).toBeUndefined();
+  });
+});
+
+describe("draft email terenkripsi", () => {
+  const protect = { method: "pgp" as const, sign: true, encrypt: true };
+  const rahasia = { ...kosong, to: "budi@x.test", subject: "Rahasia", html: "<p>Rahasia isi</p>", protect, files: [{ ...berkas(4), name: "Rahasia.pdf" }] };
+  const kunci = { seal: async (t: string) => btoa(unescape(encodeURIComponent(t))).split("").reverse().join(""), open: async (s: string) => decodeURIComponent(escape(atob(s.split("").reverse().join("")))) };
+  const isiDisk = () => Array.from({ length: localStorage.length }, (_, i) => localStorage.getItem(localStorage.key(i)!)).join("\n");
+  const terbaca = () => /Rahasia|budi/.test(isiDisk());
+  /** Lettra dibuka lagi: hanya localStorage yang tersisa. */
+  const bukaLagi = async (v = kunci) => {
+    vi.resetModules();
+    const baru = await import("./draftStore");
+    await baru.setVault(v);
+    return baru;
+  };
+  beforeEach(() => setVault(kunci));
+  afterEach(() => setVault(null));
+
+  it("tersimpan tersegel, dan utuh setelah Lettra dibuka lagi", async () => {
+    saveDraft(A, "e", rahasia);
+    saveDraft(A, "e", { ...rahasia, html: "<p>Rahasia lagi</p>" });
+    expect(loadDraft(A, "e")!.html).toBe("<p>Rahasia lagi</p>");
+    expect(await draftSettled(A, "e")).toBe("ok");
+    expect(terbaca()).toBe(false);
+    const baru = await bukaLagi();
+    expect(baru.listDrafts([A])).toMatchObject([{ id: "e", subject: "Rahasia", to: "budi@x.test" }]);
+    expect(baru.loadDraft(A, "e")).toMatchObject({ html: "<p>Rahasia lagi</p>", files: rahasia.files, protect });
+  });
+
+  it("menyalakan enkripsi menimpa salinan yang terbuka, mematikannya mengembalikan", async () => {
+    saveDraft(A, "e", { ...rahasia, protect: undefined });
+    expect(terbaca()).toBe(true);
+    saveDraft(A, "e", rahasia);
+    await draftSettled(A, "e");
+    expect(terbaca()).toBe(false);
+    saveDraft(A, "e", rahasia);
+    saveDraft(A, "e", { ...rahasia, protect: undefined });
+    await draftSettled(A, "e");
+    const baru = await bukaLagi();
+    expect(baru.loadDraft(A, "e")).toMatchObject({ subject: "Rahasia", files: rahasia.files });
+    expect(isiDisk()).not.toContain("sealed:");
+  });
+
+  it("draft terbuka dari versi lama disegel saat Lettra dibuka", async () => {
+    await setVault(null);
+    saveDraft(A, "e", rahasia);
+    expect(terbaca()).toBe(true);
+    const baru = await bukaLagi();
+    await baru.draftSettled(A, "e");
+    expect(terbaca()).toBe(false);
+    expect(baru.loadDraft(A, "e")!.files).toEqual(rahasia.files);
+  });
+
+  it("kunci tidak bisa dipakai: pengguna diberi tahu dan tidak ada yang tertinggal terbuka", async () => {
+    saveDraft(A, "e", { ...rahasia, protect: undefined });
+    await setVault({ ...kunci, seal: () => Promise.reject("terkunci") });
+    saveDraft(A, "e", rahasia);
+    expect(await draftSettled(A, "e")).toBe("memory");
+    expect(draftResult(A, "e")).toBe("memory");
+    expect(terbaca()).toBe(false);
+    expect(listDrafts([A])).toMatchObject([{ subject: "Rahasia", unsaved: true }]);
+  });
+
+  it("draft yang tidak bisa dibuka tetap terlihat dan bisa dicoba lagi", async () => {
+    saveDraft(A, "e", rahasia);
+    await draftSettled(A, "e");
+    const pintu = { ...kunci, open: vi.fn().mockRejectedValueOnce("ditolak").mockImplementation(kunci.open) };
+    const baru = await bukaLagi(pintu);
+    expect(baru.listDrafts([A])).toMatchObject([{ id: "e", locked: true }]);
+    await baru.openSealed();
+    expect(baru.listDrafts([A])).toMatchObject([{ id: "e", subject: "Rahasia" }]);
+  });
+
+  it("dibuang selama disegel tidak muncul lagi", async () => {
+    saveDraft(A, "e", rahasia);
+    dropDraft(server([]), "e");
+    await draftSettled(A, "e");
+    await openSealed();
+    expect(localStorage.length).toBe(0);
+    expect(listDrafts([A])).toEqual([]);
+  });
+
+  it("penyimpanan penuh: tulisannya didahulukan", async () => {
+    penuh(900);
+    saveDraft(A, "e", { ...rahasia, files: [berkas(600)] });
+    expect(await draftSettled(A, "e")).toBe("noFiles");
+    expect(loadDraft(A, "e")!.files).toEqual([berkas(600)]);
+    const baru = await bukaLagi();
+    expect(baru.loadDraft(A, "e")).toMatchObject({ subject: "Rahasia", missingFiles: ["besar.pdf"] });
   });
 });

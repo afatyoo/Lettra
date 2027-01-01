@@ -115,6 +115,9 @@ pub struct Ring {
     write: Mutex<()>,
 }
 
+/// Isi email terenkripsi yang disegel tidak bisa dibuka: kuncinya ditolak, hilang, atau isinya rusak.
+pub const UNREADABLE: &str = "Email terenkripsi ini tidak bisa dibuka karena kuncinya di penyimpanan kata sandi sistem tidak bisa dibaca.";
+
 static RING: OnceLock<Ring> = OnceLock::new();
 
 /// Dipanggil sekali saat aplikasi mulai.
@@ -123,6 +126,9 @@ pub fn init(dir: &Path) {
 }
 
 pub fn global() -> Result<&'static Ring, String> {
+    #[cfg(test)]
+    return Ok(RING.get_or_init(|| Ring::for_test(&std::env::temp_dir().join(format!("lettra-uji-{}", std::process::id())))));
+    #[cfg(not(test))]
     RING.get().ok_or_else(|| "Penyimpanan kunci belum siap".into())
 }
 
@@ -213,14 +219,29 @@ impl Ring {
         Ok(STANDARD.encode([&nonce[..], &body].concat()))
     }
 
+    /// Segel isi email terenkripsi yang harus menunggu di komputer ini. `what` membedakan kegunaannya.
+    pub fn seal_text(&self, what: &str, text: &str) -> Result<String, String> {
+        let first = !self.load()?.iter().any(|e| e.secret.is_some());
+        self.seal(what, text.as_bytes(), first)
+    }
+
+    pub fn open_text(&self, what: &str, sealed: &str) -> Result<String, String> {
+        let raw = self.unseal(what, sealed, UNREADABLE)?;
+        String::from_utf8(raw.to_vec()).map_err(|_| UNREADABLE.into())
+    }
+
     fn open(&self, e: &Entry) -> Result<Zeroizing<Vec<u8>>, String> {
-        let broken = || "Kunci pribadi Anda tidak bisa dibuka. Impor lagi kunci dari cadangan.".to_string();
-        let mut raw = Zeroizing::new(STANDARD.decode(e.secret.as_deref().unwrap_or_default()).map_err(|_| broken())?);
+        self.unseal(&e.id, e.secret.as_deref().unwrap_or_default(), "Kunci pribadi Anda tidak bisa dibuka. Impor lagi kunci dari cadangan.")
+    }
+
+    fn unseal(&self, id: &str, sealed: &str, problem: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+        let broken = || problem.to_string();
+        let mut raw = Zeroizing::new(STANDARD.decode(sealed).map_err(|_| broken())?);
         if raw.len() < 28 {
             return Err(broken());
         }
         let nonce = aead::Nonce::try_assume_unique_for_key(&raw[..12]).map_err(|_| broken())?;
-        let plain = self.cipher(false)?.open_in_place(nonce, aead::Aad::from(e.id.as_bytes()), &mut raw[12..]).map_err(|_| broken())?;
+        let plain = self.cipher(false)?.open_in_place(nonce, aead::Aad::from(id.as_bytes()), &mut raw[12..]).map_err(|_| broken())?;
         Ok(Zeroizing::new(plain.to_vec()))
     }
 

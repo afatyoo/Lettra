@@ -249,6 +249,43 @@ async fn hapus_selama_item_baru_dikirim_tidak_hidup_lagi() {
     }
 }
 
+/// Dihapus setelah jawaban pembuatannya hilang, sebelum sempat dicoba lagi.
+#[tokio::test]
+async fn hapus_setelah_jawaban_hilang_tidak_hidup_lagi() {
+    for (save, delete, kind) in [("event_save", "event_delete", "CalendarEvent"), ("contact_save", "contact_delete", "ContactCard")] {
+        for during in [false, true] {
+            let f = fake("hilanghapus@uji.test").await;
+            let v = if save == "event_save" { new_event() } else { json!({ "name": "Budi", "emails": [{ "value": "budi@uji.test" }] }) };
+            let id = queue_save(&f.a, save, v).unwrap();
+            f.lose(&format!("{kind}/set"));
+            let a = f.a.clone();
+            let remove = move || queue_delete(&a, save, delete, json!({ "id": id, "notify": false })).unwrap();
+            if during {
+                *f.during.lock().unwrap() = Some(Box::new(remove));
+                assert!(f.flush().await.is_err());
+            } else {
+                assert!(f.flush().await.is_err());
+                remove();
+            }
+            assert_eq!(f.all(kind).len(), 1);
+            f.flush().await.unwrap();
+            assert!(f.all(kind).is_empty(), "{kind}, selama dikirim: {during}");
+            let st = f.a.db.lock().unwrap();
+            assert!(st.ops().unwrap().is_empty() && st.events().unwrap().is_empty() && st.contacts(None).unwrap().is_empty());
+            // Undangan sudah terkirim, jadi pembatalannya juga.
+            assert_eq!(f.world.lock().unwrap().sent.last().unwrap()["sendSchedulingMessages"] == true, save == "event_save");
+        }
+    }
+}
+
+#[tokio::test]
+async fn hapus_item_yang_belum_pernah_dikirim_tidak_menghubungi_server() {
+    let f = fake("belum@uji.test").await;
+    let id = queue_save(&f.a, "event_save", new_event()).unwrap();
+    queue_delete(&f.a, "event_save", "event_delete", json!({ "id": id, "notify": true })).unwrap();
+    assert!(f.a.db.lock().unwrap().ops().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn suntingan_selama_kontak_baru_dikirim_tidak_hilang() {
     let f = fake("selakontak@uji.test").await;
@@ -492,11 +529,11 @@ async fn exchange_suntingan_dan_hapusan_selama_acara_baru_dikirim_tidak_hilang()
 /// Exchange membuat itemnya, tetapi jawabannya tidak sampai. Percobaan berikutnya mengenalinya, termasuk bila sudah disunting.
 #[tokio::test]
 async fn exchange_item_baru_tidak_ganda_bila_jawaban_hilang() {
-    for (kind, edit) in [("event_save", false), ("event_save", true), ("contact_save", false)] {
+    for (kind, edit, remove) in [("event_save", false, false), ("event_save", true, false), ("contact_save", false, false), ("event_save", false, true), ("contact_save", false, true)] {
         let mark: Arc<Mutex<Option<String>>> = Default::default();
         let m2 = mark.clone();
         let (base, log) = http(move |_, body| {
-            let name = ["CreateItem", "UpdateItem", "FindItem", "GetItem"].into_iter().find(|n| body.contains(&format!("<m:{n}"))).unwrap_or("Lain");
+            let name = ["CreateItem", "UpdateItem", "DeleteItem", "FindItem", "GetItem"].into_iter().find(|n| body.contains(&format!("<m:{n}"))).unwrap_or("Lain");
             let value = |x: &str| x.split("<t:Value>").nth(1).and_then(|x| x.split('<').next()).map(str::to_string);
             if name == "CreateItem" {
                 *m2.lock().unwrap() = value(body);
@@ -520,13 +557,73 @@ async fn exchange_item_baru_tidak_ganda_bila_jawaban_hilang() {
             v["title"] = json!("Diganti");
             queue_save(&a, kind, v).unwrap();
         }
+        if remove {
+            let delete = if kind == "event_save" { "event_delete" } else { "contact_delete" };
+            queue_delete(&a, kind, delete, json!({ "id": id, "notify": false })).unwrap();
+        }
         for _ in 0..2 {
             assert_eq!(crate::ews::flush(&ews, &a.db).await.unwrap(), Vec::<String>::new());
         }
         let log = log.lock().unwrap();
         assert_eq!(log.iter().filter(|l| l.contains("<m:CreateItem")).count(), 1, "{kind} dibuat dua kali");
         assert_eq!(log.iter().any(|l| l.contains("<m:UpdateItem") && l.contains("Diganti")), edit);
+        assert_eq!(log.iter().any(|l| l.contains("<m:DeleteItem") && l.contains("X1")), remove, "{kind}");
         assert!(a.db.lock().unwrap().ops().unwrap().is_empty());
+    }
+}
+
+/// CalDAV dan CardDAV: berkasnya sampai, jawabannya hilang, lalu itemnya dihapus.
+#[tokio::test]
+async fn dav_hapus_setelah_jawaban_hilang_tidak_hidup_lagi() {
+    for (save, delete) in [("event_save", "event_delete"), ("contact_save", "contact_delete")] {
+        for during in [false, true] {
+            let files: Arc<Mutex<std::collections::HashMap<String, String>>> = Default::default();
+            let hook: Arc<Mutex<Option<Hook>>> = Default::default();
+            let (f2, h2, lost) = (files.clone(), hook.clone(), Mutex::new(!during));
+            let (base, _) = http(move |path, body| {
+                if let Some(p) = path.strip_prefix("DELETE ") {
+                    return (if f2.lock().unwrap().remove(p).is_some() { 204 } else { 404 }, String::new());
+                }
+                if body.is_empty() {
+                    return f2.lock().unwrap().get(path).map_or((404, String::new()), |t| (200, t.clone()));
+                }
+                f2.lock().unwrap().insert(path.into(), body.into());
+                if let Some(h) = h2.lock().unwrap().take() {
+                    h();
+                }
+                (if std::mem::take(&mut *lost.lock().unwrap()) { 503 } else { 201 }, String::new())
+            })
+            .await;
+            let dir = tempfile::tempdir().unwrap();
+            let a = for_test(dir.path(), Account { email: "davhapus@uji.test".into(), server: base.parse().unwrap(), mail: Some(mail_conf(&base, false)) }, "x");
+            {
+                let mut st = a.db.lock().unwrap();
+                st.set_meta(crate::dav::WRITE_BOOK, "/b/").unwrap();
+                st.replace_calendars(&[crate::calendar::Calendar { id: "/c/".into(), name: "K".into(), color: None, is_default: true, is_visible: true, can_write: true }]).unwrap();
+            }
+            let st: crate::dav::DavState = serde_json::from_value(json!({ "calendar": format!("{base}/"), "contacts": format!("{base}/"), "url": null, "username": null, "hosts": [] })).unwrap();
+            let mut v = if save == "event_save" { new_event() } else { json!({ "name": "Budi", "emails": [{ "value": "budi@uji.test" }] }) };
+            if save == "event_save" {
+                v["calendarId"] = json!("/c/");
+                v["attendees"] = json!([]);
+            }
+            let id = queue_save(&a, save, v).unwrap();
+            let a2 = a.clone();
+            let remove = move || queue_delete(&a2, save, delete, json!({ "id": id, "notify": false })).unwrap();
+            let flush = async || if save == "event_save" { crate::dav_events::flush(&a, &st).await } else { crate::dav::flush(&a, &st).await };
+            if during {
+                *hook.lock().unwrap() = Some(Box::new(remove));
+                flush().await.unwrap();
+            } else {
+                assert!(flush().await.is_err());
+                remove();
+            }
+            assert_eq!(files.lock().unwrap().len(), 1);
+            assert!(flush().await.unwrap().0.is_empty());
+            assert!(files.lock().unwrap().is_empty(), "{save}, selama dikirim: {during}");
+            let db = a.db.lock().unwrap();
+            assert!(db.ops().unwrap().is_empty() && db.events().unwrap().is_empty() && db.contacts(None).unwrap().is_empty(), "{save}, {during}");
+        }
     }
 }
 

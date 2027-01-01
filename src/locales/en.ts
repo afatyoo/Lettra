@@ -164,6 +164,8 @@ export const en: Record<string, string> = {
   "Cetak": "Print",
   "Ciutkan sidebar": "Collapse sidebar",
   "Coba lagi": "Try again",
+  "Draft terenkripsi": "Encrypted draft",
+  "Tidak bisa dibuka: kuncinya di penyimpanan kata sandi sistem tidak bisa dibaca.": "Cannot be opened: its key in the system password store cannot be read.",
   "Cocokkan": "Match",
   "Daftar": "List",
   "Daftar email": "Email list",

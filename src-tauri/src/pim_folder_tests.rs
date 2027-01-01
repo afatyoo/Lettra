@@ -181,7 +181,10 @@ pub(crate) async fn http(reply: impl Fn(&str, &str) -> (u16, String) + Send + Sy
                 let mut body = vec![0; len];
                 s.read_exact(&mut body).await.unwrap();
                 let body = String::from_utf8_lossy(&body).to_string();
-                let path = first.split(' ').nth(1).unwrap_or("").to_string();
+                let mut path = first.split(' ').nth(1).unwrap_or("").to_string();
+                if first.starts_with("DELETE") {
+                    path = format!("DELETE {path}");
+                }
                 log.lock().unwrap().push(format!("{path} {body}"));
                 let (code, out) = reply(&path, &body);
                 let head = format!("HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", out.len());

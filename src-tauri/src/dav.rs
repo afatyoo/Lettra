@@ -27,7 +27,7 @@ const CONTACTS_READ_ONLY: &str = "Buku alamat di server ini hanya bisa dibaca";
 pub(crate) const VCARD: &str = "text/vcard";
 pub(crate) const ICS: &str = "text/calendar";
 /// Buku alamat untuk kontak baru; kosong bila tidak ada yang boleh ditulis.
-const WRITE_BOOK: &str = "dav.book";
+pub(crate) const WRITE_BOOK: &str = "dav.book";
 
 /// Hasil pencarian dan pilihan pengguna, disimpan di cache akun.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -579,6 +579,14 @@ pub(crate) async fn erase(dav: &Dav, url: &Url, kind: &str, headers: &[(&str, &s
     }
 }
 
+/// UID dan alamat berkas untuk kontak baru.
+fn new_contact(a: &Active, temp: &str) -> Result<(String, String), Error> {
+    let book = db(a).meta(WRITE_BOOK)?.filter(|b| !b.is_empty()).ok_or_else(|| Error::Rejected(CONTACTS_READ_ONLY.into()))?;
+    let uid = new_uid(a, temp);
+    let path = format!("{}/{uid}.vcf", book.trim_end_matches('/'));
+    Ok((uid, path))
+}
+
 /// Simpan satu kontak; hasilnya path dan isi yang sekarang ada di server.
 async fn save_contact(a: &Active, dav: &Dav, base: &Url, p: &serde_json::Value) -> Result<(String, String), Error> {
     let input: ContactInput = serde_json::from_value(p.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
@@ -587,9 +595,7 @@ async fn save_contact(a: &Active, dav: &Dav, base: &Url, p: &serde_json::Value) 
     let path = match input.id.as_deref().filter(|i| !i.is_empty()) {
         Some(id) => id.to_string(),
         None => {
-            let book = db(a).meta(WRITE_BOOK)?.filter(|b| !b.is_empty()).ok_or_else(|| Error::Rejected(CONTACTS_READ_ONLY.into()))?;
-            let uid = new_uid(a, p["tempId"].as_str().unwrap_or_default());
-            let path = format!("{}/{uid}.vcf", book.trim_end_matches('/'));
+            let (uid, path) = new_contact(a, p["tempId"].as_str().unwrap_or_default())?;
             let text = match p["raw"].as_str() {
                 Some(raw) => crate::vcard::with_uid(raw, &uid),
                 None => crate::vcard::create(&input, &uid),
@@ -633,7 +639,7 @@ pub(crate) async fn gather(dav: &Dav, main: &Url, others: &[Url]) -> Result<Stri
 }
 
 /// Kirim perubahan kontak yang menunggu, berurutan. Mengembalikan pesan untuk yang ditolak dan jumlah yang diproses.
-async fn flush(a: &Active, st: &DavState) -> Result<(Vec<String>, usize), Error> {
+pub(crate) async fn flush(a: &Active, st: &DavState) -> Result<(Vec<String>, usize), Error> {
     let queued: Vec<_> = db(a).ops()?.into_iter().filter(|o| o.kind.starts_with("contact_")).collect();
     if queued.is_empty() {
         return Ok((Vec::new(), 0));
@@ -644,10 +650,14 @@ async fn flush(a: &Active, st: &DavState) -> Result<(Vec<String>, usize), Error>
     let mut problems = Vec::new();
     let total = queued.len();
     for op in queued {
+        crate::ops::making(&a.db, &op)?;
         let result = async {
             let at = |path: &str| base.join(path).map_err(|_| Error::Rejected("Alamat server tidak valid".into()));
             if op.kind == "contact_delete" {
-                erase(&dav, &at(op.payload["id"].as_str().unwrap_or_default())?, VCARD, &[]).await?;
+                let id = op.payload["id"].as_str().unwrap_or_default();
+                // Dihapus sebelum jelas apakah pembuatannya sampai.
+                let path = if op.payload["made"].is_object() { new_contact(a, id)?.1 } else { id.to_string() };
+                erase(&dav, &at(&path)?, VCARD, &[]).await?;
                 return Ok(None);
             }
             let saved = save_contact(a, &dav, &base, &op.payload).await?;
@@ -660,6 +670,7 @@ async fn flush(a: &Active, st: &DavState) -> Result<(Vec<String>, usize), Error>
             Ok(Some(saved))
         }
         .await;
+        crate::ops::made(&a.db, &op, &result)?;
         match result {
             Ok(saved) => {
                 let mut s = db(a);
@@ -688,7 +699,10 @@ async fn flush(a: &Active, st: &DavState) -> Result<(Vec<String>, usize), Error>
                         s.set_op_payload(op.id, &p)?;
                         continue;
                     }
-                    s.upsert_contacts(&[c])?;
+                    // Dihapus selama pengiriman: hapusannya sudah antre.
+                    if s.ops()?.iter().any(|o| o.id == op.id) {
+                        s.upsert_contacts(&[c])?;
+                    }
                 }
                 s.delete_op(op.id)?;
             }
