@@ -71,8 +71,8 @@ fn addresses(v: &Value) -> String {
     v.as_array().into_iter().flatten().map(|a| {
         let email = text(&a["email"]);
         match a["name"].as_str().filter(|n| !n.is_empty()) {
-            // Koma di nama dibuang supaya daftar alamat tetap bisa dipisah.
-            Some(n) => format!("{} <{email}>", n.replace([',', '<', '>'], " ")),
+            // Koma dan titik koma di nama dibuang supaya daftar alamat tetap bisa dipisah.
+            Some(n) => format!("{} <{email}>", n.replace([',', ';', '<', '>'], " ")),
             None => email,
         }
     }).collect::<Vec<_>>().join(", ")
@@ -406,6 +406,12 @@ mod tests {
         keep_older(&mut st, "in", &[]).unwrap();
         assert_eq!(loaded_since(&st, "in").unwrap().as_deref(), Some("2026-10-01T00:00:00Z"));
         assert!(st.email("b").unwrap().is_some());
+    }
+
+    #[test]
+    fn titik_koma_di_nama_tidak_memecah_daftar_alamat() {
+        let list = addresses(&json!([{ "name": "Budi; PT Maju", "email": "budi@x.test" }, { "name": "Doe, John", "email": "john@x.test" }]));
+        assert_eq!(crate::ops::parse_addresses(&list).unwrap().len(), 2, "{list}");
     }
 
     #[test]
