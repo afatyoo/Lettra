@@ -126,7 +126,10 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   const [newFolder, setNewFolder] = useState("");
   const [folderError, setFolderError] = useState("");
   const [selection, setSelection] = useState<Selection>(clearSelection());
-  const [toast, setToast] = useState<{ text: string; undo?: () => void } | null>(null);
+  const [toast, setToastState] = useState<{ text: string; undo?: () => void; seq: number } | null>(null);
+  const toastSeq = useRef(0);
+  /** Nomor urutnya jadi kunci, supaya pesan yang sama dari tindakan baru mendapat waktu penuh lagi. */
+  const setToast = (next: { text: string; undo?: () => void } | null) => setToastState(next && { ...next, seq: ++toastSeq.current });
   // Email yang masih bisa dibatalkan pengirimannya.
   const [held, setHeld] = useState<{ id: number; subject: string; until: number; account?: string }[]>([]);
   const draftRef = useRef(draft);
@@ -193,10 +196,13 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   const viewRef = useRef(view);
   viewRef.current = view;
 
+  const asked = useRef(0);
   const reload = useCallback(() => {
     const v = viewRef.current;
+    const seq = ++asked.current;
     Promise.all([backend.snapshot(v, limit), v.unified ? backend.unified!(limit) : null]).then(([s, all]) => {
-      if (viewRef.current !== v) return;
+      // Jawaban lama bisa datang setelah yang baru.
+      if (viewRef.current !== v || asked.current !== seq) return;
       const tagged = (all ?? []).map(tagPart);
       setParts(tagged);
       const next = all ? { ...s, emails: mergeInbox(tagged, limit), outbox: tagged.flatMap((p) => p.outbox), waiting: tagged.flatMap((p) => p.waiting ?? []), snoozed: tagged.flatMap((p) => p.snoozed ?? []) } : s;
@@ -261,8 +267,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
           open(data.emails.find((m) => m.id === target.id)!);
           return;
         }
-        pendingOpen.current = target.id;
         go({ mailbox: rencana.mailbox });
+        pendingOpen.current = target.id;
       },
       onOpenTask: (target) => {
         if (target.account !== backend.account) { switchThenOpen(target); return; }
@@ -398,6 +404,12 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     const cmp = prefs.sort === "size" ? (a: Email[], b: Email[]) => size(a) - size(b) : (a: Email[], b: Email[]) => key(a).localeCompare(key(b));
     return list.sort((a, b) => sign * cmp(a, b) || time.get(b)!.localeCompare(time.get(a)!));
   }, [emails, filter, prefs.threads, prefs.sort, prefs.dir, returned, until, view.snoozed, results]);
+  /** Tempat terakhir email yang terbuka: dengan filter "belum dibaca" barisnya hilang begitu dibuka. */
+  const lastAt = useRef<{ id: string; at: number } | null>(null);
+  const openAt = rows.findIndex((g) => g.some((m) => m.id === selectedId));
+  if (selectedId && openAt >= 0) lastAt.current = { id: selectedId, at: openAt };
+  /** Baris email yang terbuka. `gone`: barisnya sudah hilang, yang menempatinya sekarang adalah baris berikutnya. */
+  const openRow = () => (openAt < 0 && selectedId && lastAt.current?.id === selectedId ? { at: lastAt.current.at, gone: true } : { at: openAt, gone: false });
   const dateHeads = prefs.group === "date" && prefs.sort === "date" && !(view.snoozed && !results);
   const selected = emails.find((m) => m.id === selectedId) ?? (linked && linked.id === selectedId ? linked : null);
   const [threadMails, setThreadMails] = useState<Email[]>([]);
@@ -422,8 +434,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     openAfterSwitch = null;
     if (target?.account !== backend.account) return;
     if ("uid" in target) { setTaskUid(target.uid); setSection("tasks"); return; }
-    pendingOpen.current = target.id;
     go({ mailbox: target.mailboxId });
+    pendingOpen.current = target.id;
   }, [backend]);
 
   // Persetujuan hapus hanya berlaku untuk folder dan pilihan saat ditanyakan.
@@ -459,6 +471,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     backend.action(kind, m.id, value, mailbox).catch(fail);
   }
   function open(m: Email) {
+    // Email lain dalam percakapan bisa berada di folder yang tidak termuat (mis. Terkirim).
+    if (!emails.some((x) => x.id === m.id)) setLinked(m);
     setSelectedId(m.id);
     setContent((old) => (old?.id === m.id ? old : null));
     setConfirm(null);
@@ -511,7 +525,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       setToast({ text: errorText(e) });
     }
   }
-  function go(v: View) { setSection("mail"); setView(v); setQuery(""); setSelectedId(null); setNotice(""); }
+  function go(v: View) { pendingOpen.current = null; setSection("mail"); setView(v); setQuery(""); setSelectedId(null); setNotice(""); }
 
   async function simpanFolderBaru() {
     const nama = newFolder.trim();
@@ -537,7 +551,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   function advance(gone: string[]) {
     if (!selectedId || !gone.includes(selectedId)) return;
     const stays = (g: Email[]) => g.some((m) => !gone.includes(m.id));
-    const at = rows.findIndex((g) => g.some((m) => m.id === selectedId));
+    const { at } = openRow();
     const listed = at >= 0 || emails.some((m) => m.id === selectedId);
     const next = prefs.after === "next" && !selection.ids.size && listed
       ? rows.slice(Math.max(at, 0)).find(stays) ?? rows.slice(0, Math.max(at, 0)).reverse().find(stays) : undefined;
@@ -595,6 +609,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     setToast({
       text: ids.length === 1 ? t("Email dipindahkan ke {label}.", { label }) : t("{length} email dipindahkan ke {label}.", { length: ids.length, label }),
       undo: () => {
+        setToast(null);
         if (latestQuery.current === query) setResults((old) => old && [...old, ...found.filter((m) => !old.some((x) => x.id === m.id))]);
         for (const item of before) {
           if (item.mailbox) backend.actionBulk("move", [item.id], undefined, item.mailbox).catch(fail);
@@ -771,6 +786,11 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   function applyLabel(slug: string, value: boolean) {
     const ids = targetIds(selected);
     if (ids.some((x) => splitId(x).account !== splitId(ids[0]).account)) { setToast({ text: t("Pilih email dari satu akun untuk memberi label.") }); return; }
+    // Seperti `act`: hasil pencarian dan email dari percakapan tidak ikut dimuat ulang.
+    const key = `$label-${slug}`;
+    const done = (m: Email) => (ids.includes(m.id) ? { ...m, keywords: [...(m.keywords ?? []).filter((k) => k !== key), ...(value ? [key] : [])] } : m);
+    setResults((old) => old && old.map(done));
+    setLinked((x) => x && done(x));
     backend.labelApply(ids, slug, value).catch(fail);
   }
   /** Email yang dikenai palet: yang dicentang, atau yang terbuka. Di layar lain emailnya tidak terlihat. */
@@ -843,7 +863,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       switch (action.kind) {
         case "open": {
           const list = rows.map((g) => g[0]);
-          const index = selected ? list.findIndex((m) => m.id === selected.id) : -1;
+          const { at, gone } = openRow();
+          const index = gone && action.delta > 0 ? at - 1 : at;
           const next = list[Math.min(Math.max(index + action.delta, 0), list.length - 1)];
           if (next) open(next);
           break;
@@ -1067,7 +1088,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
               ))}
             </div>
           )}
-          {status.needLogin && /^(imap|pop):/.test(backend.server ?? "") && backend.mailPassword && (
+          {status.needLogin && /^(imap|pop|ews):/.test(backend.server ?? "") && backend.mailPassword && (
             <PasswordFix onSave={backend.mailPassword} />
           )}
           {status.message && <p className="status" role="status">{status.offline ? t("Offline. ") : ""}{status.message}</p>}
@@ -1335,7 +1356,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       )}
 
       {labelMenu && (
-        <LabelMenu labels={labelsFor(selected?.id)} selected={(selected ? selected.keywords ?? [] : []).filter((k) => k.startsWith("$label-")).map((k) => k.slice(7))}
+        <LabelMenu labels={labelsFor(targetIds(selected)[0])} canPick={targetIds(selected).length > 0}
+          selected={commonLabels(emails.filter((m) => selection.ids.has(m.id)), selected)}
           onToggle={applyLabel}
           onCreate={(name, color) => {
             const owner = ownerOf(targetIds(selected)[0]);
@@ -1349,7 +1371,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       )}
 
       {advOpen && (
-        <AdvancedSearch initial={parseSearch(query)} folders={folders} labels={labelDefs}
+        <AdvancedSearch initial={parseSearch(query)} folders={folders.map((f) => ({ ...f, name: folderName(f) }))} labels={labelDefs}
           onApply={(q) => { setQuery(q); setAdvOpen(false); }} onClose={() => setAdvOpen(false)} />
       )}
 
@@ -1358,7 +1380,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
           <Toast key={`${h.account ?? ""}${h.id}`} message={t("Mengirim: {subject}", { subject: h.subject || t("(tanpa subjek)") })} until={h.until}
             actionLabel={t("Urungkan")} onAction={() => void reopenSend(h.id, h.account)} onDone={() => dropHeld(h.id, h.account)} />
         ))}
-        {toast && <Toast message={toast.text} actionLabel={toast.undo ? t("Urungkan") : undefined} onAction={toast.undo} onDone={() => setToast(null)} />}
+        {toast && <Toast key={toast.seq} message={toast.text} actionLabel={toast.undo ? t("Urungkan") : undefined} onAction={toast.undo} onDone={() => setToast(null)} />}
       </div>
 
       {menu && (
@@ -1459,7 +1481,13 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   );
 }
 
-/** Password akun IMAP/POP3 ditolak: isi yang baru tanpa menghapus akun. */
+/** Label yang dipunyai semua email yang dipilih, atau email yang terbuka. */
+function commonLabels(picked: Email[], open: Email | null): string[] {
+  const [first, ...rest] = (picked.length ? picked : open ? [open] : []).map((m) => m.keywords ?? []);
+  return (first ?? []).filter((k) => k.startsWith("$label-") && rest.every((list) => list.includes(k))).map((k) => k.slice(7));
+}
+
+/** Password akun IMAP/POP3/Exchange ditolak: isi yang baru tanpa menghapus akun. */
 function PasswordFix({ onSave }: { onSave: (password: string) => Promise<void> }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);

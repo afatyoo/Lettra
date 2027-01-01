@@ -14,9 +14,11 @@ export function LabelColors({ value, onChange }: { value: string; onChange: (col
   );
 }
 
-export function LabelMenu({ labels, selected, onToggle, onCreate, onClose }: {
+export function LabelMenu({ labels, selected, canPick = true, onToggle, onCreate, onClose }: {
   labels: LabelDef[];
   selected: string[];
+  /** Mati bila tidak ada email yang dikenai (dibuka dari tombol "Label baru" di sidebar). */
+  canPick?: boolean;
   onToggle: (slug: string, value: boolean) => void;
   onCreate: (name: string, color: string) => Promise<void>;
   onClose: () => void;
@@ -50,7 +52,7 @@ export function LabelMenu({ labels, selected, onToggle, onCreate, onClose }: {
     <div className="label-menu" role="dialog" aria-label={t("Label")}>
       {labels.map((label) => (
         <label key={label.id} className="label-item">
-          <input type="checkbox" checked={selected.includes(label.id)}
+          <input type="checkbox" disabled={!canPick} checked={selected.includes(label.id)}
             onChange={(e) => onToggle(label.id, e.target.checked)} />
           <span className="label-pill" style={{ background: label.color, color: readableTextColor(label.color) }}>{label.name}</span>
         </label>
