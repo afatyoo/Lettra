@@ -633,15 +633,23 @@ fn event_updates(input: &EventInput) -> Result<String, Error> {
     }
     let (start, s, e) = times(input)?;
     let recurrence = recurrence_update(input, start);
-    let mut u = set_field("item:Subject", &format!("<t:Subject>{}</t:Subject>", esc(input.title.trim())));
+    // Yang tidak diubah di form tidak ditulis: perangkat lain mungkin sudah mengubahnya.
+    let mut u = String::new();
+    if !crate::calendar::same_title(input) {
+        u.push_str(&set_field("item:Subject", &format!("<t:Subject>{}</t:Subject>", esc(input.title.trim()))));
+    }
     // Isi di server bisa berformat; hanya ditimpa kalau pengguna memang mengubahnya.
     if input.description_changed {
         u.push_str(&set_field("item:Body", &format!(r#"<t:Body BodyType="Text">{}</t:Body>"#, esc(input.description.trim()))));
     }
-    u.push_str(&set_field("calendar:Start", &format!("<t:Start>{s}</t:Start>")));
-    u.push_str(&set_field("calendar:End", &format!("<t:End>{e}</t:End>")));
-    u.push_str(&set_field("calendar:IsAllDayEvent", &format!("<t:IsAllDayEvent>{}</t:IsAllDayEvent>", input.all_day)));
-    u.push_str(&set_field("calendar:Location", &format!("<t:Location>{}</t:Location>", esc(input.location.trim()))));
+    if !crate::calendar::same_when(input) || !recurrence.is_empty() {
+        u.push_str(&set_field("calendar:Start", &format!("<t:Start>{s}</t:Start>")));
+        u.push_str(&set_field("calendar:End", &format!("<t:End>{e}</t:End>")));
+        u.push_str(&set_field("calendar:IsAllDayEvent", &format!("<t:IsAllDayEvent>{}</t:IsAllDayEvent>", input.all_day)));
+    }
+    if input.location_changed || input.alert_changed.is_none() {
+        u.push_str(&set_field("calendar:Location", &format!("<t:Location>{}</t:Location>", esc(input.location.trim()))));
+    }
     // Zona asli tidak dibaca saat sinkron. Ditulis hanya bila diubah, atau bila pengulangan baru bergantung padanya.
     if input.time_zone_changed || !recurrence.is_empty() {
         u.push_str(&zone_updates(windows_zone_for(input, machine_zone().as_deref())));
@@ -746,7 +754,13 @@ pub fn hide_series(st: &mut crate::store::Store, id: &str) -> Result<(), String>
     st.delete_events(&ids)
 }
 
-async fn save_event(ews: &Ews, input: &EventInput) -> Result<(), Error> {
+/// Id yang diberikan Exchange untuk item yang baru dibuat.
+fn made_id(root: &Node) -> Option<String> {
+    root.find("ItemId").and_then(|n| n.attr("Id")).map(str::to_string)
+}
+
+/// Some: id acara yang baru dibuat.
+async fn save_event(ews: &Ews, input: &EventInput) -> Result<Option<String>, Error> {
     let invites = send_mode(input);
     match input.id.as_deref().filter(|i| !i.is_empty() && !i.starts_with("local-")) {
         None => {
@@ -766,17 +780,20 @@ async fn save_event(ews: &Ews, input: &EventInput) -> Result<(), Error> {
                     let _ = ews.tree(&del).await;
                 }
             }
-            Ok(())
+            Ok(made_id(&root))
         }
-        Some(id) if input.whole_series => save_series(ews, id, input).await,
+        Some(id) if input.whole_series => save_series(ews, id, input).await.map(|_| None),
         Some(id) => {
             let u = event_updates(input)?;
+            if u.is_empty() {
+                return Ok(None);
+            }
             let changed = send_mode(input);
             let body = format!(
                 r#"<m:UpdateItem ConflictResolution="AlwaysOverwrite" SendMeetingInvitationsOrCancellations="{changed}"><m:ItemChanges><t:ItemChange><t:ItemId Id="{}"/><t:Updates>{u}</t:Updates></t:ItemChange></m:ItemChanges></m:UpdateItem>"#,
                 esc(id)
             );
-            ews.tree(&body).await.map(|_| ())
+            ews.tree(&body).await.map(|_| None)
         }
     }
 }
@@ -921,34 +938,41 @@ async fn update_contact(ews: &Ews, id: &str, before: Option<&Contact>, input: &C
     ews.tree(&body).await.map(|_| ())
 }
 
-async fn save_contact(ews: &Ews, input: &ContactInput, before: Option<&Contact>) -> Result<(), Error> {
+/// Some: id kontak yang baru dibuat.
+async fn save_contact(ews: &Ews, input: &ContactInput, before: Option<&Contact>) -> Result<Option<String>, Error> {
     let old = input.id.as_deref().filter(|i| !i.is_empty() && !i.starts_with("local-"));
     if let (Some(id), false) = (old, input.is_group()) {
-        return update_contact(ews, id, before, input).await;
+        return update_contact(ews, id, before, input).await.map(|_| None);
     }
     let item = if input.kind == "group" { group_xml(input) } else { contact_xml(input) };
     let body = format!(r#"<m:CreateItem><m:SavedItemFolderId><t:DistinguishedFolderId Id="contacts"/></m:SavedItemFolderId><m:Items>{item}</m:Items></m:CreateItem>"#);
-    ews.tree(&body).await?;
+    let made = made_id(&ews.tree(&body).await?);
     // Grup: buat yang baru dulu, baru hapus yang lama (tidak ada data hilang bila gagal di tengah).
     if let Some(old) = old {
         delete(ews, old, None).await?;
     }
-    Ok(())
+    Ok(made)
 }
 
 /// Jalankan satu aksi kontak/acara dari antrean.
-pub async fn execute(ews: &Ews, op: &crate::store::Op) -> Result<(), Error> {
+pub async fn execute(ews: &Ews, store: &crate::sync::Db, op: &crate::store::Op) -> Result<(), Error> {
     let id = op.payload["id"].as_str().unwrap_or_default();
     match op.kind.as_str() {
         "contact_save" => {
             let input: ContactInput = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
             let before = serde_json::from_value::<Contact>(op.payload["before"].clone()).ok();
-            save_contact(ews, &input, before.as_ref()).await
+            match save_contact(ews, &input, before.as_ref()).await? {
+                Some(id) => crate::ops::after_create(store, op, &id),
+                None => Ok(()),
+            }
         }
         "contact_delete" => delete(ews, id, None).await,
         "event_save" => {
             let input: EventInput = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
-            save_event(ews, &input).await
+            match save_event(ews, &input).await? {
+                Some(id) => crate::ops::after_create(store, op, &id),
+                None => Ok(()),
+            }
         }
         "event_delete" => {
             let tell = op.payload["notify"].as_bool().unwrap_or(false);

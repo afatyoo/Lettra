@@ -767,4 +767,4 @@ async fn ews_state(ews: &Ews, kind: Kind, folder: &str) -> Result<State, Error> 
 
 #[cfg(test)]
 #[path = "pim_folder_tests.rs"]
-mod tests;
+pub(crate) mod tests;

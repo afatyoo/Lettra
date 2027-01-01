@@ -39,6 +39,8 @@ pub mod pim_sync;
 #[cfg(test)]
 mod pim_live_tests;
 #[cfg(test)]
+mod pim_flow_tests;
+#[cfg(test)]
 mod imap_fault_tests;
 pub mod pop3;
 pub mod pst;

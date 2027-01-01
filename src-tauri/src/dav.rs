@@ -521,8 +521,12 @@ pub fn contacts_writable(a: &Active) -> bool {
 
 /// UID tetap untuk satu kontak baru, supaya pengiriman yang diulang tidak membuat dua kontak.
 pub(crate) fn new_uid(a: &Active, temp: &str) -> String {
+    uid_for(&a.account.email, temp)
+}
+
+pub(crate) fn uid_for(account: &str, temp: &str) -> String {
     use sha2::{Digest, Sha256};
-    let h: String = Sha256::digest(format!("{}|{temp}", a.account.email)).iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let h: String = Sha256::digest(format!("{account}|{temp}")).iter().take(16).map(|b| format!("{b:02x}")).collect();
     format!("{}-{}-5{}-a{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32])
 }
 
@@ -531,11 +535,13 @@ pub(crate) struct Got {
     pub tag: Option<String>,
 }
 
+const CONTACT_GONE: &str = "Kontak ini sudah dihapus di server";
+
 fn refused(status: reqwest::StatusCode, kind: &str) -> Error {
     Error::Rejected(match (status.as_u16(), kind == VCARD) {
         (403 | 405, true) => CONTACTS_READ_ONLY.into(),
         (403 | 405, false) => "Server tidak mengizinkan perubahan ini".into(),
-        (404 | 410, true) => "Kontak ini sudah dihapus di server".into(),
+        (404 | 410, true) => CONTACT_GONE.into(),
         (404 | 410, false) => "Acara ini sudah dihapus di server".into(),
         _ => format!("Server menjawab HTTP {status}"),
     })
@@ -608,6 +614,24 @@ async fn save_contact(a: &Active, dav: &Dav, base: &Url, p: &serde_json::Value) 
     Err(Error::Offline("Kontak ini sedang diubah di tempat lain".into()))
 }
 
+/// Bawa alamat, catatan, foto, dan isi lain dari kontak yang akan dihapus ke kontak utamanya.
+pub(crate) async fn gather(dav: &Dav, main: &Url, others: &[Url]) -> Result<String, Error> {
+    let now = fetch(dav, main, VCARD).await?;
+    let mut text = now.text.clone();
+    for other in others {
+        match fetch(dav, other, VCARD).await {
+            Ok(o) => text = crate::vcard::absorb(&text, &o.text),
+            // Sudah terhapus pada percobaan sebelumnya.
+            Err(Error::Rejected(m)) if m == CONTACT_GONE => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if text != now.text && !put(dav, main, VCARD, ("If-Match", now.tag.as_deref()), text.clone()).await? {
+        return Err(Error::Offline("Kontak ini sedang diubah di tempat lain".into()));
+    }
+    Ok(text)
+}
+
 /// Kirim perubahan kontak yang menunggu, berurutan. Mengembalikan pesan untuk yang ditolak dan jumlah yang diproses.
 async fn flush(a: &Active, st: &DavState) -> Result<(Vec<String>, usize), Error> {
     let queued: Vec<_> = db(a).ops()?.into_iter().filter(|o| o.kind.starts_with("contact_")).collect();
@@ -628,8 +652,10 @@ async fn flush(a: &Active, st: &DavState) -> Result<(Vec<String>, usize), Error>
             }
             let saved = save_contact(a, &dav, &base, &op.payload).await?;
             // Yang digabung baru dihapus setelah kontak utamanya tersimpan.
-            for other in op.payload["alsoDelete"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
-                erase(&dav, &at(other)?, VCARD, &[]).await?;
+            let others: Vec<Url> = op.payload["alsoDelete"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).map(at).collect::<Result<_, _>>()?;
+            let saved = if others.is_empty() { saved } else { (saved.0.clone(), gather(&dav, &at(&saved.0)?, &others).await?) };
+            for other in &others {
+                erase(&dav, other, VCARD, &[]).await?;
             }
             Ok(Some(saved))
         }

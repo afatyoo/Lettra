@@ -3056,7 +3056,7 @@ pub fn pst_event_input(e: &crate::pst::PstEvent, calendar_id: &str, organizer: &
     let input: EventInput = serde_json::from_value(json!({
         "calendarId": calendar_id,
         "title": title,
-        "description": e.description.chars().take(10_000).collect::<String>(),
+        "description": e.description.chars().take(calendar::MAX_DESCRIPTION).collect::<String>(),
         "location": e.location.chars().take(200).collect::<String>(),
         "start": start_s,
         "timeZone": tz,

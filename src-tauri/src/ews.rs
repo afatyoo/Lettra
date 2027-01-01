@@ -1405,7 +1405,7 @@ pub async fn flush(ews: &Ews, store: &crate::sync::Db) -> Result<Vec<String>, Er
             execute(ews, store, &op).await
         } else if crate::ops::PIM_KINDS.contains(&op.kind.as_str()) {
             db(store).set_meta("ews.pim.dirty", "1")?;
-            crate::ews_pim::execute(ews, &op).await
+            crate::ews_pim::execute(ews, store, &op).await
         } else {
             Err(Error::Rejected("Belum tersedia untuk akun Exchange".into()))
         };

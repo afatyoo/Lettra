@@ -612,8 +612,9 @@ pub async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
             let input: crate::contacts::ContactInput = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
             let account = s.account_for(crate::jmap::CONTACTS).unwrap_or(&s.account_id).to_string();
             let before = serde_json::from_value::<crate::contacts::Contact>(op.payload["before"].clone()).ok();
-            crate::contacts::save(s, store, &account, &input, before.as_ref()).await?;
-            drop_temp(store, &op.payload)
+            let uid = crate::dav::uid_for(&account, &temp_of(&op.payload));
+            let saved = crate::contacts::save(s, store, &account, &input, before.as_ref(), &uid).await?;
+            after_create(store, op, &saved.id)
         }
         "contact_delete" => {
             let account = s.account_for(crate::jmap::CONTACTS).unwrap_or(&s.account_id).to_string();
@@ -625,8 +626,9 @@ pub async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
             if crate::occurrence::split(id).is_some() {
                 return crate::occurrence::save(s, store, &account, &op.payload).await;
             }
-            crate::calendar::save(s, store, &account, &input).await?;
-            drop_temp(store, &op.payload)
+            let uid = crate::dav::uid_for(&account, &temp_of(&op.payload));
+            let saved = crate::calendar::save_as(s, store, &account, &input, &uid).await?;
+            after_create(store, op, &saved.id)
         }
         "event_delete" => {
             let account = s.account_for(crate::jmap::CALENDARS).unwrap_or(&s.account_id).to_string();
@@ -640,15 +642,44 @@ pub async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
     }
 }
 
-/// Setelah item baru dibuat di server, baris sementara di cache dibuang (yang asli sudah masuk).
-fn drop_temp(store: &Db, p: &Value) -> Result<(), Error> {
-    let Some(temp) = p["tempId"].as_str().filter(|t| !t.is_empty()) else { return Ok(()) };
-    if p["id"].as_str().map(|i| !i.is_empty()).unwrap_or(false) {
+/// Id sementara item baru. Tanpa itu (tidak pernah dari antrean sungguhan) uid-nya acak.
+fn temp_of(p: &Value) -> String {
+    p["tempId"].as_str().filter(|t| !t.is_empty()).map_or_else(crate::auth::pkce::random_token, str::to_string)
+}
+
+/// Setelah item baru dibuat di server sebagai `id`: baris sementara di cache dibuang, dan suntingan atau hapusan yang
+/// datang selama pengiriman antre lagi sebagai perubahan atas item itu.
+pub(crate) fn after_create(store: &Db, op: &Op, id: &str) -> Result<(), Error> {
+    let sent = &op.payload;
+    let Some(temp) = sent["tempId"].as_str().filter(|t| !t.is_empty()) else { return Ok(()) };
+    if sent["id"].as_str().is_some_and(|i| !i.is_empty()) {
         return Ok(());
     }
     let mut st = db(store);
-    st.delete_contacts(&[temp.to_string()]).map_err(Error::Rejected)?;
-    st.delete_events(&[temp.to_string()]).map_err(Error::Rejected)
+    st.delete_contacts(&[temp.to_string()])?;
+    st.delete_events(&[temp.to_string()])?;
+    let event = op.kind == "event_save";
+    let read = |p: &Value| serde_json::from_value::<crate::calendar::EventInput>(p.clone()).map_err(|e| e.to_string());
+    let (kind, p) = match st.ops()?.into_iter().find(|o| o.id == op.id).map(|o| o.payload) {
+        Some(p) if p == *sent => return Ok(()),
+        Some(p) if event => {
+            let now = crate::calendar::local_event(&read(sent)?, id, None);
+            ("event_save", serde_json::to_value(crate::calendar::as_edit(&read(&p)?, &now)).map_err(|e| e.to_string())?)
+        }
+        Some(mut p) => {
+            let input: crate::contacts::ContactInput = serde_json::from_value(sent.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
+            p["id"] = json!(id);
+            p["tempId"] = Value::Null;
+            p["before"] = serde_json::to_value(crate::contacts::parse_contact(&crate::contacts::build_create(&input, ""))).unwrap_or_default();
+            ("contact_save", p)
+        }
+        // Undangannya sudah terkirim bersama pembuatannya, jadi pembatalannya juga.
+        None if event => ("event_delete", json!({ "id": id, "notify": crate::calendar::notify(&read(sent)?) != crate::calendar::Notify::None })),
+        None => ("contact_delete", json!({ "id": id })),
+    };
+    apply_local(&mut st, kind, &p)?;
+    st.push_op(kind, &p)?;
+    Ok(())
 }
 
 /// Aksi email yang lewat antrean (selain kirim).

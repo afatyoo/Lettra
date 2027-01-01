@@ -154,9 +154,9 @@ fn notifikasi_melewati_folder_tersembunyi() {
 
 // ---------- HTTP tiruan untuk JMAP dan EWS ----------
 
-type Log = Arc<Mutex<Vec<String>>>;
+pub(crate) type Log = Arc<Mutex<Vec<String>>>;
 
-async fn http(reply: impl Fn(&str, &str) -> (u16, String) + Send + Sync + 'static) -> (String, Log) {
+pub(crate) async fn http(reply: impl Fn(&str, &str) -> (u16, String) + Send + Sync + 'static) -> (String, Log) {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
     let log: Log = Default::default();

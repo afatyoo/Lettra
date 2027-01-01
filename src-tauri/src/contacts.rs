@@ -544,9 +544,12 @@ async fn update(s: &Session, account: &str, id: &str, before: Option<&Contact>, 
 
 /// Simpan kontak ke server, lalu perbarui cache. Mengembalikan kontak tersimpan.
 /// `before`: kontak sebelum disunting, untuk mengirim selisihnya saja.
-pub async fn save(s: &Session, store: &Db, account: &str, input: &ContactInput, before: Option<&Contact>) -> Result<Contact, Error> {
+/// `uid`: selalu sama untuk kontak baru yang sama, supaya percobaan yang diulang tidak membuatnya dua kali.
+pub async fn save(s: &Session, store: &Db, account: &str, input: &ContactInput, before: Option<&Contact>, uid: &str) -> Result<Contact, Error> {
     validate(input).map_err(Error::Rejected)?;
-    let id = match input.id.as_deref().map(str::trim).filter(|i| !i.is_empty()) {
+    let old = input.id.as_deref().map(str::trim).filter(|i| !i.is_empty());
+    let made = if old.is_none() { crate::jmap::id_by_uid(s, "ContactCard", account, uid).await? } else { None };
+    let id = match old.or(made.as_deref()) {
         Some(id) => {
             update(s, account, id, before, input).await?;
             id.to_string()
@@ -559,7 +562,8 @@ pub async fn save(s: &Session, store: &Db, account: &str, input: &ContactInput, 
                     default_book(store).ok_or_else(|| Error::Rejected("Akun tidak punya buku alamat".into()))?
                 }
             };
-            let card = build_create(input, &book);
+            let mut card = build_create(input, &book);
+            card["uid"] = json!(uid);
             let r = s.call("ContactCard/set", json!({ "accountId": account, "create": { "c": card } })).await?;
             crate::jmap::created_id(&r, "c").ok_or_else(|| Error::Rejected(server_error(&r["notCreated"], "c")))?
         }
@@ -573,7 +577,8 @@ pub async fn save(s: &Session, store: &Db, account: &str, input: &ContactInput, 
 /// Hapus kontak di server lalu di cache.
 pub async fn delete(s: &Session, store: &Db, account: &str, id: &str) -> Result<(), Error> {
     let r = s.call("ContactCard/set", json!({ "accountId": account, "destroy": [id] })).await?;
-    if !r["notDestroyed"].as_object().map(|m| m.is_empty()).unwrap_or(true) {
+    // Sudah dihapus dari perangkat lain atau pada percobaan sebelumnya.
+    if !r["notDestroyed"].as_object().is_none_or(|m| m.values().all(|e| e["type"] == "notFound")) {
         return Err(Error::Rejected(server_error(&r["notDestroyed"], id)));
     }
     db(store).delete_contacts(&[id.to_string()]).map_err(Error::Rejected)?;
@@ -581,7 +586,7 @@ pub async fn delete(s: &Session, store: &Db, account: &str, id: &str) -> Result<
 }
 
 /// Ambil `type` dan `description` dari jawaban `notCreated`/`notUpdated`/`notDestroyed`.
-fn server_error(v: &Value, key: &str) -> String {
+pub(crate) fn server_error(v: &Value, key: &str) -> String {
     let entry = v.get(key).cloned().unwrap_or(Value::Null);
     let kind = entry["type"].as_str().unwrap_or("error");
     let detail = entry["description"].as_str().unwrap_or("");
