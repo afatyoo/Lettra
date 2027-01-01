@@ -401,8 +401,11 @@ pub fn run(st: &mut Store, pop3: bool) -> Result<bool, String> {
         changed |= run_one(st, &rules, &boxes, m)?;
     }
     if !pop3 {
+        // Yang masih di Kotak Masuk selalu diingat, supaya tidak diperiksa dua kali.
+        let here: std::collections::HashSet<String> = inbox(st, usize::MAX >> 1)?.iter().map(key).collect();
         let skip = done.len().saturating_sub(WINDOW * 2);
-        st.set_meta(DONE, &serde_json::to_string(&done[skip..]).map_err(|e| e.to_string())?)?;
+        let done: Vec<&String> = done.iter().enumerate().filter(|(i, k)| *i >= skip || here.contains(*k)).map(|(_, k)| k).collect();
+        st.set_meta(DONE, &serde_json::to_string(&done).map_err(|e| e.to_string())?)?;
     }
     Ok(changed)
 }

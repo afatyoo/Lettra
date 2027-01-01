@@ -33,11 +33,18 @@ Email
 * A link whose text shows a different address asks before it opens.
 * Shortcuts no longer act on the mail list behind an open dialog.
 * Actions on more than 500 emails are completed.
+* A check for new mail no longer brings back an email that you moved, deleted or changed while the check was running.
+* Local rules no longer run again on emails that stay in the Inbox after thousands of other emails.
 * Search dates follow your local days.
 * Block sender works when a rule for that sender was turned off, and rules follow a renamed folder.
 
 Accounts and servers
 
+* JMAP: emptying Trash or Junk, or deleting one email from there, no longer deletes an email that is also in another folder.
+* JMAP: no emails are missing when the server sends small pages or when many emails have the same time, and whole conversations load on every server.
+* IMAP: a refused folder list no longer removes the folders and emails on this computer. Emails that another app marked as deleted no longer hide the others or count as unread.
+* Exchange: labels stay when an email is moved, and a second action right after a move works. New mail is found even when the number of emails did not change, and a folder recovers when the server no longer accepts its sync state.
+* POP3: emails that exist only on this computer stay when you stop deleting mail from the server. More than 500 new emails are all downloaded, one refused deletion no longer blocks new mail, and a deleted email leaves no copy behind.
 * IMAP: when the server refuses a command, Lettra no longer treats it as done. A refused search could make a folder, notes or tasks look empty on this computer.
 * IMAP: deleting a draft no longer removes emails that another app had marked for deletion.
 * IMAP: more than 200 new emails at once no longer leave a gap in the list, also when other emails are marked for deletion.

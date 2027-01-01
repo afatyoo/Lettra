@@ -59,6 +59,12 @@ fn received(raw: &[u8]) -> String {
 const SKIPPED: &str = "pop.skipped";
 /// Email yang sudah diunduh dan diminta dihapus dari server, tetapi QUIT-nya belum dijawab.
 const LEAVING: &str = "pop.leaving";
+/// Ada bila email pernah dihapus dari server setelah diunduh.
+const DELETING: &str = "pop.deleting";
+/// Email yang satu-satunya salinannya ada di sini: tidak ada di server saat salinan mulai disimpan di sana.
+const ONLY_HERE: &str = "pop.only";
+/// Email lama yang tidak diambil oleh unduhan pertama.
+const OLD: &str = "pop.old";
 
 fn ids(st: &Store, key: &str) -> Result<HashSet<String>, String> {
     Ok(st.meta(key)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
@@ -83,14 +89,26 @@ fn mailboxes(store: &Store) -> Result<Vec<Mailbox>, String> {
 
 /// Unduh email baru. Kalau salinan disimpan di server, email yang hilang dari server ikut dibuang
 /// dari Kotak Masuk lokal; kalau email dihapus dari server setelah diunduh, cache yang menyimpannya.
-pub async fn sync(p: &mut Pop3Session, store: &Db, conf: &MailConf) -> Result<(Vec<Email>, bool), Error> {
+/// Juga mengembalikan email yang ditolak server saat diminta dihapus.
+async fn sync(p: &mut Pop3Session, store: &Db, conf: &MailConf) -> Result<(Vec<Email>, bool, HashSet<String>), Error> {
     let list = parse_uidl(&p.multiline("UIDL", 10_000_000).await.map_err(Error::Offline)?);
     let on_server: HashMap<String, u32> = list.iter().map(|(n, u)| (email_id(u), *n)).collect();
     let local: HashSet<String> = db(store).emails_in(INBOX, 1_000_000)?.into_iter().map(|m| m.id).collect();
     let first_sync = local.is_empty() && db(store).meta("pop.synced")?.is_none();
-    if !conf.pop_delete {
-        let gone: Vec<String> = local.iter().filter(|id| !on_server.contains_key(*id)).cloned().collect();
-        db(store).delete_emails(&gone)?;
+    let mut refused = HashSet::new();
+    if conf.pop_delete {
+        db(store).set_meta(DELETING, "1")?;
+    } else {
+        let mut st = db(store);
+        let mut gone: HashSet<String> = local.iter().filter(|id| !on_server.contains_key(*id)).cloned().collect();
+        let mut only = ids(&st, ONLY_HERE)?;
+        if st.meta(DELETING)?.is_some() {
+            only.extend(gone.iter().cloned());
+            set_ids(&st, ONLY_HERE, &only)?;
+            st.remove_meta(DELETING)?;
+        }
+        gone.retain(|id| !only.contains(id));
+        st.delete_emails(&gone.into_iter().collect::<Vec<_>>())?;
     }
     let mut leaving = HashSet::new();
     if conf.pop_delete {
@@ -99,7 +117,9 @@ pub async fn sync(p: &mut Pop3Session, store: &Db, conf: &MailConf) -> Result<(V
         for id in before {
             let kept = db(store).email(&id)?.is_some();
             if let Some(n) = on_server.get(&id).filter(|_| kept) {
-                p.cmd(&format!("DELE {n}")).await.map_err(Error::Rejected)?;
+                if !dele(p, *n).await? {
+                    refused.insert(id.clone());
+                }
                 leaving.insert(id);
             }
         }
@@ -118,9 +138,20 @@ pub async fn sync(p: &mut Pop3Session, store: &Db, conf: &MailConf) -> Result<(V
         })
         .collect();
     fresh.sort_by(|a, b| b.0.cmp(&a.0));
-    // Email lama di luar batas unduhan pertama tidak diambil (nomor kecil = lebih lama).
-    let newest_floor = list.iter().map(|(n, _)| *n).max().unwrap_or(0).saturating_sub(FIRST_LIMIT as u32);
-    fresh.retain(|(n, _)| *n > newest_floor);
+    if !conf.pop_delete {
+        // Email lama di luar batas unduhan pertama tidak diambil (nomor kecil = lebih lama). Dicatat sekali:
+        // email yang datang kemudian tetap diambil, sebanyak apa pun.
+        let st = db(store);
+        let old = if st.meta(OLD)?.is_some() {
+            ids(&st, OLD)?
+        } else {
+            let newest_floor = list.iter().map(|(n, _)| *n).max().unwrap_or(0).saturating_sub(FIRST_LIMIT as u32);
+            let old = list.iter().filter(|(n, _)| *n <= newest_floor).map(|(_, u)| email_id(u)).collect();
+            set_ids(&st, OLD, &old)?;
+            old
+        };
+        fresh.retain(|(_, u)| !old.contains(&email_id(u)));
+    }
     let more = fresh.len() > BATCH;
     fresh.truncate(BATCH);
     // Ukuran diperiksa dulu supaya email raksasa tidak ikut diunduh. Tanpa jawaban LIST, batasnya dijaga saat mengunduh.
@@ -158,7 +189,9 @@ pub async fn sync(p: &mut Pop3Session, store: &Db, conf: &MailConf) -> Result<(V
         if conf.pop_delete {
             leaving.insert(id.clone());
             set_ids(&db(store), LEAVING, &leaving)?;
-            p.cmd(&format!("DELE {n}")).await.map_err(Error::Rejected)?;
+            if !dele(p, *n).await? {
+                refused.insert(id);
+            }
         }
         added.push(m);
     }
@@ -168,7 +201,15 @@ pub async fn sync(p: &mut Pop3Session, store: &Db, conf: &MailConf) -> Result<(V
     let boxes = mailboxes(&st)?;
     st.replace_mailboxes(&boxes)?;
     // Unduhan pertama bukan "email masuk" untuk notifikasi.
-    Ok((if first_sync { Vec::new() } else { added }, more))
+    Ok((if first_sync { Vec::new() } else { added }, more, refused))
+}
+
+/// Minta server menghapus satu email. `false`: ditolak, tetapi sambungannya masih baik, jadi sisanya tetap jalan.
+async fn dele(p: &mut Pop3Session, n: u32) -> Result<bool, Error> {
+    if p.cmd(&format!("DELE {n}")).await.is_ok() {
+        return Ok(true);
+    }
+    p.cmd("NOOP").await.map(|_| false).map_err(Error::Offline)
 }
 
 /// Antrean untuk POP3: aksi sudah diterapkan di cache, hanya hapus yang perlu sampai ke server.
@@ -181,8 +222,9 @@ async fn flush(p: &mut Pop3Session, store: &Db, uidl: &HashMap<String, u32>) -> 
             "destroy" => {
                 let id = op.payload["id"].as_str().unwrap_or_default();
                 if let Some(n) = uidl.get(id) {
-                    p.cmd(&format!("DELE {n}")).await.map_err(Error::Rejected)?;
-                    waiting.push(op.id);
+                    if dele(p, *n).await? {
+                        waiting.push(op.id);
+                    }
                 } else {
                     db(store).delete_op(op.id)?;
                 }
@@ -240,13 +282,13 @@ async fn round(p: &mut Pop3Session, store: &Db, conf: &MailConf) -> Result<(Vec<
     let list = parse_uidl(&p.multiline("UIDL", 10_000_000).await.map_err(Error::Offline)?);
     let uidl: HashMap<String, u32> = list.into_iter().map(|(n, u)| (email_id(&u), n)).collect();
     let waiting = flush(p, store, &uidl).await?;
-    let (fresh, more) = sync(p, store, conf).await?;
+    let (fresh, more, refused) = sync(p, store, conf).await?;
     if p.quit().await.is_ok() {
         let st = db(store);
         for id in waiting {
             st.delete_op(id)?;
         }
-        st.remove_meta(LEAVING)?;
+        set_ids(&st, LEAVING, &refused)?;
     }
     Ok((fresh, more))
 }
@@ -286,10 +328,12 @@ mod tests {
                     "UIDL" => rows(&|m| m.0.clone()),
                     "LIST" => rows(&|m| m.2.to_string()),
                     "RETR" => format!("+OK\r\n{}\r\n.\r\n", mails[number()].1),
+                    "DELE" if mails[number()].0 == "tolak" => "-ERR tidak boleh\r\n".into(),
                     "DELE" => {
                         gone.push(number());
                         "+OK\r\n".into()
                     }
+                    "NOOP" => "+OK\r\n".into(),
                     "QUIT" => quit.to_string(),
                     other => panic!("{other}"),
                 };
@@ -358,6 +402,56 @@ mod tests {
         // Hapus dari server baru dinyalakan: email lama yang tidak pernah diminta dihapus tetap di server.
         let (_, log) = session(&d, true, "+OK\r\n", &mails[1..]).await;
         assert!(dele(&log).is_empty());
+    }
+
+    #[tokio::test]
+    async fn email_yang_hanya_ada_di_sini_tetap_ada_setelah_hapus_dari_server_dimatikan() {
+        let d = memory();
+        session(&d, true, "+OK\r\n", &[("a", "Subject: a\r\n\r\nx", 20)]).await;
+        // Akun dipasang lagi dengan "hapus dari server" mati: servernya sudah tidak punya email a.
+        for _ in 0..2 {
+            session(&d, false, "+OK\r\n", &[("b", "Subject: b\r\n\r\nx", 20)]).await;
+            assert!(db(&d).email("p.a").unwrap().is_some());
+        }
+        // Yang salinannya memang di server tetap mengikuti server.
+        session(&d, false, "+OK\r\n", &[]).await;
+        assert!(db(&d).email("p.b").unwrap().is_none());
+        assert!(db(&d).email("p.a").unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn lebih_dari_batas_pertama_yang_datang_kemudian_tetap_diambil() {
+        let d: Db = std::sync::Mutex::new(Store::memory().unwrap());
+        let names: Vec<String> = (0..FIRST_LIMIT + 600).map(|i| format!("m{i}")).collect();
+        let list = |n: usize| names[..n].iter().map(|u| (u.as_str(), "Subject: a\r\n\r\nx", 20)).collect::<Vec<_>>();
+        // Dua email lama di luar batas unduhan pertama.
+        while !session(&d, false, "+OK\r\n", &list(FIRST_LIMIT + 2)).await.1.iter().all(|c| !c.starts_with("RETR")) {}
+        assert_eq!(db(&d).emails_in(INBOX, 5000).unwrap().len(), FIRST_LIMIT);
+        // 598 email masuk selama komputer mati.
+        while !session(&d, false, "+OK\r\n", &list(FIRST_LIMIT + 600)).await.1.iter().all(|c| !c.starts_with("RETR")) {}
+        assert_eq!(db(&d).emails_in(INBOX, 5000).unwrap().len(), FIRST_LIMIT + 598);
+        assert!(db(&d).email("p.m0").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn hapus_yang_ditolak_tidak_menahan_email_baru() {
+        let d = memory();
+        session(&d, false, "+OK\r\n", &[("tolak", "Subject: a\r\n\r\nx", 20)]).await;
+        db(&d).delete_emails(&["p.tolak".to_string()]).unwrap();
+        db(&d).push_op("destroy", &serde_json::json!({ "id": "p.tolak" })).unwrap();
+        let (fresh, _) = session(&d, false, "+OK\r\n", &[("tolak", "Subject: a\r\n\r\nx", 20), ("b", "Subject: b\r\n\r\nx", 20)]).await;
+        assert_eq!(fresh.len(), 1);
+        assert!(db(&d).email("p.tolak").unwrap().is_none());
+        assert_eq!(db(&d).ops().unwrap().len(), 1, "dicoba lagi nanti");
+    }
+
+    #[tokio::test]
+    async fn isi_mentah_ikut_dihapus() {
+        let d = memory();
+        session(&d, false, "+OK\r\n", &[("a", "Subject: a\r\n\r\nrahasia", 20)]).await;
+        assert!(raw(&d, "p.a").is_ok());
+        crate::ops::queue_email(&mut db(&d), "destroy", serde_json::json!({ "id": "p.a" }), false).unwrap();
+        assert!(raw(&d, "p.a").is_err());
     }
 
     #[test]

@@ -458,6 +458,18 @@ pub fn queue_email(st: &mut Store, kind: &str, mut payload: Value, hold: bool) -
     st.push_op(kind, &payload).map(|_| ())
 }
 
+/// Simpan email dari server, lalu terapkan lagi aksi yang masih antre: jawaban server bisa lebih tua dari aksi pengguna.
+pub(crate) fn from_server(st: &mut Store, emails: &[Email]) -> Result<(), String> {
+    st.upsert_emails(emails)?;
+    let ids: std::collections::HashSet<&str> = emails.iter().map(|m| m.id.as_str()).collect();
+    for op in st.ops()? {
+        if EMAIL_KINDS.contains(&op.kind.as_str()) && op.payload["id"].as_str().is_some_and(|id| ids.contains(id)) {
+            apply_local(st, &op.kind, &op.payload)?;
+        }
+    }
+    Ok(())
+}
+
 fn before(op: &Op) -> Option<Email> {
     serde_json::from_value(op.payload["before"].clone()).ok()
 }
@@ -605,6 +617,16 @@ pub async fn execute(s: &Session, store: &Db, op: &Op) -> Result<(), Error> {
             rejected(&r, "notUpdated", id)
         }
         "destroy" => {
+            // Email yang juga ada di folder lain cukup dikeluarkan dari Sampah atau Junk.
+            let boxes = before(op).map(|m| m.mailbox_ids).unwrap_or_default();
+            if boxes.len() > 1 {
+                let bins: Vec<String> = db(store).mailboxes()?.into_iter().filter(|b| matches!(b.role.as_deref(), Some("trash" | "junk")) && boxes.contains(&b.id)).map(|b| b.id).collect();
+                if !bins.is_empty() && bins.len() < boxes.len() {
+                    let patch: serde_json::Map<String, Value> = bins.iter().map(|b| (format!("mailboxIds/{b}"), Value::Null)).collect();
+                    let r = s.call("Email/set", json!({ "update": { id: patch } })).await?;
+                    return rejected(&r, "notUpdated", id);
+                }
+            }
             let r = s.call("Email/set", json!({ "destroy": [id] })).await?;
             match r["notDestroyed"][id]["type"].as_str() {
                 Some("notFound") | None => Ok(()),

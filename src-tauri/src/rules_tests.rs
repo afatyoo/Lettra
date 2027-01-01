@@ -133,3 +133,21 @@ fn jalur_folder_untuk_server() {
     assert!(s.contains("fileinto \"INBOX/Tagihan & Pajak\";"), "{s}");
     assert_eq!(sieve::parse_header(&s).as_deref(), Some(&r[..]));
 }
+
+#[test]
+fn email_lama_di_kotak_masuk_tidak_diperiksa_ulang_setelah_ribuan_email() {
+    let mut st = store(false);
+    save_local(&mut st, &[rule(vec![from("is", "budi@x.test")], vec![Action::Flag])], false).unwrap();
+    st.upsert_emails(&[mail("lama", "budi@x.test", FUTURE)]).unwrap();
+    assert!(run(&mut st, false).unwrap());
+    // Bintangnya dilepas pengguna, lalu ribuan email lain lewat dan dipindah.
+    let count = st.ops().unwrap().len();
+    for round in 0..5 {
+        let list: Vec<Email> = (0..1000).map(|i| mail(&format!("{round}-{i}"), "ani@x.test", FUTURE)).collect();
+        st.upsert_emails(&list).unwrap();
+        run(&mut st, false).unwrap();
+        st.delete_emails(&list.into_iter().map(|m| m.id).collect::<Vec<_>>()).unwrap();
+    }
+    run(&mut st, false).unwrap();
+    assert_eq!(st.ops().unwrap().len(), count, "aturan tidak jalan dua kali");
+}
