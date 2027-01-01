@@ -544,8 +544,8 @@ fn mailboxes_of(n: Option<&Node>) -> Vec<(String, String)> {
 
 fn join(list: &[(String, String)]) -> String {
     list.iter()
-        // Koma di nama ("Doe, John") dibuang supaya daftar alamat tetap bisa dipisah.
-        .map(|(n, e)| if n.is_empty() || n == e { e.clone() } else { format!("{} <{e}>", n.replace([',', '<', '>'], " ")) })
+        // Koma dan titik koma di nama ("Doe, John") dibuang supaya daftar alamat tetap bisa dipisah.
+        .map(|(n, e)| if n.is_empty() || n == e { e.clone() } else { format!("{} <{e}>", n.replace([',', ';', '<', '>'], " ")) })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -1295,14 +1295,12 @@ fn has_message_id(root: &Node, message_id: &str) -> bool {
 pub async fn save_draft(ews: &Ews, store: &crate::sync::Db, email: &str, o: &crate::ops::Outgoing, replace: Option<&str>) -> Result<String, Error> {
     let drafts = folder_by_role(store, "drafts").map_err(|_| Error::Rejected("Folder Draft tidak ada".into()))?;
     let files = files(ews, o).await?;
-    let mut draft = o.clone();
-    if draft.to.trim().is_empty() {
-        draft.to = email.to_string();
-    }
+    let draft = crate::smtp::with_recipient(o, email);
     let message = crate::smtp::build(crate::smtp::sender(store, email)?, &draft, &files)?;
     let id = create_mime(ews, &message.formatted(), &o.bcc, &drafts, false).await?.ok_or_else(|| Error::Rejected("Draft gagal disimpan".into()))?;
     if let Some(old) = replace {
-        delete_items(ews, &[old.to_string()]).await?;
+        // Sama seperti di IMAP: draft barunya sudah tersimpan, jadi draft lama yang gagal dibuang bukan kegagalan.
+        let _ = delete_items(ews, &[old.to_string()]).await;
         db(store).delete_emails(&[old.to_string()])?;
     }
     Ok(id)
@@ -1453,6 +1451,57 @@ mod tests {
         let list = join(&[("Doe, John".into(), "john@x.test".into()), (String::new(), "ani@x.test".into())]);
         assert_eq!(list, "Doe  John <john@x.test>, ani@x.test");
         assert_eq!(crate::ops::parse_addresses(&list).unwrap().len(), 2);
+        let list = join(&[("Budi; PT Maju".into(), "budi@x.test".into())]);
+        assert_eq!(crate::ops::parse_addresses(&list).unwrap().len(), 1, "{list}");
+    }
+
+    /// Exchange tiruan: `reply` memberi isi XML untuk tiap permintaan. Mengembalikan juga daftar permintaannya.
+    async fn fake(reply: impl Fn(&str) -> String + Send + 'static) -> (Ews, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/ews", l.local_addr().unwrap());
+        let log: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let seen = log.clone();
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = l.accept().await {
+                let (mut raw, mut buf) = (Vec::new(), [0u8; 65536]);
+                loop {
+                    let n = c.read(&mut buf).await.unwrap_or(0);
+                    raw.extend_from_slice(&buf[..n]);
+                    if n == 0 || String::from_utf8_lossy(&raw).contains("</soap:Envelope>") || String::from_utf8_lossy(&raw).contains("</s:Envelope>") {
+                        break;
+                    }
+                }
+                let body = String::from_utf8_lossy(&raw).to_string();
+                let out = reply(&body);
+                seen.lock().unwrap().push(body);
+                let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len()).as_bytes()).await;
+            }
+        });
+        (Ews { http: reqwest::Client::builder().no_proxy().build().unwrap(), url, username: "u".into(), password: "p".into() }, log)
+    }
+
+    #[tokio::test]
+    async fn draft_exchange_tidak_menambah_diri_sendiri_dan_tidak_gagal_karena_draft_lama() {
+        let (ews, log) = fake(|cmd| {
+            if cmd.contains("DeleteItem") {
+                r#"<r xmlns:m="m"><m:DeleteItemResponseMessage ResponseClass="Error"><m:MessageText>terkunci</m:MessageText><m:ResponseCode>ErrorAccessDenied</m:ResponseCode></m:DeleteItemResponseMessage></r>"#.into()
+            } else {
+                r#"<r xmlns:m="m" xmlns:t="t"><m:CreateItemResponseMessage ResponseClass="Success"><m:Items><t:Message><t:ItemId Id="baru"/></t:Message></m:Items></m:CreateItemResponseMessage></r>"#.into()
+            }
+        })
+        .await;
+        let mut st = crate::store::Store::memory().unwrap();
+        st.replace_mailboxes(&[crate::store::Mailbox { id: "d".into(), name: "Draft".into(), role: Some("drafts".into()), ..Default::default() }]).unwrap();
+        let d: crate::sync::Db = std::sync::Mutex::new(st);
+        let o = crate::ops::Outgoing { cc: "ani@x.test".into(), text: "x".into(), message_id: "m@x.test".into(), ..Default::default() };
+        // Draft barunya sudah tersimpan, jadi jawabannya harus id baru.
+        assert_eq!(save_draft(&ews, &d, "saya@x.test", &o, Some("lama")).await.unwrap(), "baru");
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let sent = log.lock().unwrap()[0].clone();
+        let mime = sent.split_once(r#"CharacterSet="UTF-8">"#).unwrap().1.split_once('<').unwrap().0;
+        let mail = crate::mime::email_from(&STANDARD.decode(mime).unwrap(), "x", "d", "", 0, vec![]);
+        assert_eq!((mail.to.as_str(), mail.cc.as_str()), ("", "ani@x.test"));
     }
 
     #[test]

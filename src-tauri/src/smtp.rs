@@ -226,17 +226,22 @@ pub async fn send_queued(s: &mut ImapSession, store: &Db, conf: &MailConf, passw
     Ok(())
 }
 
+/// Draft boleh tanpa penerima; MIME tetap butuh satu alamat, pakai alamat sendiri.
+pub fn with_recipient(o: &Outgoing, email: &str) -> Outgoing {
+    let mut draft = o.clone();
+    if [&draft.to, &draft.cc, &draft.bcc].iter().all(|l| l.trim().is_empty()) {
+        draft.to = email.to_string();
+    }
+    draft
+}
+
 /// Simpan draft ke folder Draft, ganti draft lama bila ada. Mengembalikan id `draft:<Message-ID>`
 /// karena UID baru tidak selalu diketahui (tanpa UIDPLUS).
 pub async fn save_draft(s: &mut ImapSession, store: &Db, email: &str, o: &Outgoing, replace: Option<&str>) -> Result<String, Error> {
     let drafts = db(store).mailbox_by_role("drafts")?.map(|m| m.id).ok_or_else(|| Error::Rejected("Folder Draft tidak ada".into()))?;
     let from = sender(store, email)?;
     let files = files(s, o).await?;
-    let mut draft = o.clone();
-    if [&draft.to, &draft.cc, &draft.bcc].iter().all(|l| l.trim().is_empty()) {
-        // Draft boleh tanpa penerima; MIME tetap butuh satu alamat, pakai alamat sendiri.
-        draft.to = email.to_string();
-    }
+    let draft = with_recipient(o, email);
     let message = build(from, &draft, &files)?;
     append(s, &drafts, "(\\Seen \\Draft)", &own_copy(message.formatted(), &draft.bcc)?).await?;
     if let Some(old) = replace {

@@ -184,8 +184,8 @@ export function Reader({ backend, email, thread, onSelect, onRead, onStar, onLoa
       {content?.invitations?.map((inv) => (
         <Invitation key={inv.blobId} backend={backend} invitation={inv} onShowCalendar={onShowCalendar} />
       ))}
-      {content ? <MailFrame html={content.html} allowRemote={remote} onOpenLink={(url) => {
-        const verdict = assessLink("", url);
+      {content ? <MailFrame html={content.html} allowRemote={remote} onOpenLink={(url, text) => {
+        const verdict = assessLink(text, url);
         if (verdict.level === "warn") { setConfirmLink(url); return; }
         backend.openLink(url).catch((e) => setNote(String(e)));
       }} /> : !error && <p className="note">{t("Memuat…")}</p>}

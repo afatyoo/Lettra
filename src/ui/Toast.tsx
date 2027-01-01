@@ -15,7 +15,7 @@ export function Toast({ message, actionLabel, onAction, onDone, until }: {
   useEffect(() => {
     const timer = setTimeout(() => done.current(), until ? until - Date.now() : 6000);
     return () => clearTimeout(timer);
-    // Aksi berikutnya bisa berteks sama: tombolnya yang baru menandai waktu mulai baru.
+    // Pesan yang sama dengan tindakan baru (mis. dua kali mengarsipkan) adalah toast baru.
   }, [message, until, onAction]);
 
   return (

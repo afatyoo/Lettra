@@ -32,16 +32,6 @@ describe("Toast", () => {
     expect(screen.getByText("Kedua")).toBeTruthy();
   });
 
-  it("aksi berikutnya dengan teks yang sama mendapat waktu penuh", () => {
-    vi.useFakeTimers();
-    const onDone = vi.fn();
-    const { rerender } = render(<Toast message="Dipindahkan" actionLabel="Urungkan" onAction={() => {}} onDone={onDone} />);
-    act(() => { vi.advanceTimersByTime(4000); });
-    rerender(<Toast message="Dipindahkan" actionLabel="Urungkan" onAction={() => {}} onDone={onDone} />);
-    act(() => { vi.advanceTimersByTime(4000); });
-    expect(onDone).not.toHaveBeenCalled();
-  });
-
   it("dengan batas waktu, hilang tepat waktunya walau digambar ulang", () => {
     vi.useFakeTimers();
     const onDone = vi.fn();
@@ -50,6 +40,18 @@ describe("Toast", () => {
     act(() => { vi.advanceTimersByTime(7000); });
     rerender(<Toast message="Mengirim" until={until} onDone={() => onDone()} />);
     act(() => { vi.advanceTimersByTime(2999); });
+    expect(onDone).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(onDone).toHaveBeenCalledTimes(1);
+  });
+
+  it("pesan yang sama untuk tindakan berikutnya tampil penuh 6 detik", () => {
+    vi.useFakeTimers();
+    const onDone = vi.fn();
+    const { rerender } = render(<Toast message="Email dipindahkan ke Arsip." actionLabel="Urungkan" onAction={() => {}} onDone={onDone} />);
+    act(() => { vi.advanceTimersByTime(5000); });
+    rerender(<Toast message="Email dipindahkan ke Arsip." actionLabel="Urungkan" onAction={() => {}} onDone={onDone} />);
+    act(() => { vi.advanceTimersByTime(5999); });
     expect(onDone).not.toHaveBeenCalled();
     act(() => { vi.advanceTimersByTime(1); });
     expect(onDone).toHaveBeenCalledTimes(1);
