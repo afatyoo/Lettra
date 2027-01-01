@@ -2440,3 +2440,83 @@ async fn pim_live_undangan_satu_kejadian_jmap() {
     g.expect(2, "Declined", "kejadian yang dibuang juga dikabarkan").await;
     crate::calendar::delete(&s, &a.db, &account, &id, false).await.unwrap();
 }
+
+/// Yang ditulis sampai apa adanya: subjek panjang, baris yang diawali titik, nama berkas dan isinya utuh.
+/// Bcc tercatat di salinan Terkirim milik sendiri, tidak di email yang diterima siapa pun.
+async fn kirim_utuh(make: fn(&std::path::Path) -> Arc<Active>) {
+    use base64::Engine;
+    let guest = Guest::new("utuh");
+    let (dir, di) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, raw) = (make(dir.path()), imap(di.path()));
+    let subject = format!("{} Ringkasan biaya: “naik” 10% — périodo ke dua 日本語 {}", guest.tag, "panjang sekali ".repeat(12).trim());
+    let text = format!(".titik di awal\n..dua titik\nFrom tanda lama\nhalo é 日本 🙂\n{}", "x".repeat(1500));
+    let bytes: Vec<u8> = (0..700_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+    let file = |name: &str, mime: &str, data: &[u8]| crate::ops::Upload { name: name.into(), mime: mime.into(), data: base64::engine::general_purpose::STANDARD.encode(data), blob_id: None, cid: None };
+    let long = format!("Laporan akhir tahun “final” é {} (1).pdf", "sangat panjang ".repeat(6).trim());
+    let message = crate::ops::Outgoing {
+        to: a.account.email.clone(), bcc: var("LETTRA_LIVE_GUEST"), subject: subject.clone(), html: "<p>halo <b>é 日本 🙂</b></p>".into(), text: text.clone(),
+        attachments: vec![file(&long, "application/pdf", &bytes), file("kosong.txt", "text/plain", b""), file("baris.txt", "text/plain", b"a\nb\r\n.\r\n..c\n")],
+        ..Default::default()
+    };
+    pull(&a).await;
+    crate::ops::queue_send(&a.db.lock().unwrap(), &a.account.email, message).unwrap();
+    let (done, err) = crate::outbox::send_due(&a).await;
+    assert!(err.is_none() && done.iter().all(|o| o.error.is_none()), "{err:?} {:?}", done.iter().map(|o| &o.error).collect::<Vec<_>>());
+    guest.expect(1, &guest.tag, "terkirim").await;
+
+    let s = guest.account.session().await.unwrap();
+    let ids = s.call("Email/query", serde_json::json!({ "filter": { "subject": guest.tag } })).await.unwrap()["ids"].clone();
+    let r = s.call("Email/get", serde_json::json!({ "ids": ids, "properties": ["subject", "attachments", "bcc", "blobId", "textBody", "bodyValues"], "fetchTextBodyValues": true })).await.unwrap();
+    let m = &r["list"][0];
+    assert_eq!(m["subject"].as_str().unwrap(), subject);
+    assert!(m["bcc"].is_null(), "{}", m["bcc"]);
+    let body = m["bodyValues"][m["textBody"][0]["partId"].as_str().unwrap()]["value"].as_str().unwrap().replace("\r\n", "\n");
+    assert_eq!(body.trim_end(), text);
+    let files = m["attachments"].as_array().unwrap();
+    assert_eq!(files.iter().map(|f| f["name"].as_str().unwrap()).collect::<Vec<_>>(), [long.as_str(), "kosong.txt", "baris.txt"]);
+    for (f, want) in files.iter().zip([bytes.as_slice(), b"", b"a\nb\r\n.\r\n..c\n"]) {
+        let got = s.download(f["blobId"].as_str().unwrap(), "x", "application/octet-stream").await.unwrap();
+        assert!(got == want, "{} berubah: {} dari {} byte", f["name"], got.len(), want.len());
+    }
+
+    // Salinan di kotak surat sendiri, mentah dari server.
+    use futures_util::TryStreamExt;
+    sync(&raw).await;
+    let sent = raw.db.lock().unwrap().mailbox_by_role("sent").unwrap().unwrap().id;
+    let mut imap = raw.imap().await.unwrap();
+    for (folder, listed) in [("INBOX", false), (sent.as_str(), true)] {
+        if listed && a.is_pop3() {
+            continue;
+        }
+        imap.examine(folder).await.unwrap();
+        let uids = crate::imap::uid_search(&mut imap, &format!("SUBJECT {}", crate::imap::quote(&guest.tag))).await.unwrap();
+        assert_eq!(uids.len(), 1, "{folder}");
+        let list: Vec<_> = imap.uid_fetch(uids.iter().next().unwrap().to_string(), "(UID BODY.PEEK[HEADER])").await.unwrap().try_collect().await.unwrap();
+        let head = format!("\n{}", String::from_utf8_lossy(list[0].header().unwrap()).to_ascii_lowercase());
+        assert_eq!(head.contains("\nbcc:"), listed, "{folder}: {head}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_kirim_utuh_jmap() {
+    kirim_utuh(jmap).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_kirim_utuh_imap() {
+    kirim_utuh(imap).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_kirim_utuh_ews() {
+    kirim_utuh(ews).await;
+}
+
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_kirim_utuh_pop3() {
+    kirim_utuh(pop3).await;
+}

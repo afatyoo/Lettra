@@ -1187,7 +1187,7 @@ async fn files(ews: &Ews, o: &crate::ops::Outgoing) -> Result<Vec<(String, Strin
     use base64::{Engine, engine::general_purpose::STANDARD};
     let mut out = Vec::new();
     for a in &o.attachments {
-        let data = if !a.data.is_empty() {
+        let data = if a.has_data() {
             STANDARD.decode(a.data.as_bytes()).map_err(|_| Error::Rejected(format!("Lampiran rusak: {}", a.name)))?
         } else if let Some(blob) = a.blob_id.as_deref().filter(|b| b.starts_with("ews:")) {
             attachment(ews, blob).await?.2

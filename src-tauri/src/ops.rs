@@ -22,6 +22,13 @@ pub struct Upload {
     pub cid: Option<String>,
 }
 
+impl Upload {
+    /// Isinya ikut di antrean. Berkas kosong (0 byte) juga sah: dikenali karena tidak menunjuk blob di server.
+    pub fn has_data(&self) -> bool {
+        !self.data.is_empty() || self.blob_id.as_deref().unwrap_or_default().is_empty()
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Outgoing {

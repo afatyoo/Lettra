@@ -209,7 +209,7 @@ fn lacks_data(f: &Value) -> bool {
 
 fn fill(payload: &mut Value, got: &HashMap<String, String>) {
     for f in payload["attachments"].as_array_mut().into_iter().flatten().filter(|f| lacks_data(f)) {
-        if let Some(data) = f["blobId"].as_str().and_then(|b| got.get(b)).filter(|d| !d.is_empty()).cloned() {
+        if let Some(data) = f["blobId"].as_str().and_then(|b| got.get(b)).cloned() {
             f["data"] = json!(data);
             f["blobId"] = Value::Null;
         }

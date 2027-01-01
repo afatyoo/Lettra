@@ -111,7 +111,7 @@ async fn files(s: &mut ImapSession, o: &Outgoing) -> Result<Vec<(String, String,
     use base64::{Engine, engine::general_purpose::STANDARD};
     let mut out = Vec::new();
     for a in &o.attachments {
-        let data = if !a.data.is_empty() {
+        let data = if a.has_data() {
             STANDARD.decode(a.data.as_bytes()).map_err(|_| Error::Rejected(format!("Lampiran rusak: {}", a.name)))?
         } else if let Some(blob) = a.blob_id.as_deref().filter(|b| b.starts_with("imap:")) {
             crate::imap::attachment(s, blob).await?.2
@@ -177,7 +177,7 @@ pub fn local_files(o: &Outgoing) -> Result<Vec<(String, String, Vec<u8>, Option<
     o.attachments
         .iter()
         .map(|a| {
-            if a.data.is_empty() {
+            if !a.has_data() {
                 return Err(Error::Rejected(format!("Lampiran tidak ditemukan: {}", a.name)));
             }
             let data = STANDARD.decode(a.data.as_bytes()).map_err(|_| Error::Rejected(format!("Lampiran rusak: {}", a.name)))?;
