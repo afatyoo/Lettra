@@ -226,7 +226,8 @@ impl Ring {
     }
 
     pub fn open_text(&self, what: &str, sealed: &str) -> Result<String, String> {
-        let raw = self.unseal(what, sealed, UNREADABLE)?;
+        // Mengimpor kunci pribadi lagi tidak menolong di sini, jadi pesannya tidak ikut pesan kunci pribadi.
+        let raw = self.unseal(what, sealed, UNREADABLE).map_err(|_| UNREADABLE)?;
         String::from_utf8(raw.to_vec()).map_err(|_| UNREADABLE.into())
     }
 
