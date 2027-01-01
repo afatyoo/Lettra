@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Backend } from "../data/backend";
 import { dayToUtc } from "./schedule";
 import { SettingsDialog } from "./SettingsDialog";
@@ -439,5 +439,44 @@ describe("SettingsDialog, setelan yang benar-benar berlaku", () => {
     fireEvent.change(screen.getByLabelText("Alamat tautan"), { target: { value: "contoh.com" } });
     fireEvent.click(screen.getByRole("button", { name: "Sisipkan" }));
     expect(exec).toHaveBeenCalledWith("createLink", false, "https://contoh.com");
+  });
+});
+
+describe("SettingsDialog, digambar ulang dan gagal menyimpan", () => {
+  it("digambar ulang saat mengetik tidak memindahkan fokus", async () => {
+    const p = setup();
+    fireEvent.click(screen.getByRole("tab", { name: "Tanda tangan" }));
+    const kotak = screen.getByLabelText("Isi tanda tangan");
+    kotak.focus();
+    cleanup();
+    const { rerender } = render(<SettingsDialog {...p} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Tanda tangan" }));
+    screen.getByLabelText("Isi tanda tangan").focus();
+    rerender(<SettingsDialog {...p} onClose={() => {}} />);
+    expect(document.activeElement).toBe(screen.getByLabelText("Isi tanda tangan"));
+    await act(async () => {});
+  });
+
+  it("setelan yang gagal disimpan kembali ke nilai lama", async () => {
+    setup({ settings: vi.fn(async () => ({ syncMinutes: "15", notifications: "on" })), setSetting: vi.fn(async () => { throw "gagal"; }) } as unknown as Partial<Backend>);
+    const pilih = screen.getByLabelText("Sinkronisasi") as HTMLSelectElement;
+    await waitFor(() => expect(pilih.value).toBe("15"));
+    fireEvent.change(pilih, { target: { value: "0" } });
+    await screen.findByRole("alert");
+    expect(pilih.value).toBe("15");
+    const kotak = screen.getByLabelText("Notifikasi email baru") as HTMLInputElement;
+    fireEvent.click(kotak);
+    await waitFor(() => expect(kotak.checked).toBe(true));
+  });
+
+  it("galat kuota hilang setelah berhasil dimuat ulang", async () => {
+    let gagal = true;
+    setup({ quota: vi.fn(async () => { if (gagal) throw "putus"; return [{ name: "Email", used: 1, limit: 10 }]; }) } as unknown as Partial<Backend>);
+    fireEvent.click(await screen.findByRole("tab", { name: "Penyimpanan" }));
+    await screen.findByText("putus");
+    gagal = false;
+    fireEvent.click(screen.getByRole("tab", { name: "Umum" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Penyimpanan" }));
+    await waitFor(() => expect(screen.queryByText("putus")).toBeNull());
   });
 });

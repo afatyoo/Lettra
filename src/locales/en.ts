@@ -408,6 +408,7 @@ export const en: Record<string, string> = {
   "Mengirim: {subject}": "Sending: {subject}",
   "Mengirim tanda baca…": "Sending read receipt…",
   "Mengunduh…": "Downloading…",
+  "tidak diketahui": "unknown",
   "Menu {name}": "{name} menu",
   "Menu label {name}": "{name} label menu",
   "Menunggu dikirim": "Waiting to send",

@@ -91,13 +91,17 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   const [identityName, setIdentityName] = useState("");
   const [hold, setHold] = useState(DEFAULT_HOLD);
   const [trusted, setTrusted] = useState<string[]>([]);
-  const [umum, setUmum] = useState<Record<string, string>>({});
+  const [umum, setUmum] = useState<Record<string, string | undefined>>({});
   /** null: status di sistem belum terbaca. */
   const [autostart, setAutostart] = useState<boolean | null>(null);
   const [sieve, setSieve] = useState<SieveState | null>(null);
   const [sieveRules, setSieveRules] = useState<Rule[]>([]);
   const [sieveFolders, setSieveFolders] = useState<Folder[]>([]);
   const [sieveLabels, setSieveLabels] = useState<LabelDef[]>([]);
+  const rulesNow = useRef(sieveRules);
+  rulesNow.current = sieveRules;
+  /** Aturan yang diubah selagi penyimpanan berjalan tetap dianggap belum disimpan. */
+  const sieveDone = () => { const same = rulesNow.current === sieveRules; setSieveDirty(!same); setSieveSaved(same); setAskReplace(null); };
   const [sieveDirty, setSieveDirty] = useState(false);
   const [sieveError, setSieveError] = useState("");
   const [sieveSaved, setSieveSaved] = useState(false);
@@ -140,8 +144,8 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
       .catch((e) => setError(String(e)));
   }
 
+  useEffect(() => { dialog.current?.focus(); }, []);
   useEffect(() => {
-    dialog.current?.focus();
     function onKey(e: KeyboardEvent) {
       // Editor aturan masih terbuka: Esc tidak boleh membuang aturan yang belum disimpan.
       if (e.key === "Escape" && !editingRule.current) onClose();
@@ -156,7 +160,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
   }, [backend]);
 
   useEffect(() => {
-    if (section === "tentang" && !version) backend.version().then(setVersion).catch(() => setVersion("tidak diketahui"));
+    if (section === "tentang" && !version) backend.version().then(setVersion).catch(() => setVersion(t("tidak diketahui")));
   }, [section, version, backend]);
 
   useEffect(() => {
@@ -243,7 +247,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
           fromDate: v.fromDate?.endsWith("T00:00:00Z") ? dayToUtc(utcToDay(v.fromDate, false), false) : v.fromDate,
           toDate: v.toDate?.endsWith("T23:59:59Z") ? dayToUtc(utcToDay(v.toDate, true), true) : v.toDate,
         };
-        setLibur(next); setLiburDraft(next);
+        setLibur(next); setLiburDraft(next); setLiburError("");
       })
       .catch((e) => setLiburError(String(e)));
   }, [section, libur, backend]);
@@ -260,7 +264,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
 
   useEffect(() => {
     if (section !== "penyimpanan" || quotas) return;
-    backend.quota().then(setQuotas).catch((e) => setQuotaError(String(e)));
+    backend.quota().then((q) => { setQuotas(q); setQuotaError(""); }).catch((e) => setQuotaError(String(e)));
   }, [section, quotas, backend]);
 
   useEffect(() => {
@@ -382,7 +386,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                 <div className="setting-row" key={key}>
                   <label htmlFor={`umum-${key}`}>{label}</label>
                   <select id={`umum-${key}`} value={umum[key] ?? (key === "syncMinutes" ? "5" : opsi[0][0])} onChange={async (e) => {
-                    const value = e.target.value;
+                    const value = e.target.value, before = umum[key];
                     setUmum((old) => ({ ...old, [key]: value }));
                     setError(""); setSaved(false);
                     try {
@@ -390,7 +394,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                       if (key === "theme") (await import("./theme")).applyTheme(value);
                       if (key === "density") (await import("./theme")).applyDensity(value);
                       setSaved(true);
-                    } catch (err) { setError(String(err)); }
+                    } catch (err) { setUmum((old) => ({ ...old, [key]: before })); setError(String(err)); }
                   }}>
                     {opsi.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
                   </select>
@@ -404,9 +408,10 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                 <label className="cal-check" key={key}>
                   <input type="checkbox" checked={(umum[key] ?? (key === "hideOnClose" ? "off" : "on")) !== "off"} aria-label={label}
                     onChange={async (e) => {
-                      const value = e.target.checked ? "on" : "off";
+                      const value = e.target.checked ? "on" : "off", before = umum[key];
                       setUmum((old) => ({ ...old, [key]: value }));
-                      try { await backend.setSetting(key, value); setSaved(true); } catch (err) { setError(String(err)); }
+                      setError(""); setSaved(false);
+                      try { await backend.setSetting(key, value); setSaved(true); } catch (err) { setUmum((old) => ({ ...old, [key]: before })); setError(String(err)); }
                     }} />
                   {label}
                 </label>
@@ -565,7 +570,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                   setHold(detik);
                   setError("");
                   setSaved(false);
-                  try { await backend.setSetting("holdSeconds", String(detik)); setSaved(true); } catch (err) { setError(String(err)); }
+                  try { await backend.setSetting("holdSeconds", String(detik)); setSaved(true); } catch (err) { setHold(hold); setError(String(err)); }
                 }}>
                   <option value={0}>{t("Langsung")}</option>
                   <option value={10}>{t("10 detik")}</option>
@@ -628,7 +633,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                             [next[index - 1], next[index]] = [next[index], next[index - 1]];
                             return next;
                           });
-                          setSieveDirty(true);
+                          setSieveDirty(true); setSieveSaved(false);
                         }}>↑</button>
                       <button className="icon-btn" aria-label={t("Turunkan {name}", { name: rule.name })} disabled={index === sieveRules.length - 1}
                         onClick={() => {
@@ -637,7 +642,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                             [next[index + 1], next[index]] = [next[index], next[index + 1]];
                             return next;
                           });
-                          setSieveDirty(true);
+                          setSieveDirty(true); setSieveSaved(false);
                         }}>↓</button>
                       <button className="link" onClick={() => setEditing(rule)}>{t("Ubah")}</button>
                       <button className="link danger" onClick={() => {
@@ -654,7 +659,7 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                       setSieveError("");
                       try {
                         await backend.sieveSave(sieveRules, false);
-                        setSieveDirty(false); setSieveSaved(true); setAskReplace(null);
+                        sieveDone();
                       } catch (e) {
                         const pesan = String(e);
                         if (pesan.startsWith("OTHER_ACTIVE:")) { setAskReplace(pesan.slice(13)); return; }
@@ -669,7 +674,8 @@ export function SettingsDialog({ backend, signature, initialSection = "umum", on
                       <button className="btn-danger" onClick={async () => {
                         try {
                           await backend.sieveSave(sieveRules, true);
-                          setSieveDirty(false); setSieveSaved(true); setAskReplace(null);
+                          sieveDone();
+                          setSieve((old) => old && { ...old, otherActive: null });
                         } catch (e) { setSieveError(String(e)); }
                       }}>{t("Lanjutkan")}</button>
                       <button className="btn-line" onClick={() => setAskReplace(null)}>{t("Batal")}</button>
