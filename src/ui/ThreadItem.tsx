@@ -47,7 +47,7 @@ export function ThreadItem({ backend, email, onOpen, onRead }: { backend: Backen
               <button className="btn-line" onClick={() => setRisky(null)}>{t("Batal")}</button>
             </div>
           )}
-          {content ? <MailFrame html={content.html} allowRemote={remote} onOpenLink={(url) => (assessLink("", url).level === "warn" ? setRisky(url) : visit(url))} />
+          {content ? <MailFrame html={content.html} allowRemote={remote} onOpenLink={(url, text) => (assessLink(text, url).level === "warn" ? setRisky(url) : visit(url))} />
             : !error && <p className="note">{t("Memuat…")}</p>}
           <button className="link thread-full" onClick={onOpen}>{email.hasAttachment ? t("Buka email ini dan lampirannya") : t("Buka email ini")}</button>
         </div>
