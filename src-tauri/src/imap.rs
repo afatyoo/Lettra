@@ -358,17 +358,25 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: b
         }
     };
     let mut changed = Vec::new();
+    // Perubahan pada email yang aksinya belum terkirim ditinggal dulu, dan diminta lagi di putaran berikutnya.
+    let mut skipped = false;
     for (set, query) in queries {
         let list: Vec<_> = s.uid_fetch(set, query).await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
         for f in &list {
-            let Some(m) = f.uid.and_then(|u| known.get(&u)) else { continue };
-            if pending.contains(&m.id) {
+            let Some(uid) = f.uid else { continue };
+            let Some(m) = known.get(&uid) else {
+                // Di layar sudah pindah, di server masih di sini.
+                skipped |= pending.contains(&email_id(uv, uid, folder));
                 continue;
-            }
+            };
             let kw = keywords(flag_strings(f).into_iter());
             let unread = !kw.iter().any(|k| k == "$seen");
             let flagged = kw.iter().any(|k| k == "$flagged");
             if m.unread != unread || m.flagged != flagged || m.keywords != kw {
+                if pending.contains(&m.id) {
+                    skipped = true;
+                    continue;
+                }
                 let mut m = m.clone();
                 m.unread = unread;
                 m.flagged = flagged;
@@ -394,7 +402,7 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: b
     fresh_uids.sort_unstable_by(|a, b| b.cmp(a));
     drop_marked(s, &mut fresh_uids).await?;
     // Unduhan pertama memang dibatasi; di atas itu, sisanya menyusul di putaran berikutnya.
-    let complete = max_known == 0 || fresh_uids.len() <= BATCH;
+    let complete = !skipped && (max_known == 0 || fresh_uids.len() <= BATCH);
     fresh_uids.truncate(BATCH);
     let fresh = fetch_headers(s, folder, uv, &fresh_uids).await?;
     {
@@ -410,7 +418,7 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: b
         // Koneksi putus: jangan catat folder ini sebagai selesai dengan jumlah yang salah.
         Err(e) => return Err(e),
     };
-    if let Some(m) = mbox.highest_modseq.filter(|_| condstore) {
+    if let Some(m) = mbox.highest_modseq.filter(|_| condstore && !skipped) {
         db(store).set_meta(&modseq_key, &m.to_string())?;
     }
     // UID tertinggi yang pernah ada di folder ini. Tanpa catatan ini, folder yang dikosongkan
@@ -1597,6 +1605,34 @@ mod tests {
         let n = sent(&log, "EXAMINE").len();
         sync(&mut s, &d).await.unwrap();
         assert_eq!(sent(&log, "EXAMINE").len(), n);
+    }
+
+    #[tokio::test]
+    async fn perubahan_dari_perangkat_lain_tidak_hilang_selama_pindah_ditahan() {
+        let (mut s, log) = fake(move |cmd| match cmd {
+            c if c.starts_with("LIST") => ("* LIST () \"/\" INBOX\r\n".into(), "OK x"),
+            c if c.starts_with("CAPABILITY") => ("* CAPABILITY IMAP4rev1 CONDSTORE\r\n".into(), "OK x"),
+            c if c.starts_with("STATUS") => ("* STATUS INBOX (MESSAGES 2 UIDNEXT 12 UIDVALIDITY 1 UNSEEN 0 HIGHESTMODSEQ 9)\r\n".into(), "OK x"),
+            c if c.starts_with("EXAMINE") => (opened(2), "OK x"),
+            "UID SEARCH ALL" => ("* SEARCH 10 11\r\n".into(), "OK x"),
+            "UID SEARCH UNSEEN" => ("* SEARCH\r\n".into(), "OK x"),
+            c if c.contains("CHANGEDSINCE 5") => ("* 2 FETCH (UID 11 FLAGS (\\Flagged))\r\n".into(), "OK x"),
+            _ => (String::new(), "OK x"),
+        })
+        .await;
+        let d: Db = std::sync::Mutex::new(Store::memory().unwrap());
+        db(&d).set_meta("imap.uv.INBOX", "1").unwrap();
+        db(&d).set_meta("imap.modseq.INBOX", "5").unwrap();
+        db(&d).upsert_emails(&[cached(10), cached(11)]).unwrap();
+        let id = email_id(1, 11, "INBOX");
+        crate::ops::queue_email(&mut db(&d), "move", serde_json::json!({ "id": id, "mailbox": "Arsip" }), true).unwrap();
+        sync(&mut s, &d).await.unwrap();
+        // Diurungkan: bintang dari perangkat lain tetap sampai.
+        crate::ops::queue_email(&mut db(&d), "move", serde_json::json!({ "id": id, "mailbox": "INBOX" }), true).unwrap();
+        crate::ops::release_moves(&db(&d)).unwrap();
+        flush(&mut s, &d).await.unwrap();
+        sync(&mut s, &d).await.unwrap();
+        assert!(db(&d).email(&id).unwrap().unwrap().flagged, "{:?}", sent(&log, "UID FETCH"));
     }
 
     #[tokio::test]

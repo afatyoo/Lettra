@@ -680,7 +680,6 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
     // Unduhan awal bisa butuh beberapa putaran; isinya email lama, bukan email masuk.
     let first = state.is_none() || db(store).meta(&more_key)?.is_some();
     let found = found_ids(&db(store), folder)?;
-    let pending: HashSet<String> = db(store).ops()?.iter().filter_map(|o| o.payload["id"].as_str().map(str::to_string)).collect();
     let mut fresh = Vec::new();
     let mut more = false;
     for _ in 0..PAGES {
@@ -698,11 +697,7 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
             for ch in &c.children {
                 match ch.name.as_str() {
                     "Create" | "Update" => {
-                        if let Some(m) = ch.children.iter().find_map(|i| email_of(i, folder)) {
-                            if !pending.contains(&m.id) {
-                                upserts.push(m);
-                            }
-                        }
+                        upserts.extend(ch.children.iter().find_map(|i| email_of(i, folder)));
                     }
                     "Delete" => {
                         if let Some(id) = ch.child("ItemId").and_then(|i| i.attr("Id")) {
@@ -722,6 +717,10 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
         check_seals(ews, &unsure, &mut upserts).await;
         {
             let mut st = db(store);
+            // Status sinkron maju terus, jadi perubahan dari perangkat lain tidak boleh dilewati walau emailnya
+            // punya aksi yang belum terkirim: aksinya dipasang lagi di atasnya.
+            let queued: Vec<_> = st.ops()?.into_iter().filter(|o| crate::ops::EMAIL_KINDS.contains(&o.kind.as_str())).collect();
+            upserts.retain(|m| !queued.iter().any(|o| o.kind == "destroy" && o.payload["id"] == m.id.as_str()));
             for m in upserts.iter_mut() {
                 let old = st.email(&m.id)?;
                 if m.unread && (old.is_none() || found.contains(&m.id)) {
@@ -732,9 +731,6 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
             }
             let mut changed = upserts;
             for (id, read) in reads {
-                if pending.contains(&id) {
-                    continue;
-                }
                 if let Some(mut m) = st.email(&id)? {
                     m.unread = !read;
                     m.keywords.retain(|k| k != "$seen");
@@ -745,6 +741,9 @@ pub async fn sync_folder(ews: &Ews, store: &crate::sync::Db, folder: &str) -> Re
                 }
             }
             st.upsert_emails(&changed)?;
+            for op in queued.iter().filter(|o| changed.iter().any(|m| o.payload["id"] == m.id.as_str())) {
+                crate::ops::apply_local(&mut st, &op.kind, &op.payload)?;
+            }
             st.delete_emails(&deletes)?;
         }
         let new_state = root.find("SyncState").map(|n| n.text.trim().to_string()).filter(|s| !s.is_empty());
@@ -1479,6 +1478,21 @@ mod tests {
             }
         });
         (Ews { http: reqwest::Client::builder().no_proxy().build().unwrap(), url, username: "u".into(), password: "p".into() }, log)
+    }
+
+    #[tokio::test]
+    async fn perubahan_dari_perangkat_lain_tidak_hilang_selama_aksi_menunggu() {
+        let (ews, _) = fake(|_| r#"<r xmlns:m="m" xmlns:t="t"><m:SyncFolderItemsResponseMessage ResponseClass="Success"><m:SyncState>S2</m:SyncState><m:IncludesLastItemInRange>true</m:IncludesLastItemInRange><m:Changes><t:ReadFlagChange><t:ItemId Id="a"/><t:IsRead>true</t:IsRead></t:ReadFlagChange><t:ReadFlagChange><t:ItemId Id="b"/><t:IsRead>true</t:IsRead></t:ReadFlagChange></m:Changes></m:SyncFolderItemsResponseMessage></r>"#.into()).await;
+        let mut st = crate::store::Store::memory().unwrap();
+        let mail = |id: &str| crate::store::Email { id: id.into(), mailbox_ids: vec!["in".into()], unread: true, ..Default::default() };
+        st.upsert_emails(&[mail("a"), mail("b")]).unwrap();
+        crate::ops::queue_email(&mut st, "move", serde_json::json!({ "id": "a", "mailbox": "arsip" }), true).unwrap();
+        crate::ops::queue_email(&mut st, "seen", serde_json::json!({ "id": "b", "value": false }), false).unwrap();
+        let d: crate::sync::Db = std::sync::Mutex::new(st);
+        sync_folder(&ews, &d, "in").await.unwrap();
+        let a = db(&d).email("a").unwrap().unwrap();
+        assert_eq!((a.unread, a.mailbox_ids), (false, vec!["arsip".to_string()]));
+        assert!(db(&d).email("b").unwrap().unwrap().unread, "aksi sendiri yang belum terkirim tetap berlaku");
     }
 
     #[tokio::test]
