@@ -50,7 +50,7 @@ describe("Composer, tanda tangan berformat", () => {
   const library = {
     list: [
       { id: "s1", name: "Kantor", text: "Uji", html: `<b>Uji</b><br><img data-cid="sig-logo" src="${logo}">` },
-      { id: "s2", name: "Tim", text: "Tim Aktiva" },
+      { id: "s2", name: "Tim", text: "Tim Uji" },
     ],
     newId: "s1", replyId: "s1", byIdentity: { b: { newId: "s2", replyId: "s2" } },
   };
@@ -59,7 +59,7 @@ describe("Composer, tanda tangan berformat", () => {
     render(<Composer draft={draft} backend={backendTiruan()} addresses={[]} onClose={() => {}} library={library} />);
     const pilih = await screen.findByLabelText("Dari");
     fireEvent.change(pilih, { target: { value: "b" } });
-    await waitFor(() => expect(document.querySelector("[data-signature]")!.textContent).toContain("Tim Aktiva"));
+    await waitFor(() => expect(document.querySelector("[data-signature]")!.textContent).toContain("Tim Uji"));
   });
   it("logo tanda tangan ikut terkirim sebagai lampiran inline", async () => {
     localStorage.clear();
@@ -146,11 +146,11 @@ describe("Composer, tautan, Balas ke, dan letak tanda tangan", () => {
 
   it("balasan memakai identitas dan tanda tangan draft, di atas kutipan, lalu ikut terkirim", async () => {
     const b = backendTiruan();
-    const lib = { list: [{ id: "s2", name: "Tim", text: "Tim Aktiva" }], newId: null, replyId: null, byIdentity: { b: { newId: "s2", replyId: "s2" } } };
+    const lib = { list: [{ id: "s2", name: "Tim", text: "Tim Uji" }], newId: null, replyId: null, byIdentity: { b: { newId: "s2", replyId: "s2" } } };
     render(<Composer library={lib} backend={b} addresses={[]} onClose={() => {}}
       draft={{ ...emptyDraft, to: "b@x.test", subject: "Re: S", inReplyTo: "m", identityId: "b", html: "<p><br></p><p data-quote>Pada x, y menulis:</p><blockquote>lama</blockquote>" }} />);
-    await waitFor(() => expect(isi().textContent).toContain("Tim Aktiva"));
-    expect(isi().innerHTML.indexOf("Tim Aktiva")).toBeLessThan(isi().innerHTML.indexOf("data-quote"));
+    await waitFor(() => expect(isi().textContent).toContain("Tim Uji"));
+    expect(isi().innerHTML.indexOf("Tim Uji")).toBeLessThan(isi().innerHTML.indexOf("data-quote"));
     expect((screen.getByLabelText("Dari") as HTMLSelectElement).value).toBe("b");
     fireEvent.click(screen.getByRole("button", { name: "Kirim" }));
     await waitFor(() => expect(b.send).toHaveBeenCalled());

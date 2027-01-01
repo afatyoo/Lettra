@@ -4,7 +4,7 @@
 
 A desktop email client for macOS, Windows and Linux that talks to the server over [JMAP](https://jmap.io), with IMAP, POP3 and Microsoft Exchange (EWS) accounts as well. Developed and tested against [Stalwart](https://stalw.art).
 
-> **Status: 0.1.3.** Lettra is still young. Exchange support is experimental, and the encryption has not been reviewed by an outside expert. Please report problems in [Issues](https://github.com/afatyoo/Lettra/issues).
+> **Status: 0.1.3**, with 0.2.0-beta.1 for people who turn on **Get beta versions** in Settings > About. Lettra is still young. Exchange support is experimental, and the encryption has not been reviewed by an outside expert. Please report problems in [Issues](https://github.com/afatyoo/Lettra/issues).
 
 ## Download
 
