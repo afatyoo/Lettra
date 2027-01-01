@@ -995,7 +995,9 @@ pub async fn flush(s: &mut ImapSession, store: &Db) -> Result<Vec<String>, Error
             continue;
         }
         let id = op.payload["id"].as_str().unwrap_or_default().to_string();
-        let result = if crate::ops::EMAIL_KINDS.contains(&op.kind.as_str()) {
+        let result = if op.kind == "destroy" && id.starts_with("draft:") {
+            crate::smtp::destroy_draft(s, store, &id).await
+        } else if crate::ops::EMAIL_KINDS.contains(&op.kind.as_str()) {
             execute(s, &caps, &op).await
         } else {
             Err(Error::Rejected("Tidak tersedia untuk akun IMAP".into()))
@@ -1500,6 +1502,26 @@ mod tests {
 
     fn opened(exists: u32) -> String {
         format!("* {exists} EXISTS\r\n* OK [UIDVALIDITY 1] x\r\n* OK [UIDNEXT 900] x\r\n")
+    }
+
+    /// Draft yang dibuang tanpa koneksi: penghapusannya menyusul, bukan tertinggal di folder Draft selamanya.
+    #[tokio::test]
+    async fn draft_yang_dibuang_dari_antrean_terhapus_di_server() {
+        let (mut s, log) = fake(|cmd| match cmd {
+            c if c.starts_with("SELECT") => (opened(1), "OK x"),
+            c if c.starts_with("UID SEARCH") => ("* SEARCH 7\r\n".into(), "OK x"),
+            c if c.starts_with("CAPABILITY") => ("* CAPABILITY IMAP4rev1 UIDPLUS\r\n".into(), "OK x"),
+            _ => (String::new(), "OK x"),
+        })
+        .await;
+        let mut st = Store::memory().unwrap();
+        st.replace_mailboxes(&[crate::store::Mailbox { id: "Draf".into(), name: "Draf".into(), role: Some("drafts".into()), unread: 0, total: 1, sort: 0, depth: 0, path: String::new() }]).unwrap();
+        st.push_op("destroy", &serde_json::json!({ "id": "draft:a@x" })).unwrap();
+        let store: Db = std::sync::Mutex::new(st);
+        assert!(flush(&mut s, &store).await.unwrap().is_empty());
+        assert!(sent(&log, "UID SEARCH")[0].contains("a@x"));
+        assert_eq!(sent(&log, "UID EXPUNGE"), ["UID EXPUNGE 7"]);
+        assert!(db(&store).ops().unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -1194,22 +1194,34 @@ pub async fn save_draft(state: State<'_, AppState>, account: Option<String>, mut
 #[tauri::command]
 pub async fn discard_draft(state: State<'_, AppState>, account: Option<String>, id: String) -> Result<(), String> {
     let a = owner(&state, account)?;
+    discard(&a, id).await
+}
+
+async fn discard(a: &Active, id: String) -> Result<(), String> {
+    match remove_draft(a, &id).await {
+        // Tanpa koneksi penghapusannya menunggu di antrean. Kalau dilupakan, email yang sudah terkirim tetap tampak sebagai draft.
+        Err(Error::Offline(_)) => {
+            let mut db = lock(&a.db);
+            db.delete_emails(&[id.clone()])?;
+            db.push_op("destroy", &serde_json::json!({ "id": id })).map(|_| ())
+        }
+        other => Ok(other?),
+    }
+}
+
+async fn remove_draft(a: &Active, id: &str) -> Result<(), Error> {
     if a.is_pop3() {
         return Ok(());
     }
+    if a.mail().is_none() {
+        return ops::draft_destroy(&a.session().await?, id).await;
+    }
     if a.is_ews() {
-        crate::ews::delete_items(&a.ews()?, &[id.clone()]).await?;
-        a.db.lock().unwrap_or_else(|p| p.into_inner()).delete_emails(&[id])?;
-        return Ok(());
+        crate::ews::delete_items(&a.ews()?, &[id.to_string()]).await?;
+    } else {
+        crate::smtp::destroy_draft(&mut *a.imap().await?, &a.db, id).await?;
     }
-    if a.mail().is_some() {
-        let mut s = a.imap().await?;
-        crate::smtp::destroy_draft(&mut s, &a.db, &id).await?;
-        a.db.lock().unwrap_or_else(|p| p.into_inner()).delete_emails(&[id])?;
-        return Ok(());
-    }
-    let s = a.session().await?;
-    ops::draft_destroy(&s, &id).await.map_err(|e| e.to_string())
+    Ok(lock(&a.db).delete_emails(&[id.to_string()])?)
 }
 
 /// Isi satu percakapan, lintas folder. Tanpa koneksi memakai cache.
@@ -3856,7 +3868,7 @@ mod pst_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_setting, mark_read, new_mail_text, next_saved_id, safe_name, send_moves, stored_settings, write_download};
+    use super::{check_setting, discard, mark_read, new_mail_text, next_saved_id, safe_name, send_moves, stored_settings, write_download};
     use crate::store::{Email, Mailbox, Store};
 
     /// Server yang tidak bisa dihubungi: perubahan yang belum sampai tidak boleh tampak berhasil.
@@ -3868,6 +3880,11 @@ mod tests {
         let mail = MailConf { protocol: Protocol::Imap, incoming: server.clone(), smtp: server, pop_delete: false, ews_url: None };
         let account = crate::account::Account { email: "putus@lettra.test".into(), server: "imap://127.0.0.1".parse().unwrap(), mail: Some(mail) };
         let a = crate::account::for_test(dir.path(), account, "rahasia");
+        // Draft yang sudah dibuang atau terkirim: penghapusannya di server menunggu di antrean.
+        discard(&a, "draft:a@x".into()).await.unwrap();
+        let op = a.db.lock().unwrap().ops().unwrap().remove(0);
+        assert_eq!((op.kind.as_str(), &op.payload["id"]), ("destroy", &serde_json::json!("draft:a@x")));
+        a.db.lock().unwrap().delete_op(op.id).unwrap();
         let id = "i1.5.INBOX".to_string();
         {
             let mut st = a.db.lock().unwrap();
