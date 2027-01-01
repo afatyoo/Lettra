@@ -67,7 +67,7 @@ const empty: Snapshot = { folders: [], emails: [], outbox: [], addresses: [] };
 /** Email dari notifikasi akun lain, dibuka setelah akunnya berganti. */
 let openAfterSwitch: { account: string; id: string; mailboxId: string } | { account: string; uid: string } | null = null;
 
-export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAccount: (next: AccountInfo | null) => void }) {
+export function Mailbox({ backend: chosen, initialNotice = "", onAccount }: { backend: Backend; initialNotice?: string; onAccount: (next: AccountInfo | null) => void }) {
   const backend = useMemo(() => routed(chosen), [chosen]);
   const [accounts, setAccounts] = useState<{ email: string; unread: number }[]>([]);
   /** Folder dan label tiap akun, terisi selama kotak masuk gabungan dibuka. */
@@ -86,7 +86,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   /** Tanda tangan untuk jendela tulis, bila pengirimnya bukan akun yang dipilih. */
   const [draftLib, setDraftLib] = useState<SignatureLibrary | null>(null);
   const [status, setStatus] = useState<Status>({ offline: false, needLogin: false, message: null });
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState(initialNotice);
   const [signature, setSignature] = useState("");
   const [sigLib, setSigLib] = useState<SignatureLibrary>({ list: [], newId: null, replyId: null });
   const [settingsOpen, setSettingsOpen] = useState(false);

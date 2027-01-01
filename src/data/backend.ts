@@ -92,7 +92,8 @@ export type Identity = { id: string; name: string; email: string; textSignature:
 export type Outgoing = { to: string; cc: string; bcc: string; subject: string; html: string; text: string; inReplyTo: string | null; attachments: Upload[]; identityId?: string | null; holdSeconds?: number; /** Kirim terjadwal: waktu mutlak (ISO, UTC), menggantikan `holdSeconds`. */ sendAt?: string | null; requestReceipt?: boolean; priority?: string; replyTo?: string; protect?: Protect | null };
 export type Status = { offline: boolean; needLogin: boolean; message: string | null };
 export type Action = "flag" | "seen" | "move" | "destroy";
-export type AccountInfo = { email: string; server: string };
+/** `problem`: akun lain yang gagal dibuka saat Lettra dimulai. */
+export type AccountInfo = { email: string; server: string; problem?: string };
 export type AccountSummary = { email: string; server: string; unread: number; current: boolean };
 
 /** "quiet": diizinkan, tetapi banner dimatikan. */

@@ -98,10 +98,13 @@ pub(crate) fn account_count(app: &AppHandle) -> usize {
 pub struct AccountInfo {
     email: String,
     server: String,
+    /// Akun lain yang gagal dibuka saat Lettra dimulai.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<String>,
 }
 
 fn info(a: &Active) -> AccountInfo {
-    AccountInfo { email: a.account.email.clone(), server: a.account.server.to_string().trim_end_matches('/').to_string() }
+    AccountInfo { email: a.account.email.clone(), server: a.account.server.to_string().trim_end_matches('/').to_string(), problem: None }
 }
 
 #[derive(Serialize, Clone)]
@@ -595,6 +598,7 @@ pub async fn account_add(app: AppHandle, state: State<'_, AppState>, email: Stri
     let account = Account { email: email.clone(), server: url, mail: None };
     let a = account::sign_in(&dir, account.clone(), tokens)?;
     accounts::save(&dir, &accounts::add_account(accounts::load(&dir)?, account))?;
+    inherit_settings(&state, &a)?;
     start_account(&app, &state, a.clone());
     *lock(&state.current) = Some(email);
     status(&app, None);
@@ -652,6 +656,7 @@ pub async fn mail_add(app: AppHandle, state: State<'_, AppState>, email: String,
     let account = Account { email: email.clone(), server, mail: Some(conf) };
     let a = account::sign_in_password(&dir, account.clone(), &password)?;
     accounts::save(&dir, &accounts::add_account(accounts::load(&dir)?, account))?;
+    inherit_settings(&state, &a)?;
     start_account(&app, &state, a.clone());
     *lock(&state.current) = Some(email);
     status(&app, None);
@@ -722,15 +727,32 @@ pub async fn restore(app: AppHandle, state: State<'_, AppState>) -> Result<Optio
     }
     let dir = data_dir(&app)?;
     let f = accounts::load(&dir)?;
-    for account in f.accounts.clone() {
-        if let Some(a) = account::open_saved(&dir, account)? {
-            start_account(&app, &state, a);
-        }
+    let (opened, problem) = open_all(f.accounts.clone(), |account| account::open_saved(&dir, account))?;
+    for a in opened {
+        start_account(&app, &state, a);
     }
     let terbuka: Vec<String> = lock(&state.accounts).iter().map(|a| a.account.email.clone()).collect();
     let pilih = f.current.filter(|c| terbuka.contains(c)).or_else(|| terbuka.first().cloned());
     *lock(&state.current) = pilih;
-    Ok(active(&state).ok().map(|a| info(&a)))
+    Ok(active(&state).ok().map(|a| AccountInfo { problem, ..info(&a) }))
+}
+
+/// Satu akun yang gagal dibuka (keychain atau databasenya) tidak menutup akun lain; galatnya ikut dikembalikan.
+fn open_all<T>(list: Vec<Account>, open: impl Fn(Account) -> Result<Option<T>, String>) -> Result<(Vec<T>, Option<String>), String> {
+    let (mut opened, mut problem) = (Vec::new(), None);
+    for account in list {
+        let email = account.email.clone();
+        match open(account) {
+            Ok(a) => opened.extend(a),
+            Err(e) => {
+                problem.get_or_insert((email, e));
+            }
+        }
+    }
+    match problem {
+        Some((_, e)) if opened.is_empty() => Err(e),
+        p => Ok((opened, p.map(|(email, e)| format!("Akun {email} tidak bisa dibuka: {e}")))),
+    }
 }
 
 /// Keluarkan akun yang sedang dipilih saja.
@@ -2812,6 +2834,8 @@ pub async fn contacts_merge(app: AppHandle, state: State<'_, AppState>, primary_
 
 /// Setelan yang disimpan per akun di tabel `meta`.
 const SETTING_KEYS: [&str; 12] = ["signAlways", "keyLookup", "signature", "signatures", "templates", "holdSeconds", "theme", "density", "syncMinutes", "notifications", "notifyInboxOnly", "hideOnClose"];
+/// Setelan aplikasi, bukan akun: nilainya disamakan di semua akun supaya tidak berubah saat berpindah akun.
+const APP_KEYS: [&str; 3] = ["theme", "density", "hideOnClose"];
 const SETTING_MAX: usize = 500;
 /// Kumpulan tanda tangan dan template (JSON) boleh lebih panjang dari setelan biasa: logo yang sudah
 /// diperkecil disimpan sebagai data URL di dalamnya.
@@ -2836,13 +2860,33 @@ fn stored_settings(db: &crate::store::Store) -> Result<BTreeMap<String, String>,
 
 #[tauri::command]
 pub fn set_setting(state: State<'_, AppState>, account: Option<String>, key: String, value: String) -> Result<(), String> {
-    check_setting(&key, &value)?;
-    let a = owner(&state, account)?;
-    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
-    if value.trim().is_empty() {
-        db.remove_meta(&key)?;
-    } else {
-        db.set_meta(&key, &value)?;
+    save_setting(&state, account, &key, &value)
+}
+
+fn save_setting(state: &AppState, account: Option<String>, key: &str, value: &str) -> Result<(), String> {
+    check_setting(key, value)?;
+    let a = owner(state, account)?;
+    let targets = if APP_KEYS.contains(&key) { lock(&state.accounts).clone() } else { vec![a] };
+    for a in targets {
+        let db = a_db(&a);
+        if value.trim().is_empty() {
+            db.remove_meta(key)?;
+        } else {
+            db.set_meta(key, value)?;
+        }
+    }
+    Ok(())
+}
+
+/// Akun yang baru ditambahkan mengikuti setelan aplikasi dari akun yang sedang dipakai.
+fn inherit_settings(state: &AppState, new: &Active) -> Result<(), String> {
+    let Ok(a) = active(state) else { return Ok(()) };
+    let have = stored_settings(&a_db(&a))?;
+    let db = a_db(new);
+    for key in APP_KEYS {
+        if let Some(value) = have.get(key) {
+            db.set_meta(key, value)?;
+        }
     }
     Ok(())
 }
@@ -3907,6 +3951,41 @@ mod tests {
             st.set_meta(key, value).unwrap();
             assert_eq!(stored_settings(&st).unwrap().get(key).map(String::as_str), Some(value), "{key}");
         }
+    }
+
+    /// Tema dan perilaku tray milik aplikasi: berpindah atau menambah akun tidak mengubahnya.
+    #[tokio::test]
+    async fn setelan_aplikasi_sama_di_semua_akun() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = |email: &str| {
+            let account = crate::account::Account { email: email.into(), server: "https://setelan.test".parse().unwrap(), mail: None };
+            crate::account::for_test(dir.path(), account, "x")
+        };
+        let state = super::AppState::default();
+        super::lock(&state.accounts).extend([open("a@setelan.test"), open("b@setelan.test")]);
+        *super::lock(&state.current) = Some("a@setelan.test".into());
+        for (key, value) in [("theme", "dark"), ("hideOnClose", "on"), ("signature", "Andi")] {
+            super::save_setting(&state, None, key, value).unwrap();
+        }
+        let of = |email: &str| stored_settings(&super::a_db(&super::named(&state, email).unwrap())).unwrap();
+        *super::lock(&state.current) = Some("b@setelan.test".into());
+        assert!(super::hide_on_close(&state));
+        assert_eq!(of("b@setelan.test").get("theme").map(String::as_str), Some("dark"));
+        assert_eq!(of("b@setelan.test").get("signature"), None, "tanda tangan tetap per akun");
+
+        let c = open("c@setelan.test");
+        super::inherit_settings(&state, &c).unwrap();
+        let c = stored_settings(&super::a_db(&c)).unwrap();
+        assert_eq!((c.get("theme").map(String::as_str), c.get("hideOnClose").map(String::as_str)), (Some("dark"), Some("on")));
+    }
+
+    #[test]
+    fn satu_akun_rusak_tidak_menutup_akun_lain() {
+        let list = |names: &[&str]| names.iter().map(|n| crate::account::Account { email: n.to_string(), server: "https://a.test".parse().unwrap(), mail: None }).collect::<Vec<_>>();
+        let open = |a: crate::account::Account| if a.email == "rusak" { Err("database rusak".to_string()) } else { Ok(Some(a.email)) };
+        assert_eq!(super::open_all(list(&["rusak", "b"]), open), Ok((vec!["b".to_string()], Some("Akun rusak tidak bisa dibuka: database rusak".into()))));
+        assert_eq!(super::open_all(list(&["rusak"]), open), Err("database rusak".into()));
+        assert_eq!(super::open_all(list(&["a"]), open), Ok((vec!["a".to_string()], None)));
     }
 
     #[test]
