@@ -397,6 +397,8 @@ export const RUST_EN: [string, string][] = [
   ["Email sudah terkirim, tetapi salinannya gagal disimpan di folder Terkirim: {msg}", "The email was sent, but its copy could not be saved in the Sent folder: {msg}"],
   ["Email sudah terkirim, tetapi salinannya tidak disimpan karena akun ini tidak punya folder Terkirim", "The email was sent, but no copy was saved because this account has no Sent folder"],
   ["Nama folder tidak boleh memuat tanda \"{d}\" di server ini", "Folder names on this server cannot contain the character \"{d}\""],
+  ["Daftar folder tidak bisa dibaca", "The list of folders could not be read"],
+  ["Email sudah tidak ada di folder asalnya", "The email is no longer in its original folder"],
   ["Daftar email di folder ini tidak bisa dibaca", "The list of emails in this folder could not be read"],
   ["Server menolak pencarian", "The server refused the search"],
   ["Anda belum punya kunci untuk {email}", "You do not have a key for {email} yet"],

@@ -193,6 +193,10 @@ pub struct FolderInfo {
 pub async fn folders(s: &mut ImapSession) -> Result<Vec<FolderInfo>, Error> {
     use async_imap::types::NameAttribute as A;
     let names: Vec<_> = s.list(Some(""), Some("*")).await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
+    // INBOX selalu ada, jadi daftar kosong berarti server menolak menjawab. Jangan dianggap semua folder hilang.
+    if names.is_empty() {
+        return Err(Error::Rejected("Daftar folder tidak bisa dibaca".into()));
+    }
     let mut out = Vec::new();
     let roles = pick_roles(&names.iter().map(|n| (role_of(n.name(), n.attributes()), role_rank(n.name(), n.attributes(), n.delimiter()))).collect::<Vec<_>>());
     for (n, role) in names.iter().zip(roles) {
@@ -311,8 +315,9 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: b
         }
         (st.emails_in(folder, 1_000_000)?, pending_ids(&st.ops()?), found_ids(&st, folder)?)
     };
-    let on_server: HashSet<u32> = if mbox.exists == 0 { HashSet::new() } else { uid_search(s, "ALL").await? };
-    if on_server.is_empty() && mbox.exists > 0 {
+    // Email yang sudah ditandai hapus tidak ditampilkan, jadi tidak ikut dihitung.
+    let on_server: HashSet<u32> = if mbox.exists == 0 { HashSet::new() } else { uid_search(s, "UNDELETED").await? };
+    if on_server.is_empty() && mbox.exists > 0 && uid_search(s, "ALL").await?.is_empty() {
         // Daftar yang tidak terbaca bukan folder kosong: email lokalnya jangan dibuang.
         return Err(Error::Rejected("Daftar email di folder ini tidak bisa dibaca".into()));
     }
@@ -349,9 +354,6 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: b
         let list: Vec<_> = s.uid_fetch(set, query).await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
         for f in &list {
             let Some(m) = f.uid.and_then(|u| known.get(&u)) else { continue };
-            if pending.contains(&m.id) {
-                continue;
-            }
             let kw = keywords(flag_strings(f).into_iter());
             let unread = !kw.iter().any(|k| k == "$seen");
             let flagged = kw.iter().any(|k| k == "$flagged");
@@ -380,17 +382,19 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: b
     let mut fresh_uids: Vec<u32> = on_server.iter().copied().filter(|u| is_new(*u)).collect();
     fresh_uids.sort_unstable_by(|a, b| b.cmp(a));
     // Unduhan pertama memang dibatasi; di atas itu, sisanya menyusul di putaran berikutnya.
-    let complete = max_known == 0 || fresh_uids.len() <= BATCH;
+    let mut complete = max_known == 0 || fresh_uids.len() <= BATCH;
     fresh_uids.truncate(BATCH);
     let fresh = fetch_headers(s, folder, uv, &fresh_uids).await?;
+    // Pengambilan yang ditolak server tidak terlihat sebagai galat: yang belum terambil dicoba lagi.
+    complete &= fresh.len() >= fresh_uids.len();
     {
         let mut st = db(store);
-        st.upsert_emails(&changed)?;
-        st.upsert_emails(&fresh)?;
+        crate::ops::from_server(&mut st, &changed)?;
+        crate::ops::from_server(&mut st, &fresh)?;
         prune_found(&st, folder, uv, fresh_uids.iter().copied().min().unwrap_or(u32::MAX).min(min_known))?;
     }
     let total = on_server.len() as u64;
-    let unread = match uid_search(s, "UNSEEN").await {
+    let unread = match uid_search(s, "UNSEEN UNDELETED").await {
         Ok(u) => u.len() as u64,
         Err(Error::Rejected(_)) => 0,
         // Koneksi putus: jangan catat folder ini sebagai selesai dengan jumlah yang salah.
@@ -504,14 +508,12 @@ pub async fn older(s: &mut ImapSession, store: &Db, folder: &str) -> Result<usiz
     if min <= 1 {
         return Ok(0);
     }
-    let mut uids: Vec<u32> = uid_search(s, &format!("UID 1:{}", min - 1)).await?.into_iter().collect();
+    let mut uids: Vec<u32> = uid_search(s, &format!("UID 1:{} UNDELETED", min - 1)).await?.into_iter().collect();
     uids.sort_unstable_by(|a, b| b.cmp(a));
     uids.truncate(BATCH);
-    let mut list = fetch_headers(s, folder, uv, &uids).await?;
+    let list = fetch_headers(s, folder, uv, &uids).await?;
     let mut st = db(store);
-    let pending = pending_ids(&st.ops()?);
-    list.retain(|m| !pending.contains(&m.id));
-    st.upsert_emails(&list)?;
+    crate::ops::from_server(&mut st, &list)?;
     prune_found(&st, folder, uv, uids.last().copied().unwrap_or(min))?;
     Ok(list.len())
 }
@@ -1147,6 +1149,10 @@ pub async fn execute(s: &mut ImapSession, caps: &Caps, op: &Op) -> Result<(), Er
             if target.is_empty() {
                 return Err(Error::Rejected("Pilih folder tujuan".into()));
             }
+            // Perintah atas UID yang sudah tidak ada dijawab OK tanpa berbuat apa-apa.
+            if uid_search(s, &format!("UID {uid}")).await?.is_empty() {
+                return Err(Error::Rejected("Email sudah tidak ada di folder asalnya".into()));
+            }
             if target == folder {
                 return Ok(());
             }
@@ -1545,7 +1551,7 @@ mod tests {
             c if c.starts_with("CAPABILITY") => ("* CAPABILITY IMAP4rev1\r\n".into(), "OK x"),
             c if c.starts_with("STATUS") => ("* STATUS INBOX (MESSAGES 1 UIDNEXT 900 UIDVALIDITY 1 UNSEEN 1)\r\n".into(), "OK x"),
             c if c.starts_with("EXAMINE") => (opened(1), "OK x"),
-            "UID SEARCH ALL" => (String::new(), "NO [SERVERBUG] rusak"),
+            c if c.starts_with("UID SEARCH") => (String::new(), "NO [SERVERBUG] rusak"),
             _ => (String::new(), "OK x"),
         })
         .await;
@@ -1565,8 +1571,11 @@ mod tests {
             c if c.starts_with("CAPABILITY") => ("* CAPABILITY IMAP4rev1 CONDSTORE\r\n".into(), "OK x"),
             c if c.starts_with("STATUS") => ("* STATUS INBOX (MESSAGES 9 UIDNEXT 900 UIDVALIDITY 1 UNSEEN 0 HIGHESTMODSEQ 7)\r\n".into(), "OK x"),
             c if c.starts_with("EXAMINE") => (opened(9), "OK x"),
-            "UID SEARCH ALL" => (format!("* SEARCH{}\r\n", (10..=last).map(|u| format!(" {u}")).collect::<String>()), "OK x"),
-            "UID SEARCH UNSEEN" => ("* SEARCH\r\n".into(), "OK x"),
+            "UID SEARCH UNDELETED" => (format!("* SEARCH{}\r\n", (10..=last).map(|u| format!(" {u}")).collect::<String>()), "OK x"),
+            c if c.starts_with("UID FETCH") => (format!("{}", c.split(' ').nth(2).unwrap().split(',').flat_map(|p| {
+                let (a, b) = p.split_once(':').unwrap_or((p, p));
+                a.parse::<u32>().unwrap()..=b.parse::<u32>().unwrap()
+            }).map(|u| row(u, "")).collect::<String>()), "OK x"),
             _ => (String::new(), "OK x"),
         })
         .await;
@@ -1584,12 +1593,112 @@ mod tests {
         assert_eq!(sent(&log, "EXAMINE").len(), n);
     }
 
+    /// INBOX berisi `uids` menurut server, tanpa CONDSTORE. `fetch` menjawab UID FETCH.
+    async fn inbox(search: &'static str, exists: u32, fetch: impl Fn(&str) -> (String, &'static str) + Send + 'static) -> (ImapSession, Log) {
+        fake(move |cmd| match cmd {
+            c if c.starts_with("LIST") => ("* LIST () \"/\" INBOX\r\n".into(), "OK x"),
+            c if c.starts_with("CAPABILITY") => ("* CAPABILITY IMAP4rev1\r\n".into(), "OK x"),
+            c if c.starts_with("STATUS") => (format!("* STATUS INBOX (MESSAGES {exists} UIDNEXT 900 UIDVALIDITY 1 UNSEEN 0)\r\n"), "OK x"),
+            c if c.starts_with("EXAMINE") || c.starts_with("SELECT") => (opened(exists), "OK x"),
+            "UID SEARCH UNSEEN" | "UID SEARCH UNSEEN UNDELETED" => ("* SEARCH\r\n".into(), "OK x"),
+            "UID SEARCH UNDELETED" => (format!("* SEARCH{search}\r\n"), "OK x"),
+            // Semua UID sampai 800; yang tidak ada di `search` bertanda \Deleted.
+            "UID SEARCH ALL" => (format!("* SEARCH{}\r\n", (1..=exists).map(|u| format!(" {u}")).collect::<String>()), "OK x"),
+            c if c.starts_with("UID FETCH") => fetch(c),
+            _ => (String::new(), "OK x"),
+        })
+        .await
+    }
+
+    fn row(uid: u32, flags: &str) -> String {
+        format!("* {uid} FETCH (UID {uid} FLAGS ({flags}) INTERNALDATE \"01-Dec-2026 10:00:00 +0000\" RFC822.SIZE 10 BODY[HEADER.FIELDS (SUBJECT)] {{14}}\r\nSubject: x\r\n\r\n)\r\n")
+    }
+
+    #[tokio::test]
+    async fn email_bertanda_hapus_tidak_menutupi_email_lain() {
+        // 300 email terbaru ditandai hapus oleh aplikasi lain, tanpa dibuang; email 1 sampai 5 biasa.
+        let (mut s, _) = inbox(" 1 2 3 4 5", 305, |c| {
+            let set = c.split(' ').nth(2).unwrap();
+            let uids = set.split(',').flat_map(|p| {
+                let (a, b) = p.split_once(':').unwrap_or((p, p));
+                a.parse::<u32>().unwrap()..=b.parse::<u32>().unwrap()
+            });
+            (uids.map(|u| row(u, if u > 5 { "\\Deleted" } else { "" })).collect(), "OK x")
+        })
+        .await;
+        let d: Db = std::sync::Mutex::new(Store::memory().unwrap());
+        for _ in 0..2 {
+            sync(&mut s, &d).await.unwrap();
+        }
+        assert_eq!(db(&d).emails_in("INBOX", 10).unwrap().len(), 5);
+        assert_eq!(db(&d).mailboxes().unwrap()[0].total, 5);
+    }
+
+    #[tokio::test]
+    async fn pengambilan_yang_ditolak_dicoba_lagi() {
+        let (mut s, _) = inbox(" 5 6", 2, |_| (String::new(), "NO [UNAVAILABLE] nanti")).await;
+        let d: Db = std::sync::Mutex::new(Store::memory().unwrap());
+        sync(&mut s, &d).await.unwrap();
+        assert_eq!(db(&d).meta("imap.sig.INBOX").unwrap(), None, "email belum terambil, jadi foldernya belum selesai");
+    }
+
+    #[tokio::test]
+    async fn daftar_folder_yang_ditolak_tidak_mengosongkan_akun() {
+        let (mut s, _) = fake(|cmd| match cmd {
+            c if c.starts_with("LIST") => (String::new(), "NO [UNAVAILABLE] nanti"),
+            _ => (String::new(), "OK x"),
+        })
+        .await;
+        let d: Db = std::sync::Mutex::new(Store::memory().unwrap());
+        db(&d).replace_mailboxes(&[Mailbox { id: "INBOX".into(), ..Default::default() }]).unwrap();
+        db(&d).upsert_emails(&[cached(5)]).unwrap();
+        let _ = sync(&mut s, &d).await;
+        assert_eq!(db(&d).emails_in("INBOX", 10).unwrap().len(), 1);
+        assert_eq!(db(&d).mailboxes().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn sinkron_tidak_mengembalikan_email_yang_baru_dipindah() {
+        let d: std::sync::Arc<Db> = std::sync::Arc::new(std::sync::Mutex::new(Store::memory().unwrap()));
+        db(&d).set_meta("imap.uv.INBOX", "1").unwrap();
+        db(&d).upsert_emails(&[cached(5)]).unwrap();
+        let user = d.clone();
+        // Pengguna memindahkan email tepat saat server menjawab bahwa tandanya berubah.
+        let (mut s, _) = inbox(" 5", 1, move |_| {
+            crate::ops::queue_email(&mut db(&user), "move", json!({ "id": email_id(1, 5, "INBOX"), "mailbox": "Trash" }), true).unwrap();
+            ("* 1 FETCH (UID 5 FLAGS (\\Seen))\r\n".into(), "OK x")
+        })
+        .await;
+        sync(&mut s, &d).await.unwrap();
+        assert_eq!(db(&d).email(&email_id(1, 5, "INBOX")).unwrap().unwrap().mailbox_ids, ["Trash"]);
+    }
+
+    #[tokio::test]
+    async fn urungkan_yang_terlambat_tidak_diam_diam_hilang() {
+        // Email 5 sudah terlanjur dipindah ke Trash di server, jadi tidak ada lagi di INBOX.
+        let (mut s, _) = fake(|cmd| match cmd {
+            c if c.starts_with("SELECT") => (opened(1), "OK x"),
+            c if c.starts_with("UID SEARCH") => ("* SEARCH\r\n".into(), "OK x"),
+            _ => (String::new(), "OK x"),
+        })
+        .await;
+        let d: Db = std::sync::Mutex::new(Store::memory().unwrap());
+        let mut m = cached(5);
+        m.mailbox_ids = vec!["Trash".into()];
+        db(&d).upsert_emails(&[m.clone()]).unwrap();
+        crate::ops::queue_email(&mut db(&d), "move", json!({ "id": m.id, "mailbox": "INBOX" }), false).unwrap();
+        let problems = flush(&mut s, &d).await.unwrap();
+        assert_eq!(problems.len(), 1, "pengguna harus tahu");
+        assert_eq!(db(&d).email(&m.id).unwrap().unwrap().mailbox_ids, ["Trash"]);
+    }
+
     #[tokio::test]
     async fn folder_berspasi_diganti_nama_di_induknya_dan_tanda_pemisah_ditolak() {
         let (mut s, log) = fake(|cmd| match cmd {
             r#"LIST "" "INBOX.Proyek Lama""# => ("* LIST () \".\" \"INBOX.Proyek Lama\"\r\n".into(), "OK x"),
             "LIST \"\" \"\"" => ("* LIST (\\Noselect) \".\" \"\"\r\n".into(), "OK x"),
-            c if c.starts_with("LIST") && !c.ends_with("\"*\"") && !c.ends_with('*') => (String::new(), "BAD x"),
+            c if c.starts_with("LIST") && c.ends_with('*') => ("* LIST () \".\" INBOX\r\n".into(), "OK x"),
+            c if c.starts_with("LIST") => (String::new(), "BAD x"),
             _ => (String::new(), "OK x"),
         })
         .await;
