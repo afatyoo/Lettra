@@ -8,6 +8,7 @@ Full notes and installers for each version are on the [releases page](https://gi
 
 * Find recipients' OpenPGP keys: when you encrypt an email to someone whose key you do not have, Lettra can ask their email domain for it (Web Key Directory). You see the fingerprint first, and the key is only used after you save it. Off by default, in Settings > Encryption.
 * Drag emails onto your own folders in the sidebar.
+* Add an IMAP, POP3 or Exchange account while you already have another account.
 
 ### Improved
 
@@ -18,11 +19,22 @@ Full notes and installers for each version are on the [releases page](https://gi
 * Lettra asks before it deletes a template or replaces mail rules made by another app, and shows the folder name and number of emails before it deletes a folder.
 * Lettra tells you when an email was sent but its copy could not be saved in Sent.
 * Import and merge buttons that do not work on Exchange contacts are hidden.
+* Theme, density and tray settings apply to the whole app, and one broken account no longer blocks the others. An Exchange password that changed can be entered again from the message about it.
+* Dialogs and menus keep the keyboard focus and give it back when they close. Esc clears the search box.
+* The undo message stays for its full time, and closes after you undo.
 
 ### Fixed
 
 Email
 
+* An email is no longer sent again and again when the connection drops right after it was handed to the SMTP or Exchange server. Lettra stops and lets you decide.
+* A mail server that stops answering, or one address it cannot accept, no longer blocks everything else in the Outbox.
+* An email with thousands of nested parts no longer crashes Lettra.
+* Send waits until attachments have been read. Empty files can be attached.
+* An email is not sent from another address when the sender address you chose no longer exists.
+* A draft that was sent or discarded while offline is also removed from the server.
+* Replying to an email you sent from an alias goes to the original recipient, not to you.
+* Changes made on another device are no longer missed while an action on the same email is waiting.
 * Deleting several emails at once checks where each one is. Only emails already in Trash are deleted for good, after you confirm.
 * Replying or forwarding before the email has finished loading keeps its content, and Reply all lists each recipient once.
 * Text that follows an attachment is shown. Attachments that some apps mark as part of the message, such as PDFs from Gmail or Outlook, are no longer hidden.
@@ -47,6 +59,7 @@ Accounts and servers
 * POP3: emails that exist only on this computer stay when you stop deleting mail from the server. More than 500 new emails are all downloaded, one refused deletion no longer blocks new mail, and a deleted email leaves no copy behind.
 * IMAP: when the server refuses a command, Lettra no longer treats it as done. A refused search could make a folder, notes or tasks look empty on this computer.
 * IMAP: deleting a draft no longer removes emails that another app had marked for deletion.
+* IMAP: a flag or label set right after moving an email is kept.
 * IMAP: more than 200 new emails at once no longer leave a gap in the list, also when other emails are marked for deletion.
 * IMAP: renaming a folder with spaces inside another folder works, and the right folder is used for Trash and Sent.
 * IMAP and Exchange: a folder that still holds emails or other folders cannot be deleted by accident. On Exchange a deleted folder goes to Deleted Items.
@@ -55,17 +68,27 @@ Accounts and servers
 * On IMAP, POP3 and Exchange accounts, Bcc recipients are kept in your own Sent copy and drafts. They are never part of the email that is sent.
 * JMAP and Exchange: replying works when a name contains a semicolon.
 * Exchange: a draft that only has Cc or Bcc recipients no longer gets your own address, and a draft is no longer saved again and again when the old copy cannot be removed.
+* Exchange: large emails and attachments are no longer cut off after 30 seconds on a slow connection.
+* Exchange: when the server's answer is lost, a new event or contact is not created twice and people are not invited twice. Email addresses and phone numbers that do not fit in a new Exchange contact are kept in its notes.
 
 Encryption
 
+* A key offered in an email is trusted only for the address that sent it. Before this, a key that also listed another address, such as your bank, was accepted for that address too. S/MIME certificates from an unknown issuer with several addresses are not offered. If you saved a key from an email before, check its addresses in Settings > Encryption.
+* An OpenPGP message that was only signed is no longer shown as encrypted, and signatures from version 6 keys are checked correctly.
 * "Sign every new email from this account" is now saved. Since 0.1.0 Lettra rejected the setting and showed an error, so new emails were not signed automatically.
 * Lettra no longer encrypts an email when you do not have your own private key, because you could not open your copy again.
 
 Calendar and contacts
 
+* A new event or contact is no longer created twice when the server's answer is lost, and an edit or deletion made while it is being sent is kept.
+* Changing one field of an event no longer undoes changes made on another device.
+* Merging contacts keeps addresses, notes, birthdays and other details of the contacts that are removed.
+* Reminders more than a week ahead appear, a reminder at a fixed time appears once for a series, and a moved event is announced again.
+* Events from other apps with long text or many people can be edited, and importing from Outlook keeps events with a long description.
+* "Fourth Thursday of November" repeats in November on every server, not on the fourth Thursday of the year.
 * Repeating events that started long ago no longer disappear, and more repeat rules and durations are understood.
 * Events are shown on every day they cover. Events without a time zone use the time zone of your computer.
-* Answering an invitation for one occurrence on a JMAP account no longer answers the whole series.
+* Answering an invitation for one occurrence on a JMAP account works and no longer answers the whole series.
 * Reminders missed while the computer was asleep appear if the event has not ended, and a changed reminder appears again.
 * Editing a contact sends only what you changed, so photos, addresses and birthdays stay. Exchange contacts are updated in place.
 * Merging contacts keeps your choice for each group of duplicates, and merged contacts stay in their contact groups.
