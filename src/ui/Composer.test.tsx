@@ -157,3 +157,34 @@ describe("Composer, tautan, Balas ke, dan letak tanda tangan", () => {
     expect((b.send as ReturnType<typeof vi.fn>).mock.calls[0][0].identityId).toBe("b");
   });
 });
+
+describe("Composer, sebelum kirim", () => {
+  it("menunggu berkas yang masih dibaca, supaya lampirannya ikut", async () => {
+    const b = backendTiruan();
+    const readers: FileReader[] = [];
+    const baca = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (this: FileReader) { readers.push(this); });
+    try {
+      render(<Composer draft={{ ...emptyDraft, to: "budi@contoh.test", subject: "Laporan" }} backend={b} addresses={[]} onClose={() => {}} />);
+      await screen.findByLabelText("Dari");
+      fireEvent.change(document.querySelector("input[type=file]")!, { target: { files: [new File(["isi"], "laporan.txt", { type: "text/plain" })] } });
+      fireEvent.click(screen.getByRole("button", { name: /^Kirim/ }));
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Enter", ctrlKey: true });
+      expect(b.send).not.toHaveBeenCalled();
+      Object.defineProperty(readers[0], "result", { value: "data:text/plain;base64,aXNp" });
+      readers[0].onload!({} as ProgressEvent<FileReader>);
+      await screen.findByText("laporan.txt");
+      fireEvent.click(screen.getByRole("button", { name: /^Kirim/ }));
+      await waitFor(() => expect(b.send).toHaveBeenCalledTimes(1));
+      expect((b.send as ReturnType<typeof vi.fn>).mock.calls[0][0].attachments).toHaveLength(1);
+    } finally { baca.mockRestore(); }
+  });
+
+  it("identitas yang sudah dihapus diganti dengan yang terlihat di layar", async () => {
+    const b = backendTiruan();
+    render(<Composer draft={{ ...emptyDraft, to: "budi@contoh.test", subject: "Halo", identityId: "sudah-dihapus" }} backend={b} addresses={[]} onClose={() => {}} />);
+    const from = await screen.findByLabelText("Dari") as HTMLSelectElement;
+    fireEvent.click(screen.getByRole("button", { name: /^Kirim/ }));
+    await waitFor(() => expect(b.send).toHaveBeenCalled());
+    expect((b.send as ReturnType<typeof vi.fn>).mock.calls[0][0].identityId).toBe(from.value);
+  });
+});

@@ -75,6 +75,7 @@ export const RUST_EN: [string, string][] = [
   ["Waktu kirim tidak dikenal", "The send time is not recognised"],
   ["Waktu kirim sudah lewat. Pilih waktu lain.", "The send time has already passed. Choose another time."],
   ["Email ini sudah tidak ada di Kotak Keluar", "This email is no longer in the Outbox"],
+  ["Alamat pengirim yang dipilih sudah tidak ada di akun ini. Pilih Ubah, lalu kirim dari alamat lain.", "The sender address you chose no longer exists in this account. Choose Edit, then send from another address."],
   ["Pengiriman email ini terputus sebelum selesai. Periksa folder Terkirim, lalu pilih Coba lagi kalau emailnya belum ada.", "Sending this email was interrupted. Check the Sent folder, then choose Try again if it is not there."],
   ["Pengiriman dibatalkan", "Sending was cancelled"],
   ["Isi dulu penerimanya", "Add a recipient first"],
