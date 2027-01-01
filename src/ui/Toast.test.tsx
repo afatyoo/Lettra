@@ -44,4 +44,16 @@ describe("Toast", () => {
     act(() => { vi.advanceTimersByTime(1); });
     expect(onDone).toHaveBeenCalledTimes(1);
   });
+
+  it("pesan yang sama untuk tindakan berikutnya tampil penuh 6 detik", () => {
+    vi.useFakeTimers();
+    const onDone = vi.fn();
+    const { rerender } = render(<Toast message="Email dipindahkan ke Arsip." actionLabel="Urungkan" onAction={() => {}} onDone={onDone} />);
+    act(() => { vi.advanceTimersByTime(5000); });
+    rerender(<Toast message="Email dipindahkan ke Arsip." actionLabel="Urungkan" onAction={() => {}} onDone={onDone} />);
+    act(() => { vi.advanceTimersByTime(5999); });
+    expect(onDone).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(onDone).toHaveBeenCalledTimes(1);
+  });
 });
