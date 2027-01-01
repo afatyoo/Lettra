@@ -521,7 +521,7 @@ async fn jmap_upload(s: &Session, folder: &str, raw: &[u8]) -> Result<String, Er
 
 /// Argumen Email/set untuk membuang email dari folder: dihapus bila hanya ada di folder ini,
 /// cukup dikeluarkan bila masih ada di folder lain, dan dibiarkan bila tidak ada di folder ini.
-fn delete_args(list: &Value, folder: &str) -> Option<Value> {
+pub(crate) fn delete_args(list: &Value, folder: &str) -> Option<Value> {
     let mut destroy = Vec::new();
     let mut update = serde_json::Map::new();
     for m in list.as_array().into_iter().flatten() {
@@ -767,4 +767,4 @@ async fn ews_state(ews: &Ews, kind: Kind, folder: &str) -> Result<State, Error> 
 
 #[cfg(test)]
 #[path = "pim_folder_tests.rs"]
-mod tests;
+pub(crate) mod tests;

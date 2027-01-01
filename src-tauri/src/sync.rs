@@ -49,7 +49,7 @@ fn keep_older(st: &mut Store, mailbox: &str, emails: &[Email]) -> Result<(), Str
     if let Some(oldest) = emails.iter().map(|m| m.received_at.as_str()).min() {
         st.set_meta(&since_key(mailbox), oldest)?;
     }
-    st.upsert_emails(emails)
+    crate::ops::from_server(st, emails)
 }
 
 fn db(d: &Db) -> std::sync::MutexGuard<'_, Store> {
@@ -182,8 +182,8 @@ pub async fn thread(s: Option<&Session>, store: &Db, thread_id: &str) -> Result<
     if cached.len() > 1 {
         return Ok(cached);
     }
-    let r = s.call("Email/query", json!({ "filter": { "threadId": thread_id }, "limit": 100 })).await?;
-    let ids: Vec<String> = r["ids"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    let r = s.call("Thread/get", json!({ "ids": [thread_id] })).await?;
+    let ids = ids(&r["list"][0]["emailIds"]);
     if ids.is_empty() {
         return Ok(cached);
     }
@@ -191,7 +191,7 @@ pub async fn thread(s: Option<&Session>, store: &Db, thread_id: &str) -> Result<
     {
         let mut st = db(store);
         note_range(&st)?;
-        st.upsert_emails(&emails)?;
+        crate::ops::from_server(&mut st, &emails)?;
     }
     Ok(db(store).emails_in_thread(thread_id)?)
 }
@@ -208,25 +208,33 @@ pub async fn mailboxes(s: &Session, store: &Db) -> Result<(), Error> {
     Ok(())
 }
 
+/// Semua id email yang cocok, terbaru dulu. Server boleh memberi halaman lebih kecil dari `limit`,
+/// jadi baru halaman kosong yang berarti habis.
+pub async fn query_ids(s: &Session, filter: Value) -> Result<Vec<String>, Error> {
+    let (mut found, mut seen, mut position) = (Vec::new(), std::collections::HashSet::new(), 0);
+    loop {
+        let q = s.call("Email/query", json!({
+            "filter": filter,
+            "sort": [{ "property": "receivedAt", "isAscending": false }],
+            "position": position, "limit": PAGE,
+        })).await?;
+        let page = ids(&q["ids"]);
+        position += page.len();
+        let before = found.len();
+        // Email yang masuk di tengah jalan menggeser halaman, jadi id yang sama bisa muncul lagi.
+        found.extend(page.into_iter().filter(|id| seen.insert(id.clone())));
+        if found.len() == before {
+            return Ok(found);
+        }
+    }
+}
+
 /// Sync pertama: email 30 hari terakhir. State diambil lebih dulu supaya
 /// perubahan yang terjadi selama sync tidak terlewat.
 async fn initial(s: &Session, store: &Db) -> Result<Vec<Email>, Error> {
     let state = text(&s.call("Email/get", json!({ "ids": [] })).await?["state"]);
     let after = first_day();
-    let mut found = Vec::new();
-    loop {
-        let q = s.call("Email/query", json!({
-            "filter": { "after": after },
-            "sort": [{ "property": "receivedAt", "isAscending": false }],
-            "position": found.len(), "limit": PAGE,
-        })).await?;
-        let page = ids(&q["ids"]);
-        let n = page.len();
-        found.extend(page);
-        if n < PAGE {
-            break;
-        }
-    }
+    let found = query_ids(s, json!({ "after": after })).await?;
     let emails = get_emails(s, &found).await?;
     let mut st = db(store);
     st.clear_emails()?;
@@ -234,7 +242,7 @@ async fn initial(s: &Session, store: &Db) -> Result<Vec<Email>, Error> {
         st.remove_meta(&since_key(&b.id))?;
     }
     st.set_meta(SINCE, &after)?;
-    st.upsert_emails(&emails)?;
+    crate::ops::from_server(&mut st, &emails)?;
     st.set_meta(STATE, &state)?;
     Ok(emails)
 }
@@ -265,7 +273,7 @@ pub async fn run(s: &Session, store: &Db) -> Result<Vec<Email>, Error> {
         since = text(&r["newState"]);
         {
             let mut st = db(store);
-            st.upsert_emails(&emails)?;
+            crate::ops::from_server(&mut st, &emails)?;
             st.delete_emails(&destroyed)?;
             st.set_meta(STATE, &since)?;
         }
@@ -281,7 +289,16 @@ pub async fn older(s: &Session, store: &Db, mailbox_id: &str) -> Result<usize, E
     let since = loaded_since(&db(store), mailbox_id)?;
     let filter = json!({ "inMailbox": mailbox_id, "before": since });
     let q = s.call("Email/query", json!({ "filter": filter, "sort": [{ "property": "receivedAt", "isAscending": false }], "limit": 50 })).await?;
-    let emails = get_emails(s, &ids(&q["ids"])).await?;
+    let mut emails = get_emails(s, &ids(&q["ids"])).await?;
+    // Batch berikutnya dimulai sebelum waktu email tertua ini, jadi yang waktunya sama harus ikut sekarang.
+    if let Some(oldest) = emails.iter().map(|m| m.received_at.clone()).min() {
+        if let Ok(at) = chrono::DateTime::parse_from_rfc3339(&oldest) {
+            let next = (at.to_utc() + chrono::Duration::seconds(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let mut same = query_ids(s, json!({ "inMailbox": mailbox_id, "after": oldest, "before": next })).await?;
+            same.retain(|id| !emails.iter().any(|m| m.id == *id));
+            emails.extend(get_emails(s, &same).await?);
+        }
+    }
     keep_older(&mut db(store), mailbox_id, &emails)?;
     Ok(emails.len())
 }
@@ -291,7 +308,7 @@ pub async fn fetch_ids(s: &Session, store: &Db, found: &[String]) -> Result<Vec<
     let emails = get_emails(s, found).await?;
     let mut st = db(store);
     note_range(&st)?;
-    st.upsert_emails(&emails)?;
+    crate::ops::from_server(&mut st, &emails)?;
     Ok(st.by_ids(found)?)
 }
 
