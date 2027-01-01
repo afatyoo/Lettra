@@ -1094,7 +1094,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
         <div className="bar">
           <label className="search">
             <IconSearch size={16} />
-            <input id="search" placeholder={t("Cari…")} value={query} onChange={(e) => { setQuery(e.target.value); setNotice(""); }} />
+            <input id="search" placeholder={t("Cari…")} value={query} onChange={(e) => { setQuery(e.target.value); setNotice(""); }}
+              onKeyDown={(e) => { if (e.key !== "Escape" || e.nativeEvent.isComposing) return; if (query) setQuery(""); else e.currentTarget.blur(); }} />
             {query ? <button aria-label={t("Hapus pencarian")} onClick={() => setQuery("")}><IconX size={14} /></button> : <kbd>{modKey("K")}</kbd>}
           </label>
           <button className="icon-btn" aria-label={t("Filter")} title={t("Pencarian lanjutan")} onClick={() => setAdvOpen(true)}>

@@ -1974,6 +1974,10 @@ async fn pull(a: &Active) {
     } else if a.is_ews() {
         while crate::ews::refresh(&a.db, a.mail().unwrap(), &a.password().unwrap()).await.unwrap().2 {}
     } else {
+        if a.mail().is_some() {
+            let problems = crate::imap::flush(&mut a.imap().await.unwrap(), &a.db).await.unwrap();
+            assert!(problems.is_empty(), "{problems:?}");
+        }
         sync(a).await;
     }
 }
@@ -2428,5 +2432,11 @@ async fn pim_live_undangan_satu_kejadian_jmap() {
     let one = r["list"][0]["recurrenceOverrides"]["2027-02-02T09:00:00"].to_string();
     assert!(one.contains("declined"), "{r}");
     assert_eq!(e.rules.len(), 1);
+    g.expect(1, "Declined", "jawaban satu kejadian sampai ke penyelenggara").await;
+    // Membuang satu kejadian dari rapat milik orang lain, dengan kabar ke penyelenggara.
+    crate::occurrence::delete(&s, &a.db, &account, &format!("{id}#2027-02-03T09:00:00"), true).await.unwrap();
+    let r = s.call("CalendarEvent/get", serde_json::json!({ "accountId": account, "ids": [id] })).await.unwrap();
+    assert_eq!(r["list"][0]["recurrenceOverrides"]["2027-02-03T09:00:00"]["excluded"], true);
+    g.expect(2, "Declined", "kejadian yang dibuang juga dikabarkan").await;
     crate::calendar::delete(&s, &a.db, &account, &id, false).await.unwrap();
 }

@@ -30,6 +30,18 @@ describe("membereskan email", () => {
     expect(screen.queryByRole("button", { name: "Urungkan" })).toBeNull();
   });
 
+  it("Esc di kotak cari mengosongkan pencarian, lalu melepas kotaknya", async () => {
+    await buka();
+    const box = document.getElementById("search") as HTMLInputElement;
+    box.focus();
+    fireEvent.change(box, { target: { value: "rapat" } });
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(box.value).toBe("");
+    expect(document.activeElement).toBe(box);
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(document.activeElement).not.toBe(box);
+  });
+
   it("tombol di atas panel baca juga bisa diurungkan", async () => {
     await buka();
     fireEvent.click(card(M1)!);

@@ -171,16 +171,29 @@ fn occurrence_answer(raw: &Value, parsed: &Value, status: &str, mine: &[String])
 /// Jawab satu kejadian dari seri. Sama seperti `occurrence::write`: seri dibaca ulang tiap percobaan dan hanya
 /// ditulis bila belum berubah sejak dibaca.
 async fn respond_occurrence(s: &Session, store: &Db, account: &str, id: &str, parsed: &Value, status: &str, mine: &[String]) -> Result<Event, Error> {
-    for _ in 0..4 {
+    // Stalwart menolak peserta yang menambah kejadian khusus sekaligus mengirim jawabannya ("Cannot modify
+    // property RDATE"). Kejadiannya disiapkan dulu tanpa kirim, lalu jawabannya jadi perubahan biasa.
+    let (mut prepare, mut prepared) = (false, false);
+    for _ in 0..6 {
         let r = s.call("CalendarEvent/get", json!({ "accountId": account, "ids": [id] })).await?;
         let raw = r["list"].get(0).ok_or_else(|| Error::Rejected(NO_OCCURRENCE.into()))?;
-        let patch = occurrence_answer(raw, parsed, status, mine)?;
-        let args = json!({ "accountId": account, "ifInState": r["state"], "update": { id: patch }, "sendSchedulingMessages": true });
+        let patch = occurrence_answer(raw, parsed, if prepare { "needs-action" } else { status }, mine)?;
+        let args = json!({ "accountId": account, "ifInState": r["state"], "update": { id: patch }, "sendSchedulingMessages": !prepare });
         let done = match s.call("CalendarEvent/set", args).await {
             Err(Error::Rejected(m)) if m.starts_with("stateMismatch") => continue,
             other => other?,
         };
-        check_answer(&done, id)?;
+        if let Err(e) = check_answer(&done, id) {
+            if prepared || prepare {
+                return Err(e);
+            }
+            prepare = true;
+            continue;
+        }
+        if prepare {
+            (prepare, prepared) = (false, true);
+            continue;
+        }
         return refetch(s, store, account, id).await;
     }
     Err(Error::Offline("Acara ini sedang diubah di tempat lain".into()))
