@@ -544,7 +544,7 @@ fn header(msg: &mail_parser::Message<'_>, name: &'static str) -> Option<String> 
 
 /// None bila email ini bukan tugas Lettra atau VTODO-nya rusak.
 pub fn parse_message(raw: &[u8], id: &str) -> Option<Task> {
-    let msg = MessageParser::default().parse(raw)?;
+    let msg = crate::mime::parse(raw)?;
     if !header(&msg, "X-Lettra-Type")?.eq_ignore_ascii_case("task") {
         return None;
     }

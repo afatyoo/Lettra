@@ -1436,6 +1436,13 @@ mod tests {
     }
 
     #[test]
+    fn email_besar_yang_hanya_berisi_lampiran_tetap_terbuka() {
+        let all = parts_of(r#"("APPLICATION" "PDF" ("NAME" "a.pdf") NIL NIL "BASE64" 900000 NIL ("ATTACHMENT" ("FILENAME" "a.pdf")) NIL NIL)"#);
+        let b = body_from_parts("i1.5.INBOX", b"Subject: x\r\nMessage-ID: <a@x>\r\n\r\n", &all, &[]).expect("lampirannya harus bisa diunduh");
+        assert_eq!((b.attachments.len(), b.attachments[0].name.as_str(), b.message_id.as_str()), (1, "a.pdf", "a@x"));
+    }
+
+    #[test]
     fn email_besar_menampilkan_semua_potongan_isi() {
         let leaf = |section: &str, mime: &str, within: &[&str]| Leaf {
             section: section.into(), mime: mime.into(), charset: Some("utf-8".into()), encoding: "7bit".into(), name: None, cid: None, size: 9, attachment: false,

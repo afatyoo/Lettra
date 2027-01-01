@@ -323,7 +323,7 @@ fn plain_to_html(text: &str) -> String {
 /// Mengurai email menjadi catatan. None = bukan catatan.
 pub fn parse_message(raw: &[u8], id: &str, with_data: bool) -> Option<Note> {
     use sha2::{Digest, Sha256};
-    let msg = MessageParser::default().parse(raw)?;
+    let msg = crate::mime::parse(raw)?;
     if !raw_header(&msg, "X-Uniform-Type-Identifier")?.eq_ignore_ascii_case(NOTE_TYPE) {
         return None;
     }
