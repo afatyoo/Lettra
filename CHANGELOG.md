@@ -112,6 +112,10 @@ Settings and compose
 * A `mailto:` link keeps its Bcc and gets your signature, and links typed without `https://` work.
 * A PST import keeps its progress when you leave the page, and only one can run at a time.
 
+Linux
+
+* Update the D-Bus library (`zbus`) to a version that fixes a known vulnerability (RUSTSEC-2026-0752): it could stop answering other programs.
+
 ## 0.1.3 (December 2026)
 
 ### New

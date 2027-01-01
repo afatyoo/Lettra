@@ -13,6 +13,11 @@ impl Hasil {
     }
 }
 
+async fn folder_ids(s: &Session, filter: serde_json::Value) -> Result<Vec<String>, String> {
+    let r = s.call("Email/query", json!({ "filter": filter, "limit": 500 })).await.map_err(|e| e.to_string())?;
+    Ok(r["ids"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(String::from)).collect())
+}
+
 async fn kirim(s: &Session, db: &Mutex<Store>, user: &str, judul: &str) {
     let out = ops::Outgoing {
         to: user.into(), subject: judul.into(), html: "<p>uji</p>".into(), text: "uji".into(),
@@ -24,7 +29,7 @@ async fn kirim(s: &Session, db: &Mutex<Store>, user: &str, judul: &str) {
 }
 
 async fn ids_judul(s: &Session, judul: &str) -> Vec<String> {
-    m::folder_ids(s, json!({ "subject": judul })).await.unwrap()
+    folder_ids(s, json!({ "subject": judul })).await.unwrap()
 }
 
 async fn pindah(s: &Session, ids: &[String], ke: &str) {
@@ -70,7 +75,7 @@ async fn main() {
     pindah(&s, &ids, &fid).await;
     let n = m::mark_folder_read(&s, &fid, &Default::default()).await;
     h.cek("jumlah yang ditandai = 2", n.as_ref().map(|x| *x == 2).unwrap_or(false), format!("{n:?}"));
-    let belum = m::folder_ids(&s, json!({ "operator": "AND", "conditions": [{ "inMailbox": fid }, { "notKeyword": "$seen" }] })).await.unwrap();
+    let belum = folder_ids(&s, json!({ "operator": "AND", "conditions": [{ "inMailbox": fid }, { "notKeyword": "$seen" }] })).await.unwrap();
     h.cek("tidak ada yang belum dibaca di folder itu", belum.is_empty(), belum.len());
     let lagi = m::mark_folder_read(&s, &fid, &Default::default()).await;
     h.cek("menandai ulang folder yang sudah dibaca = 0", lagi.as_ref().map(|x| *x == 0).unwrap_or(false), format!("{lagi:?}"));
@@ -80,11 +85,11 @@ async fn main() {
     h.cek("folder berisi email ditolak dengan pesan jelas", isi.as_ref().err().map(|e| e.contains("masih berisi email")).unwrap_or(false), format!("{isi:?}"));
 
     println!("== Kosongkan Sampah");
-    let sebelum = m::folder_ids(&s, json!({ "inMailbox": trash })).await.unwrap().len();
+    let sebelum = folder_ids(&s, json!({ "inMailbox": trash })).await.unwrap().len();
     pindah(&s, &ids, &trash).await;
     let k = m::empty_folder(&s, &trash).await;
     h.cek("jumlah terhapus = isi Sampah sebelumnya + email uji", k.as_ref().map(|x| *x as usize == sebelum + ids.len()).unwrap_or(false), format!("{k:?}, sebelumnya {sebelum}"));
-    let sisa = m::folder_ids(&s, json!({ "inMailbox": trash })).await.unwrap();
+    let sisa = folder_ids(&s, json!({ "inMailbox": trash })).await.unwrap();
     h.cek("Sampah kosong", sisa.is_empty(), sisa.len());
     let kosong = m::empty_folder(&s, &trash).await;
     h.cek("mengosongkan Sampah yang sudah kosong = 0", kosong.as_ref().map(|x| *x == 0).unwrap_or(false), format!("{kosong:?}"));

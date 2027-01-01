@@ -62,7 +62,7 @@ async fn main() {
         emails: vec![contacts::Labeled { value: "budi.uji@contoh.test".into(), label: Some("work".into()) }],
         phones: vec![contacts::Labeled { value: "+62 812 0000 1111".into(), label: None }],
         organization: "PT Uji".into(), ..Default::default()
-    }).await;
+    }, None, &format!("{}-{}", "kontak", chrono::Utc::now().timestamp_millis())).await;
     h.cek("buat kontak", baru.is_ok(), format!("{baru:?}"));
     if let Ok(c) = &baru {
         h.cek("kontak masuk cache dengan data benar", c.name == "Budi Uji Santoso" && c.emails.len() == 1 && c.organization == "PT Uji", format!("{c:?}"));
@@ -70,7 +70,7 @@ async fn main() {
         h.cek("cari kontak lewat email", dicari.len() == 1, dicari.len());
         let ubah = contacts::save(&s, &db, &cacc, &contacts::ContactInput {
             id: Some(c.id.clone()), name: "Budi Diubah".into(), emails: c.emails.clone(), phones: vec![], organization: "".into(), ..Default::default()
-        }).await;
+        }, Some(c), "").await;
         h.cek("ubah kontak (nama, hapus telepon)", ubah.as_ref().map(|x| x.name == "Budi Diubah" && x.phones.is_empty()).unwrap_or(false), format!("{ubah:?}"));
         let d = contacts::delete(&s, &db, &cacc, &c.id).await;
         h.cek("hapus kontak", d.is_ok() && db.lock().unwrap().contacts(Some("budi.uji")).unwrap().is_empty(), format!("{d:?}"));
@@ -94,10 +94,10 @@ async fn main() {
     let cal = cal.unwrap_or("b".into());
     let calacc = s.account_for("urn:ietf:params:jmap:calendars").unwrap_or(&acc).to_string();
     let besok = (Utc::now() + Duration::days(1)).format("%Y-%m-%dT10:00:00").to_string();
-    let ev = calendar::save(&s, &db, &calacc, &calendar::EventInput {
+    let ev = calendar::save_as(&s, &db, &calacc, &calendar::EventInput {
         id: None, calendar_id: cal.clone(), title: "Standup uji".into(), description: "".into(), location: "Ruang A".into(),
         start: besok.clone(), time_zone: Some("Asia/Jakarta".into()), duration: "PT30M".into(), all_day: false, repeat: "weekly".into(), repeat_count: Some(3), ..Default::default()
-    }).await;
+    }, &format!("{}-{}", "acara", chrono::Utc::now().timestamp_millis())).await;
     h.cek("buat acara mingguan 3 kali", ev.is_ok(), format!("{ev:?}"));
     if let Ok(e) = &ev {
         h.cek("acara tersimpan dengan aturan berulang", e.rules.len() == 1 && e.title == "Standup uji", format!("{e:?}"));
@@ -108,19 +108,19 @@ async fn main() {
             h.cek("jarak antar kemunculan 7 hari", occ[1].start_utc != occ[0].start_utc, "sama");
             h.cek("10:00 WIB = 03:00 UTC", occ[0].start_utc.contains("T03:00:00"), &occ[0].start_utc);
         }
-        let ubah = calendar::save(&s, &db, &calacc, &calendar::EventInput {
+        let ubah = calendar::save_as(&s, &db, &calacc, &calendar::EventInput {
             id: Some(e.id.clone()), calendar_id: cal.clone(), title: "Standup diubah".into(), description: "catatan".into(), location: "".into(),
             start: besok.clone(), time_zone: Some("Asia/Jakarta".into()), duration: "PT45M".into(), all_day: false, repeat: "none".into(), repeat_count: None, ..Default::default()
-        }).await;
+        }, "").await;
         h.cek("ubah acara (judul, durasi, tidak berulang)", ubah.as_ref().map(|x| x.title == "Standup diubah" && x.duration == "PT45M" && x.rules.is_empty()).unwrap_or(false), format!("{ubah:?}"));
         let d = calendar::delete(&s, &db, &calacc, &e.id, false).await;
         h.cek("hapus acara", d.is_ok(), format!("{d:?}"));
     }
     let tgl = (Utc::now() + Duration::days(3)).format("%Y-%m-%dT00:00:00").to_string();
-    let sehari = calendar::save(&s, &db, &calacc, &calendar::EventInput {
+    let sehari = calendar::save_as(&s, &db, &calacc, &calendar::EventInput {
         id: None, calendar_id: cal, title: "Libur uji".into(), description: "".into(), location: "".into(),
         start: tgl, time_zone: None, duration: "P1D".into(), all_day: true, repeat: "none".into(), repeat_count: None, ..Default::default()
-    }).await;
+    }, &format!("{}-{}", "sehari", chrono::Utc::now().timestamp_millis())).await;
     h.cek("buat acara seharian", sehari.as_ref().map(|x| x.all_day).unwrap_or(false), format!("{sehari:?}"));
     if let Ok(e) = &sehari {
         let _ = calendar::delete(&s, &db, &calacc, &e.id, false).await;
@@ -182,7 +182,7 @@ async fn main() {
     let tiga: Vec<String> = ids_inbox.iter().take(3).cloned().collect();
     let r = {
         let mut st = db.lock().unwrap();
-        bulk::apply_bulk_local(&mut st, "seen", &tiga, Some(false), None)
+        bulk::apply_bulk_local(&mut st, "seen", &tiga, Some(false), None, false)
     };
     h.cek("aksi massal menerapkan ke cache dan antrean", r.is_ok() && db.lock().unwrap().ops().unwrap().len() == 3, format!("{r:?}"));
     let r = ops::flush(&s, &db).await;
@@ -196,7 +196,7 @@ async fn main() {
     h.cek("ketiga email jadi belum dibaca di server", belum == 3, belum);
     {
         let mut st = db.lock().unwrap();
-        bulk::apply_bulk_local(&mut st, "seen", &tiga, Some(true), None).unwrap();
+        bulk::apply_bulk_local(&mut st, "seen", &tiga, Some(true), None, false).unwrap();
     }
     let _ = ops::flush(&s, &db).await;
 

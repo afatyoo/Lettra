@@ -28,7 +28,7 @@ async fn kirim(s: &Session, db: &Mutex<Store>, user: &str, judul: &str) {
 
 async fn blokir(s: &Session, email: &str, folders: &[String], junk: &str) -> Result<(), String> {
     let mut rules = sieve_remote::load(s).await?.rules;
-    if !sieve::sudah_diblokir(&rules, email) {
+    if !sieve::sudah_diblokir(&rules, email, Some(junk)) {
         rules.push(sieve::block_rule(email, Some(junk)));
     }
     sieve_remote::save(s, &rules, folders, false).await
@@ -91,7 +91,7 @@ async fn main() {
     let b = blokir(&s, "spam@contoh.test", &nama_folder, &junk.name).await;
     h.cek("blokir pengirim menambah satu aturan", b.is_ok(), format!("{b:?}"));
     let setelah = sieve_remote::load(&s).await.unwrap();
-    h.cek("aturan blokir ada (3 aturan) dan menuju Junk", setelah.rules.len() == 3 && sieve::sudah_diblokir(&setelah.rules, "SPAM@contoh.test"), format!("{}", setelah.rules.len()));
+    h.cek("aturan blokir ada (3 aturan) dan menuju Junk", setelah.rules.len() == 3 && sieve::sudah_diblokir(&setelah.rules, "SPAM@contoh.test", Some(&junk.name)), format!("{}", setelah.rules.len()));
     let lagi = blokir(&s, "spam@contoh.test", &nama_folder, &junk.name).await;
     let sesudah = sieve_remote::load(&s).await.unwrap();
     h.cek("memblokir dua kali tidak menggandakan aturan", lagi.is_ok() && sesudah.rules.len() == 3, format!("{lagi:?} {}", sesudah.rules.len()));
