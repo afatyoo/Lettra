@@ -427,7 +427,8 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     subject: m.subject, preview: m.id === "m5" && demoProtected(m.id) ? "" : m.preview, encrypted: m.id === "m5" && demoProtected(m.id), receivedAt: m.date, unread: m.unread, flagged: m.flagged,
     hasAttachment: m.attachments.length > 0 && !(m.id === "m5" && demoProtected(m.id)), size: demoSize(m), mailboxIds: [m.folderId], labels: m.labels,
   }));
-  let changed = () => {};
+  const listeners = new Set<() => void>();
+  const changed = () => listeners.forEach((f) => f());
   const english = getLang() === "en";
   const pim = { ...demoTasks(() => changed(), english), ...demoNotes(() => changed(), english) };
   const settings: Record<string, string> = {};
@@ -586,7 +587,8 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
         snoozed: snoozed.filter((s) => inInbox(s.id)),
       };
     },
-    subscribe(onChange) { changed = onChange; return () => { changed = () => {}; }; },
+    // Kalender dan Kontak ikut mendengarkan; menutupnya tidak boleh membuat daftar email berhenti diperbarui.
+    subscribe(onChange) { listeners.add(onChange); return () => { listeners.delete(onChange); }; },
     async open(id) {
       const m = find(id)!;
       return {
