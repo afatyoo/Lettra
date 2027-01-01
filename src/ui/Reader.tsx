@@ -131,7 +131,7 @@ export function Reader({ backend, email, thread, onSelect, onRead, onStar, onLoa
           {content.attachments.filter((a) => !a.cid).map((a) => (
             <div key={a.blobId} className="attachment">
               <button className="attachment-main" onClick={() => {
-                setNote("Mengunduh…");
+                setNote(t("Mengunduh…"));
                 backend.saveAttachment(email.id, a.blobId).then((p) => setNote(t("Disimpan di {p}", { p }))).catch((e) => setNote(String(e)));
               }}>
                 <IconFile size={20} /><span>{a.name}<small>{sizeLabel(a.size)}</small></span><IconDownload size={15} />

@@ -16,6 +16,7 @@ export const RUST_EN: [string, string][] = [
   ["Hanya email di Kotak Masuk yang bisa ditunda", "Only emails in the Inbox can be snoozed"],
   ["Label belum dihapus: {n} email ditolak server ({reason}). Coba lagi.", "The label was not deleted: the server refused {n} emails ({reason}). Try again."],
   ["Label belum terlepas dari semua email di server: {m}", "The label was not removed from every email on the server: {m}"],
+  ["Akun {email} tidak bisa dibuka: {msg}", "The account {email} could not be opened: {msg}"],
   ["Nama folder sudah diganti, tetapi aturan yang memakainya belum diperbarui: {msg}", "The folder was renamed, but the rules that use it were not updated: {msg}"],
   ["Masih ada email yang sedang dipindah. Coba lagi sebentar lagi.", "Some emails are still being moved. Try again in a moment."],
   ["Kalender dan kontak: {msg}", "Calendar and contacts: {msg}"],

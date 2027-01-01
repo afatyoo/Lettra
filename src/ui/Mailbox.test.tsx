@@ -433,3 +433,168 @@ describe("Mailbox, muat email lama", () => {
     expect(await screen.findByText("Tidak ada email yang lebih lama.")).toBeTruthy();
   }, 30_000);
 });
+
+describe("Mailbox, percakapan, label, dan urungkan", () => {
+  const M1 = "Penawaran proyek migrasi email";
+  const siap = async (backend: Backend) => {
+    render(<Mailbox backend={backend} onAccount={() => {}} />);
+    await screen.findByText(M1);
+  };
+  const baris = (id: string) => document.querySelector(`[data-mail="${id}"]`)!;
+
+  it("Buka email ini untuk balasan di folder lain tidak mengosongkan panel baca", async () => {
+    const backend = demoBackend();
+    const asli = backend.thread.bind(backend);
+    backend.thread = async (id) => {
+      const list = await asli(id);
+      return id === M1 ? [...list, { ...list[0], id: "terkirim", mailboxIds: ["sent"], fromName: "Uji", preview: "Balasan saya", subject: `Re: ${M1}` }] : list;
+    };
+    const open = backend.open.bind(backend);
+    backend.open = async (id, r) => open(id === "terkirim" ? "m1" : id, r);
+    await siap(backend);
+    fireEvent.click(baris("m1"));
+    fireEvent.click(await screen.findByText("Balasan saya"));
+    fireEvent.click(await screen.findByRole("button", { name: /^Buka email ini/ }));
+    await waitFor(() => expect(document.querySelector(".reader .subject")?.textContent).toBe(`Re: ${M1}`));
+  });
+
+  it("j melanjutkan dari barisnya walau yang terbuka bukan email terbaru percakapan", async () => {
+    const backend = demoBackend();
+    const asli = backend.snapshot.bind(backend);
+    let ids: string[] = [];
+    backend.snapshot = async (v, l) => {
+      const s = await asli(v, l);
+      const [a, b, ...rest] = s.emails;
+      ids = [a.id, b.id, rest[0].id];
+      return { ...s, emails: [a, b, { ...b, id: "lama", preview: "Email lama percakapan", receivedAt: "2020-01-01T00:00:00Z" }, ...rest] };
+    };
+    const thread = backend.thread.bind(backend);
+    backend.thread = async (id) => { const l = await thread(id); return l[0]?.id === ids[1] ? [...l, { ...l[0], id: "lama", preview: "Email lama percakapan", receivedAt: "2020-01-01T00:00:00Z" }] : l; };
+    const open = backend.open.bind(backend);
+    backend.open = async (id, r) => open(id === "lama" ? ids[1] : id, r);
+    await siap(backend);
+    fireEvent.click(baris(ids[1]));
+    fireEvent.click(await screen.findByText("Email lama percakapan"));
+    fireEvent.click(await screen.findByRole("button", { name: /^Buka email ini/ }));
+    fireEvent.keyDown(document.body, { key: "j" });
+    await waitFor(() => expect(document.querySelector(".card.selected")?.getAttribute("data-mail")).toBe(ids[2]));
+  });
+
+  it("j di filter belum dibaca lanjut ke baris berikutnya, bukan kembali ke atas", async () => {
+    const backend = demoBackend();
+    const list = (await backend.snapshot({ mailbox: "inbox" })).emails.map((m) => m.id);
+    await backend.actionBulk("seen", list, false);
+    await siap(backend);
+    fireEvent.change(screen.getByRole("combobox", { name: "Filter" }), { target: { value: "unread" } });
+    fireEvent.click(baris(list[1]));
+    await waitFor(() => expect(baris(list[1])).toBeNull());
+    fireEvent.keyDown(document.body, { key: "j" });
+    await waitFor(() => expect(document.querySelector(".reader .subject")).not.toBeNull());
+    await waitFor(async () => {
+      const now = (await backend.snapshot({ mailbox: "inbox" })).emails;
+      expect(now.find((m) => m.id === list[2])!.unread).toBe(false);
+      expect(now.find((m) => m.id === list[0])!.unread).toBe(true);
+    });
+  });
+
+  it("label yang dipasang dari hasil pencarian langsung terlihat", async () => {
+    const backend = demoBackend();
+    await siap(backend);
+    fireEvent.change(document.querySelector("#search")!, { target: { value: "penawaran" } });
+    await waitFor(() => expect(document.querySelectorAll(".card")).toHaveLength(1));
+    fireEvent.click(document.querySelector(".card")!);
+    fireEvent.click(within(document.querySelector(".tools") as HTMLElement).getByRole("button", { name: "Label" }));
+    const kotak = within(await screen.findByRole("dialog", { name: "Label" })).getByLabelText("Penting") as HTMLInputElement;
+    fireEvent.click(kotak);
+    await waitFor(() => expect(kotak.checked).toBe(true));
+    expect(document.querySelector(".card .pill")?.textContent).toBe("Penting");
+  });
+
+  it("Urungkan hanya sekali: pemberitahuannya langsung hilang", async () => {
+    const backend = demoBackend();
+    await siap(backend);
+    fireEvent.click(baris("m1"));
+    fireEvent.keyDown(document.body, { key: "e" });
+    fireEvent.click(await screen.findByRole("button", { name: "Urungkan" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Urungkan" })).toBeNull());
+    await waitFor(() => expect(baris("m1")).not.toBeNull());
+  });
+
+  it("dua arsip berturut-turut: Urungkan yang kedua mendapat waktu penuh", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await siap(demoBackend());
+      for (const id of ["m1", "m2"]) {
+        fireEvent.click(within(baris(id) as HTMLElement).getByRole("button", { name: "Arsipkan" }));
+        await waitFor(() => expect(baris(id)).toBeNull());
+        act(() => { vi.advanceTimersByTime(4000); });
+      }
+      expect(screen.getByRole("button", { name: "Urungkan" })).toBeTruthy();
+      act(() => { vi.advanceTimersByTime(3000); });
+      expect(screen.queryByRole("button", { name: "Urungkan" })).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("jawaban daftar yang datang terlambat tidak menimpa yang lebih baru", async () => {
+    const backend = demoBackend();
+    await siap(backend);
+    const asli = backend.snapshot.bind(backend);
+    let lepas = () => {};
+    let n = 0;
+    backend.snapshot = async (v, l) => {
+      const s = await asli(v, l);
+      n += 1;
+      if (n === 1) await new Promise<void>((ok) => { lepas = ok; });
+      return s;
+    };
+    await act(async () => { await backend.action("flag", "m2", true); });
+    await act(async () => { await backend.actionBulk("move", ["m1"], undefined, "archive"); });
+    await waitFor(() => expect(baris("m1")).toBeNull());
+    await act(async () => { lepas(); await new Promise((r) => setTimeout(r, 10)); });
+    expect(baris("m1")).toBeNull();
+  });
+
+  it("notifikasi yang emailnya tidak ketemu tidak membuka email itu belakangan", async () => {
+    const backend = demoBackend();
+    type Desktop = Parameters<Backend["subscribeDesktop"]>[0];
+    let h!: Desktop;
+    backend.subscribeDesktop = (x) => { h = x; return () => {}; };
+    await backend.actionBulk("move", ["m1"], undefined, "archive");
+    render(<Mailbox backend={backend} onAccount={() => {}} />);
+    await waitFor(() => expect(baris("m2")).not.toBeNull());
+    act(() => h.onOpenEmail({ account: backend.account, id: "m1", mailboxId: "junk" }));
+    await waitFor(() => expect(baris("m2")).toBeNull());
+    fireEvent.click(document.querySelector('.nav-item[title="Arsip"]')!);
+    await waitFor(() => expect(baris("m1")).not.toBeNull());
+    await act(async () => {});
+    expect(document.querySelector(".card.selected")).toBeNull();
+  });
+
+  it("password akun Exchange yang ditolak bisa diganti tanpa mengeluarkan akun", async () => {
+    const backend = demoBackend();
+    Object.defineProperty(backend, "server", { value: "ews://mail.contoh.test:443" });
+    backend.mailPassword = vi.fn(async () => {});
+    const asli = backend.subscribe.bind(backend);
+    backend.subscribe = (a, onStatus) => { onStatus({ offline: false, needLogin: true, message: "ditolak" }); return asli(a, onStatus); };
+    await siap(backend);
+    expect(await screen.findByText("Password ditolak server. Masukkan password baru:")).toBeTruthy();
+  });
+
+  it("pencarian lanjutan menamai folder sistem seperti di sidebar", async () => {
+    const backend = demoBackend();
+    const asli = backend.snapshot.bind(backend);
+    backend.snapshot = async (v, l) => { const s = await asli(v, l); return { ...s, folders: s.folders.map((f) => (f.role === "sent" ? { ...f, name: "Sent Items" } : f)) }; };
+    await siap(backend);
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+    const pilihan = within(await screen.findByLabelText("Folder")).getAllByRole("option").map((o) => o.textContent);
+    expect(pilihan).toContain("Terkirim");
+    expect(pilihan).not.toContain("Sent Items");
+  });
+
+  it("Label baru di sidebar tanpa email terbuka: labelnya tidak bisa dicentang", async () => {
+    await siap(demoBackend());
+    fireEvent.click(screen.getByRole("button", { name: "Label baru" }));
+    const menu = within(await screen.findByRole("dialog", { name: "Label" }));
+    expect((menu.getByLabelText("Penting") as HTMLInputElement).disabled).toBe(true);
+  });
+});

@@ -35,7 +35,9 @@ export function locale(): string {
 
 /** Terjemahkan teks. `{nama}` di dalam teks diganti dari `vars`. Teks tanpa terjemahan tampil apa adanya. */
 export function t(text: string, vars?: Record<string, string | number>): string {
-  let out = current === "en" ? (en[text] ?? text) : text;
+  // Bahasa Inggris membedakan satu dan banyak: kunci berakhiran "|1" dipakai bila angkanya 1.
+  const one = current === "en" && vars && Object.values(vars).includes(1) ? en[`${text}|1`] : undefined;
+  let out = current === "en" ? (one ?? en[text] ?? text) : text;
   if (vars) out = out.replace(/\{(\w+)\}/g, (m: string, k: string) => (k in vars ? String(vars[k]) : m));
   return out;
 }
