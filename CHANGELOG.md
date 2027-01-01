@@ -40,12 +40,14 @@ Accounts and servers
 
 * IMAP: when the server refuses a command, Lettra no longer treats it as done. A refused search could make a folder, notes or tasks look empty on this computer.
 * IMAP: deleting a draft no longer removes emails that another app had marked for deletion.
-* IMAP: more than 200 new emails at once no longer leave a gap in the list.
+* IMAP: more than 200 new emails at once no longer leave a gap in the list, also when other emails are marked for deletion.
 * IMAP: renaming a folder with spaces inside another folder works, and the right folder is used for Trash and Sent.
 * IMAP and Exchange: a folder that still holds emails or other folders cannot be deleted by accident. On Exchange a deleted folder goes to Deleted Items.
 * POP3: very large emails are skipped and stay on the server, and a deletion is repeated until the server confirms it.
-* Two accounts with similar addresses no longer share one database.
-* Bcc recipients are kept in your own Sent copy and drafts. They are never part of the email that is sent.
+* A new account with an address similar to another one gets its own database. Two accounts that already share one keep sharing it until you remove one of them and add it again.
+* On IMAP, POP3 and Exchange accounts, Bcc recipients are kept in your own Sent copy and drafts. They are never part of the email that is sent.
+* JMAP and Exchange: replying works when a name contains a semicolon.
+* Exchange: a draft that only has Cc or Bcc recipients no longer gets your own address, and a draft is no longer saved again and again when the old copy cannot be removed.
 
 Encryption
 
