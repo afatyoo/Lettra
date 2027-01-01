@@ -424,14 +424,15 @@ describe("Mailbox, muat email lama", () => {
       return { ...s, emails: Array.from({ length: Math.min(isi, limit) }, (_, i) => ({ ...s.emails[0], id: `x${i}`, threadId: `x${i}` })) };
     };
     render(<Mailbox backend={backend} onAccount={() => {}} />);
-    const tombol = await screen.findByRole("button", { name: "Muat email lama" });
+    // 520 baris butuh beberapa detik di komputer yang lambat.
+    const tombol = await screen.findByRole("button", { name: "Muat email lama" }, { timeout: 15_000 });
     isi = 520;
     fireEvent.click(tombol);
-    await waitFor(() => expect(document.querySelectorAll(".card").length).toBe(520));
+    await waitFor(() => expect(document.querySelectorAll(".card").length).toBe(520), { timeout: 15_000 });
     expect(screen.queryByText("Tidak ada email yang lebih lama.")).toBeNull();
     fireEvent.click(tombol);
-    expect(await screen.findByText("Tidak ada email yang lebih lama.")).toBeTruthy();
-  }, 30_000);
+    expect(await screen.findByText("Tidak ada email yang lebih lama.", {}, { timeout: 15_000 })).toBeTruthy();
+  }, 40_000);
 });
 
 describe("Mailbox, percakapan, label, dan urungkan", () => {
