@@ -573,6 +573,17 @@ describe("Mailbox, percakapan, label, dan urungkan", () => {
     expect(await screen.findByText("Password ditolak server. Masukkan password baru:")).toBeTruthy();
   });
 
+  it("pencarian lanjutan menamai folder sistem seperti di sidebar", async () => {
+    const backend = demoBackend();
+    const asli = backend.snapshot.bind(backend);
+    backend.snapshot = async (v, l) => { const s = await asli(v, l); return { ...s, folders: s.folders.map((f) => (f.role === "sent" ? { ...f, name: "Sent Items" } : f)) }; };
+    await siap(backend);
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+    const pilihan = within(await screen.findByLabelText("Folder")).getAllByRole("option").map((o) => o.textContent);
+    expect(pilihan).toContain("Terkirim");
+    expect(pilihan).not.toContain("Sent Items");
+  });
+
   it("Label baru di sidebar tanpa email terbuka: labelnya tidak bisa dicentang", async () => {
     await siap(demoBackend());
     fireEvent.click(screen.getByRole("button", { name: "Label baru" }));
