@@ -101,6 +101,16 @@ pub struct Op {
     pub error: Option<String>,
 }
 
+impl Op {
+    /// Arahkan aksi ke id baru emailnya.
+    pub fn rename(&mut self, id: &str) {
+        self.payload["id"] = id.into();
+        if self.payload["before"].is_object() {
+            self.payload["before"]["id"] = id.into();
+        }
+    }
+}
+
 /// Satu tugas atau catatan di penyimpanan lokal.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PimRow {
@@ -188,8 +198,14 @@ fn migrate(db: &mut Connection, steps: &[&str]) -> Result<()> {
     Ok(())
 }
 
-const DELETE_EMAIL: [&str; 4] =
-    ["DELETE FROM emails WHERE id=?1", "DELETE FROM email_mailbox WHERE email_id=?1", "DELETE FROM bodies WHERE email_id=?1", "DELETE FROM sealed WHERE email_id=?1"];
+const DELETE_EMAIL: [&str; 5] = [
+    "DELETE FROM emails WHERE id=?1",
+    "DELETE FROM email_mailbox WHERE email_id=?1",
+    "DELETE FROM bodies WHERE email_id=?1",
+    "DELETE FROM sealed WHERE email_id=?1",
+    // Email mentah milik akun POP3.
+    "DELETE FROM meta WHERE key='pop.raw.' || ?1",
+];
 
 pub struct Store {
     db: Connection,
@@ -285,6 +301,20 @@ impl Store {
             }
         }
         tx.commit().map_err(e)
+    }
+
+    /// Id email berubah di server. Isinya diunduh lagi, karena id lampirannya ikut berubah.
+    pub fn rename_email(&mut self, old: &str, new: &str) -> Result<()> {
+        if let Some(mut m) = self.email(old)? {
+            m.id = new.to_string();
+            self.upsert_emails(&[m])?;
+            self.delete_emails(&[old.to_string()])?;
+        }
+        for mut op in self.ops()?.into_iter().filter(|o| o.payload["id"] == old) {
+            op.rename(new);
+            self.set_op_payload(op.id, &op.payload)?;
+        }
+        Ok(())
     }
 
     pub fn clear_emails(&mut self) -> Result<()> {
