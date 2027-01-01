@@ -290,6 +290,19 @@ fn pending_ids(ops: &[Op]) -> HashSet<String> {
     ops.iter().filter_map(|o| o.payload["id"].as_str().map(str::to_string)).collect()
 }
 
+/// Email bertanda hapus tidak ditampilkan. Dibuang sebelum daftarnya dipotong, supaya tidak menghabiskan jatah email lain.
+async fn drop_marked(s: &mut ImapSession, uids: &mut Vec<u32>) -> Result<(), Error> {
+    if uids.len() <= BATCH {
+        return Ok(());
+    }
+    match uid_search(s, "DELETED").await {
+        Ok(marked) => uids.retain(|u| !marked.contains(u)),
+        Err(Error::Rejected(_)) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
 /// Sinkron satu folder. Mengembalikan email yang baru masuk cache, jumlah belum dibaca, jumlah seluruhnya,
 /// dan apakah semua email barunya sudah diambil.
 async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: bool) -> Result<(Vec<Email>, u64, u64, bool), Error> {
@@ -379,6 +392,7 @@ async fn sync_folder(s: &mut ImapSession, store: &Db, folder: &str, condstore: b
     };
     let mut fresh_uids: Vec<u32> = on_server.iter().copied().filter(|u| is_new(*u)).collect();
     fresh_uids.sort_unstable_by(|a, b| b.cmp(a));
+    drop_marked(s, &mut fresh_uids).await?;
     // Unduhan pertama memang dibatasi; di atas itu, sisanya menyusul di putaran berikutnya.
     let complete = max_known == 0 || fresh_uids.len() <= BATCH;
     fresh_uids.truncate(BATCH);
@@ -506,6 +520,7 @@ pub async fn older(s: &mut ImapSession, store: &Db, folder: &str) -> Result<usiz
     }
     let mut uids: Vec<u32> = uid_search(s, &format!("UID 1:{}", min - 1)).await?.into_iter().collect();
     uids.sort_unstable_by(|a, b| b.cmp(a));
+    drop_marked(s, &mut uids).await?;
     uids.truncate(BATCH);
     let mut list = fetch_headers(s, folder, uv, &uids).await?;
     let mut st = db(store);
@@ -1582,6 +1597,41 @@ mod tests {
         let n = sent(&log, "EXAMINE").len();
         sync(&mut s, &d).await.unwrap();
         assert_eq!(sent(&log, "EXAMINE").len(), n);
+    }
+
+    #[tokio::test]
+    async fn email_bertanda_hapus_tidak_menutupi_email_lain_dan_folder_tetap_bisa_dilewati() {
+        // UID 11 ada di celah; 12 dan seterusnya ditandai hapus aplikasi lain dan belum dibersihkan.
+        let last = 12 + BATCH as u32 + 5;
+        let row = |u: u32, flags: &str| {
+            let head = "Subject: x\r\n\r\n";
+            format!("* {u} FETCH (UID {u} FLAGS ({flags}) INTERNALDATE \"01-Jan-2026 00:00:00 +0000\" RFC822.SIZE 9 BODY[HEADER] {{{}}}\r\n{head})\r\n", head.len())
+        };
+        let list = move |from: u32| format!("* SEARCH{}\r\n", (from..=last).map(|u| format!(" {u}")).collect::<String>());
+        let (mut s, log) = fake(move |cmd| match cmd {
+            c if c.starts_with("LIST") => ("* LIST () \"/\" INBOX\r\n".into(), "OK x"),
+            c if c.starts_with("CAPABILITY") => ("* CAPABILITY IMAP4rev1 CONDSTORE\r\n".into(), "OK x"),
+            c if c.starts_with("STATUS") => ("* STATUS INBOX (MESSAGES 9 UIDNEXT 900 UIDVALIDITY 1 UNSEEN 0 HIGHESTMODSEQ 7)\r\n".into(), "OK x"),
+            c if c.starts_with("EXAMINE") => (opened(9), "OK x"),
+            "UID SEARCH ALL" => (list(10), "OK x"),
+            "UID SEARCH DELETED" => (list(12), "OK x"),
+            "UID SEARCH UNSEEN" => ("* SEARCH\r\n".into(), "OK x"),
+            c if c.starts_with("UID FETCH") && c.contains("INTERNALDATE") => {
+                let set = c.split(' ').nth(2).unwrap();
+                let (a, b) = set.split_once(':').unwrap_or((set, set));
+                ((a.parse::<u32>().unwrap()..=b.parse().unwrap()).map(|u| row(u, if u >= 12 { "\\Deleted" } else { "" })).collect(), "OK x")
+            }
+            _ => (String::new(), "OK x"),
+        })
+        .await;
+        let d: Db = std::sync::Mutex::new(Store::memory().unwrap());
+        db(&d).set_meta("imap.uv.INBOX", "1").unwrap();
+        db(&d).upsert_emails(&[cached(10)]).unwrap();
+        sync(&mut s, &d).await.unwrap();
+        assert!(db(&d).email(&email_id(1, 11, "INBOX")).unwrap().is_some());
+        let n = sent(&log, "EXAMINE").len();
+        sync(&mut s, &d).await.unwrap();
+        assert_eq!(sent(&log, "EXAMINE").len(), n, "folder yang tidak berubah tidak diperiksa terus");
     }
 
     #[tokio::test]
