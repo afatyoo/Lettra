@@ -1,5 +1,6 @@
 //! Pengaturan server untuk akun IMAP/POP3 + SMTP: jenis keamanan, pencarian otomatis
 //! (autoconfig, ISPDB, SRV) dan tes koneksi. Sinkronisasi email ada di modul lain.
+use lettre::transport::smtp::client::AsyncSmtpConnection;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::pin::Pin;
@@ -408,6 +409,65 @@ fn stall() -> Duration {
     STALL
 }
 
+/// Pesan galat untuk email yang daftar bagiannya bertumpuk terlalu dalam.
+pub const TOO_DEEP: &str = "Susunan email terlalu dalam";
+
+/// Kedalaman tanda kurung di jawaban IMAP. Pustaka IMAP mengurainya secara rekursif, jadi email jahat dengan ratusan
+/// lapis menghabiskan stack dan menjatuhkan aplikasi. Isi literal dan teks dalam tanda kutip tidak dihitung.
+#[derive(Debug, Default)]
+struct Depth {
+    open: u32,
+    quoted: bool,
+    escaped: bool,
+    /// Sisa byte literal yang sedang lewat.
+    literal: u64,
+    /// Angka di dalam `{…}` yang mungkin menjadi awal literal.
+    size: Option<u64>,
+}
+
+impl Depth {
+    const MAX: u32 = 40;
+
+    /// `false`: terlalu dalam.
+    fn feed(&mut self, mut data: &[u8]) -> bool {
+        while let Some((&b, rest)) = data.split_first() {
+            if self.literal > 0 {
+                let n = self.literal.min(data.len() as u64);
+                self.literal -= n;
+                data = &data[n as usize..];
+                continue;
+            }
+            data = rest;
+            match b {
+                b'\n' => {
+                    // Setelah literal, jawabannya masih berlanjut.
+                    match self.size.take() {
+                        Some(n) => self.literal = n,
+                        None => self.open = 0,
+                    }
+                    (self.quoted, self.escaped) = (false, false);
+                }
+                _ if self.escaped => self.escaped = false,
+                b'\\' if self.quoted => self.escaped = true,
+                b'"' => (self.quoted, self.size) = (!self.quoted, None),
+                _ if self.quoted => {}
+                b'{' => self.size = Some(0),
+                b'0'..=b'9' => self.size = self.size.map(|n| n.saturating_mul(10).saturating_add((b - b'0').into())),
+                b'}' | b'+' | b'\r' => {}
+                b'(' => {
+                    (self.open, self.size) = (self.open + 1, None);
+                    if self.open > Self::MAX {
+                        return false;
+                    }
+                }
+                b')' => (self.open, self.size) = (self.open.saturating_sub(1), None),
+                _ => self.size = None,
+            }
+        }
+        true
+    }
+}
+
 /// Penjaga koneksi IMAP. Koneksi yang diam terlalu lama atau ditutup server menjadi error; tanpa ini
 /// sinkron bisa menunggu selamanya, dan daftar UID yang terpotong dikira lengkap sehingga email lokal dihapus.
 #[derive(Debug)]
@@ -416,11 +476,12 @@ pub struct Guard {
     limit: Duration,
     timer: Option<Pin<Box<tokio::time::Sleep>>>,
     broken: bool,
+    depth: Depth,
 }
 
 impl Guard {
     pub fn new(io: Box<dyn Io>) -> Self {
-        Guard { io, limit: stall(), timer: None, broken: false }
+        Guard { io, limit: stall(), timer: None, broken: false, depth: Depth::default() }
     }
 
     /// Koneksi pernah gagal, jadi tidak boleh dipakai lagi.
@@ -459,6 +520,8 @@ impl AsyncRead for Guard {
         let mut got = Pin::new(&mut self.io).poll_read(cx, buf);
         if matches!(got, Poll::Ready(Ok(()))) && room > 0 && buf.filled().len() == before {
             got = Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "Server IMAP menutup koneksi")));
+        } else if matches!(got, Poll::Ready(Ok(()))) && !self.depth.feed(&buf.filled()[before..]) {
+            got = Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::InvalidData, TOO_DEEP)));
         }
         self.watch(cx, got)
     }
@@ -549,7 +612,7 @@ pub struct Pop3<S> {
 pub type Pop3Session = Pop3<Box<dyn Io>>;
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Pop3<S> {
-    fn new(s: S) -> Self {
+    pub(crate) fn new(s: S) -> Self {
         Self { io: BufReader::new(s) }
     }
 
@@ -584,6 +647,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Pop3<S> {
     pub async fn multiline(&mut self, c: &str, max: usize) -> Result<Vec<u8>, String> {
         self.cmd(c).await?;
         let mut out = Vec::new();
+        let mut over = false;
         loop {
             let mut buf = Vec::new();
             let n = with_timeout(async { self.io.read_until(b'\n', &mut buf).await.map_err(|e| e.to_string()) }).await?;
@@ -591,12 +655,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Pop3<S> {
                 return Err("Server POP3 menutup koneksi".into());
             }
             if buf == b".\r\n" || buf == b".\n" {
-                return Ok(out);
+                return if over { Err("Email terlalu besar".into()) } else { Ok(out) };
+            }
+            if over {
+                continue;
             }
             let line = if buf.starts_with(b"..") { &buf[1..] } else { &buf[..] };
             out.extend_from_slice(line);
             if out.len() > max {
-                return Err("Email terlalu besar".into());
+                // Sisanya tetap dibaca tanpa disimpan, supaya perintah berikutnya tidak menerima potongan email ini.
+                over = true;
+                out = Vec::new();
             }
         }
     }
@@ -611,8 +680,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Pop3<S> {
         Ok(())
     }
 
-    pub async fn quit(&mut self) {
-        let _ = self.cmd("QUIT").await;
+    /// Server baru menjalankan DELE setelah QUIT dijawab OK.
+    pub async fn quit(&mut self) -> Result<(), String> {
+        self.cmd("QUIT").await.map(|_| ())
     }
 }
 
@@ -643,7 +713,7 @@ pub async fn pop3_connect(s: &ServerConf, password: &str) -> Result<Pop3Session,
 
 pub async fn test_pop3(s: &ServerConf, password: &str) -> Result<(), String> {
     let mut p = pop3_connect(s, password).await.map_err(|e| e.message)?;
-    p.quit().await;
+    let _ = p.quit().await;
     Ok(())
 }
 
@@ -723,18 +793,8 @@ pub async fn fetch_cert(s: &ServerConf, kind: &str) -> Result<CertInfo, String> 
 
 // ---------- SMTP ----------
 
-pub fn smtp_transport(s: &ServerConf, password: &str) -> Result<lettre::AsyncSmtpTransport<lettre::Tokio1Executor>, String> {
-    use lettre::transport::smtp::authentication::Credentials;
-    use lettre::{AsyncSmtpTransport, Tokio1Executor};
-    let host = s.host.trim();
-    let builder = match s.security {
-        Security::Tls => AsyncSmtpTransport::<Tokio1Executor>::relay(host),
-        Security::Starttls => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(host),
-        Security::None => Ok(AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host)),
-    }
-    .map_err(|e| format!("Pengaturan SMTP tidak valid: {e}"))?;
-    Ok(builder.port(s.port).timeout(Some(TIMEOUT)).credentials(Credentials::new(s.username.clone(), password.to_string())).build())
-}
+/// Batas menyambung sampai selesai login. Ada server yang sengaja lambat menyapa.
+const SMTP_LOGIN: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 60 });
 
 /// Kegagalan SMTP: `permanent` berarti ditolak server (jangan dicoba ulang otomatis).
 #[derive(Debug)]
@@ -749,8 +809,14 @@ impl From<String> for SmtpFail {
     }
 }
 
+/// Galat "client" berarti email ini tidak bisa diterima server sama sekali (misalnya alamat ber-Unicode).
 fn smtp_fail(e: lettre::transport::smtp::Error) -> SmtpFail {
-    SmtpFail { permanent: e.is_permanent(), message: e.to_string() }
+    SmtpFail { permanent: e.is_permanent() || e.is_client(), message: e.to_string() }
+}
+
+fn login_fail(e: lettre::transport::smtp::Error) -> SmtpFail {
+    let f = smtp_fail(e);
+    if f.permanent { SmtpFail { message: format!("Login SMTP ditolak: {}", f.message), ..f } } else { f }
 }
 
 /// Aliran TLS milik Lettra untuk lettre (lettre butuh trait-nya sendiri).
@@ -788,15 +854,31 @@ impl lettre::transport::smtp::client::AsyncTokioStream for SmtpTls {
     }
 }
 
-/// Koneksi SMTP lewat TLS milik Lettra, dipakai bila sertifikat server di-pin pengguna.
-async fn pinned_smtp(s: &ServerConf, password: &str) -> Result<lettre::transport::smtp::client::AsyncSmtpConnection, SmtpFail> {
-    // Server yang diam tidak boleh menahan antrean dan sinkron.
-    tokio::time::timeout(TIMEOUT, pinned_login(s, password)).await.unwrap_or_else(|_| Err("Server SMTP tidak menjawab".to_string().into()))
+/// Koneksi SMTP yang sudah login. Server yang diam tidak boleh menahan antrean selamanya.
+pub async fn smtp_open(s: &ServerConf, password: &str) -> Result<AsyncSmtpConnection, SmtpFail> {
+    let login = async { if s.pinned_cert.is_some() { pinned_login(s, password).await } else { plain_login(s, password).await } };
+    tokio::time::timeout(SMTP_LOGIN, login).await.unwrap_or_else(|_| Err("Server SMTP tidak menjawab".to_string().into()))
 }
 
-async fn pinned_login(s: &ServerConf, password: &str) -> Result<lettre::transport::smtp::client::AsyncSmtpConnection, SmtpFail> {
+async fn plain_login(s: &ServerConf, password: &str) -> Result<AsyncSmtpConnection, SmtpFail> {
+    use lettre::transport::smtp::authentication::{Credentials, DEFAULT_MECHANISMS};
+    use lettre::transport::smtp::client::TlsParameters;
+    use lettre::transport::smtp::extension::ClientId;
+    let (host, me) = (s.host.trim(), ClientId::default());
+    let params = || TlsParameters::new(host.to_string()).map_err(|e| format!("Pengaturan SMTP tidak valid: {e}"));
+    // Di tahap ini emailnya belum dikirim, jadi kegagalan selain login selalu boleh dicoba lagi.
+    let fail = |e: lettre::transport::smtp::Error| SmtpFail { permanent: false, message: if is_cert_error(&e.to_string()) { CERT_ERROR.into() } else { e.to_string() } };
+    let wrap = if s.security == Security::Tls { Some(params()?) } else { None };
+    let mut c = AsyncSmtpConnection::connect_tokio1((host, s.port), Some(TIMEOUT), &me, wrap, None).await.map_err(fail)?;
+    if s.security == Security::Starttls {
+        c.starttls(params()?, &me).await.map_err(fail)?;
+    }
+    c.auth(DEFAULT_MECHANISMS, &Credentials::new(s.username.clone(), password.to_string())).await.map_err(login_fail)?;
+    Ok(c)
+}
+
+async fn pinned_login(s: &ServerConf, password: &str) -> Result<AsyncSmtpConnection, SmtpFail> {
     use lettre::transport::smtp::authentication::{Credentials, Mechanism};
-    use lettre::transport::smtp::client::AsyncSmtpConnection;
     use lettre::transport::smtp::extension::ClientId;
     let host = s.host.trim();
     let plain = tcp(host, s.port).await?;
@@ -819,36 +901,22 @@ async fn pinned_login(s: &ServerConf, password: &str) -> Result<lettre::transpor
     };
     let stream = tls(host, s.pinned_cert.as_deref(), plain).await?;
     let mut c = AsyncSmtpConnection::connect_with_transport(Box::new(SmtpTls(stream, if s.security == Security::Starttls { b"220 siap\r\n" } else { b"" })), &ClientId::Domain("lettra".into())).await.map_err(smtp_fail)?;
-    c.auth(&[Mechanism::Plain, Mechanism::Login], &Credentials::new(s.username.clone(), password.to_string())).await.map_err(|e| SmtpFail { permanent: true, message: format!("Login SMTP ditolak: {e}") })?;
+    c.auth(&[Mechanism::Plain, Mechanism::Login], &Credentials::new(s.username.clone(), password.to_string())).await.map_err(login_fail)?;
     Ok(c)
 }
 
-/// Kirim satu email mentah lewat SMTP: lettre biasa, atau koneksi ber-pin.
-pub async fn smtp_send_raw(s: &ServerConf, password: &str, envelope: &lettre::address::Envelope, raw: &[u8]) -> Result<(), SmtpFail> {
-    use lettre::AsyncTransport;
-    if s.pinned_cert.is_some() {
-        let mut c = pinned_smtp(s, password).await?;
-        c.send(envelope, raw).await.map_err(smtp_fail)?;
-        let _ = c.quit().await;
-        return Ok(());
-    }
-    smtp_transport(s, password)?.send_raw(envelope, raw).await.map(|_| ()).map_err(smtp_fail)
+/// Serahkan satu email mentah lewat koneksi yang sudah login. Batasnya longgar: server boleh 10 menit memeriksa isi email.
+pub async fn smtp_send(c: &mut AsyncSmtpConnection, envelope: &lettre::address::Envelope, raw: &[u8]) -> Result<(), SmtpFail> {
+    let limit = Duration::from_secs(600 + raw.len() as u64 / 20_000);
+    tokio::time::timeout(limit, c.send(envelope, raw)).await.map_err(|_| "Server SMTP tidak menjawab".to_string())?.map_err(smtp_fail)?;
+    let _ = tokio::time::timeout(Duration::from_secs(3), c.quit()).await;
+    Ok(())
 }
 
 pub async fn test_smtp(s: &ServerConf, password: &str) -> Result<(), String> {
-    if s.pinned_cert.is_some() {
-        let mut c = pinned_smtp(s, password).await.map_err(|e| e.message)?;
-        let _ = c.quit().await;
-        return Ok(());
-    }
-    let t = smtp_transport(s, password)?;
-    match t.test_connection().await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err("Server SMTP tidak menjawab".into()),
-        Err(e) if is_cert_error(&e.to_string()) => Err(CERT_ERROR.into()),
-        Err(e) if e.is_permanent() => Err(format!("Login SMTP ditolak: {e}")),
-        Err(e) => Err(format!("SMTP gagal: {e}")),
-    }
+    let mut c = smtp_open(s, password).await.map_err(|e| if e.permanent || e.message == CERT_ERROR || s.pinned_cert.is_some() { e.message } else { format!("SMTP gagal: {}", e.message) })?;
+    let _ = tokio::time::timeout(Duration::from_secs(3), c.quit()).await;
+    Ok(())
 }
 
 /// Tes server penerimaan dan pengiriman bersamaan. Password SMTP sama dengan penerimaan.
@@ -965,6 +1033,21 @@ mod tests {
         });
         let c = ServerConf { host: "127.0.0.1".into(), port, security: Security::None, username: "u\r\nDELE 1".into(), pinned_cert: None };
         assert_eq!(test_pop3(&c, "p").await.unwrap_err(), "Isian tidak boleh berisi baris baru");
+    }
+
+    #[test]
+    fn kedalaman_jawaban_imap_dihitung_tanpa_isi_literal() {
+        let deep = "(".repeat(200);
+        let fed = |parts: &[&str]| {
+            let mut d = Depth::default();
+            parts.iter().all(|p| d.feed(p.as_bytes()))
+        };
+        assert!(!fed(&["* 1 FETCH (BODYSTRUCTURE ", &deep[..60], &deep[..60]]));
+        // Isi email dan subjek boleh berisi kurung sebanyak apa pun, terpotong di mana pun.
+        assert!(fed(&["* 1 FETCH (BODY[] {2", "05}\r", "\n", &deep, "\r\nabc)\r\n* 2 FETCH (X \"a\\\"", &deep, "\")\r\n"]));
+        assert!(!fed(&["* 1 FETCH (BODY[] {3}\r\nabc ", &deep]));
+        // Kurung yang tidak ditutup di satu baris tidak terbawa ke baris berikutnya.
+        assert!(fed(&["* OK (((\r\n"; 90]));
     }
 
     #[tokio::test]

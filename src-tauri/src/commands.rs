@@ -98,10 +98,13 @@ pub(crate) fn account_count(app: &AppHandle) -> usize {
 pub struct AccountInfo {
     email: String,
     server: String,
+    /// Akun lain yang gagal dibuka saat Lettra dimulai.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<String>,
 }
 
 fn info(a: &Active) -> AccountInfo {
-    AccountInfo { email: a.account.email.clone(), server: a.account.server.to_string().trim_end_matches('/').to_string() }
+    AccountInfo { email: a.account.email.clone(), server: a.account.server.to_string().trim_end_matches('/').to_string(), problem: None }
 }
 
 #[derive(Serialize, Clone)]
@@ -352,9 +355,13 @@ fn notify(app: &AppHandle, a: &Active, fresh: &[Email]) {
             let mail = fresh.iter().find(|m| &m.id == first_id);
             (mail.map(|m| m.from_name.clone()).unwrap_or_else(|| "Lettra".into()), mail.map(|m| m.subject.clone()).unwrap_or_default())
         }
-        n => ("Lettra".to_string(), format!("{n} email baru")),
+        n => ("Lettra".to_string(), new_mail_text(n)),
     };
     announce(app, a, &title, &body, first_id);
+}
+
+fn new_mail_text(n: usize) -> String {
+    if crate::lang::is_english() { format!("{n} new emails") } else { format!("{n} email baru") }
 }
 
 /// Notifikasi email. `id` dibuka saat notifikasinya diklik.
@@ -368,6 +375,55 @@ fn kick(app: &AppHandle, a: Arc<Active>) {
     a.outbox_wake.notify_one();
     let app = app.clone();
     tauri::async_runtime::spawn(async move { refresh(&app, &a).await });
+}
+
+/// Setelah aksi pengguna. Pemindahan yang ditahan baru dikirim saat tombol Urungkan sudah hilang.
+fn kick_action(app: &AppHandle, a: Arc<Active>, held: bool) {
+    if !held {
+        return kick(app, a);
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(ops::MOVE_HOLD + Duration::from_millis(200)).await;
+        again(&app, &a);
+    });
+}
+
+/// Id email berubah setelah dipindah, jadi pemindahan yang sudah terkirim tidak bisa diurungkan.
+fn holds_moves(a: &Active, kind: &str) -> bool {
+    kind == "move" && (a.is_imap() || a.is_ews())
+}
+
+/// Kirim dulu pemindahan yang belum sampai ke server, sebelum isi foldernya diubah langsung di server.
+/// Yang gagal atau ditolak menghentikan perintahnya, supaya email yang sudah dikeluarkan tidak ikut terhapus.
+/// `folder`: folder yang isinya akan diubah lewat id dari cache.
+async fn send_moves(a: &Active, folder: Option<&str>) -> Result<(), String> {
+    if a.is_pop3() || !ops::moving(&a_db(a))? {
+        return Ok(());
+    }
+    let _busy = a.busy.lock().await;
+    ops::release_moves(&a_db(a))?;
+    let problems = if a.is_ews() {
+        let ews = a.ews()?;
+        let problems = crate::ews::flush(&ews, &a.db).await?;
+        if let Some(f) = folder {
+            // Email yang baru sampai di folder ini punya id baru.
+            crate::ews::sync_folder(&ews, &a.db, f).await?;
+        }
+        problems
+    } else if a.is_imap() {
+        let mut s = a.imap().await?;
+        crate::imap::flush(&mut s, &a.db).await?
+    } else {
+        ops::flush(&a.session().await?, &a.db).await?
+    };
+    if let Some(m) = ops::summary(&problems) {
+        return Err(m);
+    }
+    if ops::moving(&a_db(a))? {
+        return Err("Masih ada email yang sedang dipindah. Coba lagi sebentar lagi.".into());
+    }
+    Ok(())
 }
 
 /// Server diminta mengirim ping tiap 30 detik. Diam lebih lama dari ini berarti koneksinya putus
@@ -462,8 +518,13 @@ async fn send_waiting(app: &AppHandle, a: &Arc<Active>) {
     let (app, a) = (app.clone(), a.clone());
     tauri::async_runtime::spawn(async move {
         refresh(&app, &a).await;
-        if let Some(e) = problem.filter(|_| is_current(&app, &a.account.email)) {
+        if !is_current(&app, &a.account.email) {
+            return;
+        }
+        if let Some(e) = problem {
             status(&app, Some(&e));
+        } else if let Some(note) = crate::outbox::take_note(&a.db) {
+            let _ = app.emit("status", Status { message: Some(note), ..Status::default() });
         }
     });
 }
@@ -484,6 +545,8 @@ fn start_account(app: &AppHandle, state: &AppState, a: Arc<Active>) {
     stop_account(state, &email);
     lock(&state.accounts).push(a.clone());
     let _ = crate::pim_sync::clear_errors(&a);
+    // Tombol Urungkan dari sesi sebelumnya sudah tidak ada.
+    let _ = ops::release_moves(&a_db(&a));
     let tasks = vec![
         tauri::async_runtime::spawn(timer_loop(app.clone(), a.clone())),
         tauri::async_runtime::spawn(reminder_loop(app.clone(), a.clone())),
@@ -535,6 +598,7 @@ pub async fn account_add(app: AppHandle, state: State<'_, AppState>, email: Stri
     let account = Account { email: email.clone(), server: url, mail: None };
     let a = account::sign_in(&dir, account.clone(), tokens)?;
     accounts::save(&dir, &accounts::add_account(accounts::load(&dir)?, account))?;
+    inherit_settings(&state, &a)?;
     start_account(&app, &state, a.clone());
     *lock(&state.current) = Some(email);
     status(&app, None);
@@ -544,6 +608,11 @@ pub async fn account_add(app: AppHandle, state: State<'_, AppState>, email: Stri
 /// Keluarkan satu akun. Mengembalikan akun yang terpilih sesudahnya, bila masih ada.
 #[tauri::command]
 pub async fn account_remove(app: AppHandle, state: State<'_, AppState>, email: String) -> Result<Option<AccountInfo>, String> {
+    let leaving = lock(&state.accounts).iter().find(|a| a.account.email == email).cloned();
+    if let Some(a) = leaving {
+        // Pemindahan yang masih ditahan hilang bersama datanya kalau tidak dikirim sekarang.
+        let _ = tokio::time::timeout(Duration::from_secs(10), send_moves(&a, None)).await;
+    }
     stop_account(&state, &email);
     let dir = data_dir(&app)?;
     let hasil = account::sign_out(&dir, &email);
@@ -587,6 +656,7 @@ pub async fn mail_add(app: AppHandle, state: State<'_, AppState>, email: String,
     let account = Account { email: email.clone(), server, mail: Some(conf) };
     let a = account::sign_in_password(&dir, account.clone(), &password)?;
     accounts::save(&dir, &accounts::add_account(accounts::load(&dir)?, account))?;
+    inherit_settings(&state, &a)?;
     start_account(&app, &state, a.clone());
     *lock(&state.current) = Some(email);
     status(&app, None);
@@ -657,15 +727,32 @@ pub async fn restore(app: AppHandle, state: State<'_, AppState>) -> Result<Optio
     }
     let dir = data_dir(&app)?;
     let f = accounts::load(&dir)?;
-    for account in f.accounts.clone() {
-        if let Some(a) = account::open_saved(&dir, account)? {
-            start_account(&app, &state, a);
-        }
+    let (opened, problem) = open_all(f.accounts.clone(), |account| account::open_saved(&dir, account))?;
+    for a in opened {
+        start_account(&app, &state, a);
     }
     let terbuka: Vec<String> = lock(&state.accounts).iter().map(|a| a.account.email.clone()).collect();
     let pilih = f.current.filter(|c| terbuka.contains(c)).or_else(|| terbuka.first().cloned());
     *lock(&state.current) = pilih;
-    Ok(active(&state).ok().map(|a| info(&a)))
+    Ok(active(&state).ok().map(|a| AccountInfo { problem, ..info(&a) }))
+}
+
+/// Satu akun yang gagal dibuka (keychain atau databasenya) tidak menutup akun lain; galatnya ikut dikembalikan.
+fn open_all<T>(list: Vec<Account>, open: impl Fn(Account) -> Result<Option<T>, String>) -> Result<(Vec<T>, Option<String>), String> {
+    let (mut opened, mut problem) = (Vec::new(), None);
+    for account in list {
+        let email = account.email.clone();
+        match open(account) {
+            Ok(a) => opened.extend(a),
+            Err(e) => {
+                problem.get_or_insert((email, e));
+            }
+        }
+    }
+    match problem {
+        Some((_, e)) if opened.is_empty() => Err(e),
+        p => Ok((opened, p.map(|(email, e)| format!("Akun {email} tidak bisa dibuka: {e}")))),
+    }
 }
 
 /// Keluarkan akun yang sedang dipilih saja.
@@ -775,9 +862,7 @@ async fn stored_body(a: &Active, id: &str) -> Result<crate::store::Body, String>
         return Ok(crate::ews::body(&a.ews()?, &a.db, id).await?);
     }
     if a.mail().is_some() {
-        let mut s = a.imap().await?;
-        let b = crate::imap::body(&mut s, &a.db, id).await?;
-        return Ok(b);
+        return Ok(crate::imap::body(a, id).await?);
     }
     let s = a.session().await?;
     Ok(sync::body(Some(&s), &a.db, id).await?)
@@ -810,6 +895,12 @@ const SEALED: &str = "sealed:";
 
 /// Isi email seperti yang tampil: kalau terenkripsi, dibuka di memori dan tidak pernah disimpan.
 pub(crate) async fn view(a: &Active, id: &str) -> Result<(crate::store::Body, Option<crate::crypt::open::Opened>), String> {
+    let (mut body, sealed) = unsealed(a, id).await?;
+    sanitize::reveal_attachments(&mut body);
+    Ok((body, sealed))
+}
+
+async fn unsealed(a: &Active, id: &str) -> Result<(crate::store::Body, Option<crate::crypt::open::Opened>), String> {
     let mut body = stored_body(a, id).await?;
     if !crate::crypt::open::looks_protected(&body) {
         return Ok((body, None));
@@ -974,14 +1065,10 @@ pub fn action(app: AppHandle, state: State<'_, AppState>, account: Option<String
         return Err("Aksi tidak valid".into());
     }
     let a = owner(&state, account)?;
-    let payload: Value = json!({ "id": id, "value": value, "mailbox": mailbox });
-    {
-        let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
-        ops::apply_local(&mut db, &kind, &payload)?;
-        db.push_op(&kind, &payload)?;
-    }
+    let held = holds_moves(&a, &kind);
+    ops::queue_email(&mut a_db(&a), &kind, json!({ "id": id, "value": value, "mailbox": mailbox }), held)?;
     let _ = app.emit("changed", ());
-    kick(&app, a);
+    kick_action(&app, a, held);
     Ok(())
 }
 
@@ -1127,22 +1214,34 @@ pub async fn save_draft(state: State<'_, AppState>, account: Option<String>, mut
 #[tauri::command]
 pub async fn discard_draft(state: State<'_, AppState>, account: Option<String>, id: String) -> Result<(), String> {
     let a = owner(&state, account)?;
+    discard(&a, id).await
+}
+
+async fn discard(a: &Active, id: String) -> Result<(), String> {
+    match remove_draft(a, &id).await {
+        // Tanpa koneksi penghapusannya menunggu di antrean. Kalau dilupakan, email yang sudah terkirim tetap tampak sebagai draft.
+        Err(Error::Offline(_)) => {
+            let mut db = lock(&a.db);
+            db.delete_emails(&[id.clone()])?;
+            db.push_op("destroy", &serde_json::json!({ "id": id })).map(|_| ())
+        }
+        other => Ok(other?),
+    }
+}
+
+async fn remove_draft(a: &Active, id: &str) -> Result<(), Error> {
     if a.is_pop3() {
         return Ok(());
     }
+    if a.mail().is_none() {
+        return ops::draft_destroy(&a.session().await?, id).await;
+    }
     if a.is_ews() {
-        crate::ews::delete_items(&a.ews()?, &[id.clone()]).await?;
-        a.db.lock().unwrap_or_else(|p| p.into_inner()).delete_emails(&[id])?;
-        return Ok(());
+        crate::ews::delete_items(&a.ews()?, &[id.to_string()]).await?;
+    } else {
+        crate::smtp::destroy_draft(&mut *a.imap().await?, &a.db, id).await?;
     }
-    if a.mail().is_some() {
-        let mut s = a.imap().await?;
-        crate::smtp::destroy_draft(&mut s, &a.db, &id).await?;
-        a.db.lock().unwrap_or_else(|p| p.into_inner()).delete_emails(&[id])?;
-        return Ok(());
-    }
-    let s = a.session().await?;
-    ops::draft_destroy(&s, &id).await.map_err(|e| e.to_string())
+    Ok(lock(&a.db).delete_emails(&[id.to_string()])?)
 }
 
 /// Isi satu percakapan, lintas folder. Tanpa koneksi memakai cache.
@@ -1242,6 +1341,28 @@ pub async fn save_attachment(app: AppHandle, state: State<'_, AppState>, account
     Ok(path.display().to_string())
 }
 
+const MAX_SAVE_BYTES: usize = 50 * 1024 * 1024;
+
+/// Simpan data dari UI (ekspor kontak, lampiran catatan) ke folder Unduhan. Webview tidak bisa mengunduh sendiri.
+#[tauri::command]
+pub async fn save_file(app: AppHandle, name: String, data_base64: String) -> Result<String, String> {
+    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    let path = save_base64(&dir, &name, &data_base64)?;
+    let _ = app.opener().reveal_item_in_dir(&path);
+    Ok(path.display().to_string())
+}
+
+fn save_base64(dir: &std::path::Path, name: &str, data: &str) -> Result<PathBuf, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    if data.len() > MAX_SAVE_BYTES * 4 / 3 + 8 {
+        return Err("Berkas paling besar 50 MB".into());
+    }
+    let data = STANDARD.decode(data.trim()).map_err(|_| "Berkas tidak bisa dibaca".to_string())?;
+    let path = unique_download_path(dir, &safe_name(name));
+    write_download(&path, &data)?;
+    Ok(path)
+}
+
 #[tauri::command]
 pub fn open_link(app: AppHandle, url: String) -> Result<(), String> {
     let parsed = url::Url::parse(&url).map_err(|_| "Tautan tidak valid")?;
@@ -1255,18 +1376,19 @@ pub fn open_link(app: AppHandle, url: String) -> Result<(), String> {
 pub fn action_bulk(app: AppHandle, state: State<'_, AppState>, account: Option<String>, kind: String, ids: Vec<String>, value: Option<bool>, mailbox: Option<String>) -> Result<(), String> {
     bulk::validate_bulk(&kind, &ids, mailbox.as_deref())?;
     let a = owner(&state, account)?;
-    {
-        let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
-        bulk::apply_bulk_local(&mut db, &kind, &ids, value, mailbox.as_deref())?;
-    }
+    let held = holds_moves(&a, &kind);
+    bulk::apply_bulk_local(&mut a_db(&a), &kind, &ids, value, mailbox.as_deref(), held)?;
     let _ = app.emit("changed", ());
-    kick(&app, a);
+    kick_action(&app, a, held);
     Ok(())
 }
 
 #[tauri::command]
 pub async fn mark_folder_read(app: AppHandle, state: State<'_, AppState>, account: Option<String>, mailbox: String) -> Result<u32, String> {
     let a = owner(&state, account)?;
+    if a.mail().is_some() {
+        send_moves(&a, Some(&mailbox)).await.inspect_err(|_| { let _ = app.emit("changed", ()); })?;
+    }
     let total = mark_read(&a, &mailbox).await?;
     let _ = app.emit("changed", ());
     Ok(total)
@@ -1276,19 +1398,24 @@ pub async fn mark_folder_read(app: AppHandle, state: State<'_, AppState>, accoun
 pub(crate) async fn mark_read(a: &Active, mailbox: &str) -> Result<u32, String> {
     let skip = crate::snooze::hidden(&a_db(a), mailbox)?;
     if a.mail().is_some() {
-        let (total, ids) = {
-            let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
-            let unread: Vec<Email> = db.emails_in(mailbox, 1_000_000)?.into_iter().filter(|m| m.unread && !skip.contains(&m.id)).map(|mut m| { m.unread = false; m.keywords.push("$seen".into()); m }).collect();
-            db.upsert_emails(&unread)?;
-            (unread.len() as u32, unread.into_iter().map(|m| m.id).collect::<Vec<_>>())
-        };
+        let ids: Vec<String> = a_db(a).emails_in(mailbox, 1_000_000)?.into_iter().filter(|m| m.unread && !skip.contains(&m.id)).map(|m| m.id).collect();
         if a.is_ews() {
             crate::ews::mark_all_read(&a.ews()?, &ids).await?;
         } else if !a.is_pop3() {
             let mut s = a.imap().await?;
             crate::imap::mark_all_read(&mut s, mailbox, &skip).await?;
         }
-        return Ok(total);
+        // Dibaca lagi: selama menunggu server, emailnya bisa berubah atau dipindah.
+        let mut db = a_db(a);
+        let mut read = db.by_ids(&ids)?;
+        for m in &mut read {
+            m.unread = false;
+            if !m.keywords.iter().any(|k| k == "$seen") {
+                m.keywords.push("$seen".into());
+            }
+        }
+        db.upsert_emails(&read)?;
+        return Ok(ids.len() as u32);
     }
     let s = a.session().await?;
     let total = crate::mail_remote::mark_folder_read(&s, mailbox, &skip).await?;
@@ -1307,6 +1434,7 @@ pub async fn empty_folder(app: AppHandle, state: State<'_, AppState>, mailbox: S
         return Err("Hanya Sampah dan Junk yang bisa dikosongkan.".into());
     }
     let a = active(&state)?;
+    send_moves(&a, Some(&mailbox)).await.inspect_err(|_| { let _ = app.emit("changed", ()); })?;
     if a.mail().is_some() {
         let ids: Vec<String> = a.db.lock().unwrap_or_else(|p| p.into_inner()).emails_in(&mailbox, 1_000_000)?.into_iter().map(|m| m.id).collect();
         if a.is_ews() {
@@ -1598,7 +1726,7 @@ pub async fn attachment_preview(state: State<'_, AppState>, account: Option<Stri
         use base64::{Engine, engine::general_purpose::STANDARD};
         format!("data:{};base64,{}", att.mime, STANDARD.encode(&data))
     } else {
-        String::from_utf8_lossy(&data).to_string()
+        crate::mime::readable(&data)
     };
     Ok(Preview { kind: kind.into(), data: isi })
 }
@@ -1755,9 +1883,7 @@ pub fn label_apply(app: AppHandle, state: State<'_, AppState>, account: Option<S
     {
         let mut db = a.db.lock().unwrap_or_else(|p| p.into_inner());
         for id in &ids {
-            let payload = json!({ "id": id, "label": slug, "value": value });
-            ops::apply_local(&mut db, "label", &payload)?;
-            db.push_op("label", &payload)?;
+            ops::queue_email(&mut db, "label", json!({ "id": id, "label": slug, "value": value }), false)?;
         }
     }
     let _ = app.emit("changed", ());
@@ -1814,7 +1940,7 @@ pub async fn search_advanced(app: AppHandle, state: State<'_, AppState>, account
     let jmap_filter = search::build_filter(&filter, &mailboxes)?;
     let jmap_filter = crate::pim_folder::exclude(jmap_filter, &crate::pim_folder::hidden(&a_db(&a)));
     let s = a.session().await?;
-    let r = s.call("Email/query", json!({ "filter": jmap_filter, "limit": 300 })).await?;
+    let r = s.call("Email/query", json!({ "filter": jmap_filter, "sort": [{ "property": "receivedAt", "isAscending": false }], "limit": 300 })).await?;
     let ids = bulk_ids(&r["ids"]);
     let found = sync::fetch_ids(&s, &a.db, &ids).await?;
     let _ = app.emit("changed", ());
@@ -1887,10 +2013,16 @@ pub fn saved_search_save(state: State<'_, AppState>, name: String, query: String
     if list.len() >= 20 {
         return Err("Paling banyak 20 pencarian tersimpan".into());
     }
-    let item = SavedSearch { id: format!("s{}", list.len() + 1), name: nama.to_string(), query: query.trim().to_string() };
+    let item = SavedSearch { id: next_saved_id(&list), name: nama.to_string(), query: query.trim().to_string() };
     list.push(item.clone());
     write_saved(&a, &list)?;
     Ok(item)
+}
+
+/// Nomor sesudah yang terbesar: setelah ada yang dihapus, jumlahnya bisa sama dengan id yang masih dipakai.
+fn next_saved_id(list: &[SavedSearch]) -> String {
+    let last = list.iter().filter_map(|s| s.id.strip_prefix('s')?.parse::<u64>().ok()).max().unwrap_or(0);
+    format!("s{}", last + 1)
 }
 
 #[tauri::command]
@@ -2006,6 +2138,8 @@ pub async fn folder_rename(app: AppHandle, state: State<'_, AppState>, id: Strin
     if a.is_pop3() {
         return Err("Folder tidak tersedia untuk akun POP3".into());
     }
+    send_moves(&a, None).await.inspect_err(|_| { let _ = app.emit("changed", ()); })?;
+    let renamed = crate::rules::Renamed::new(&a_db(&a).mailboxes()?, &id, &name);
     if a.mail().is_some() {
         let _id = if a.is_ews() {
             crate::ews::folder_op(&a.ews()?, &a.db, "rename", &id, &name).await?
@@ -2014,13 +2148,19 @@ pub async fn folder_rename(app: AppHandle, state: State<'_, AppState>, id: Strin
             crate::imap::folder_op(&mut s, &a.db, "rename", &id, &name).await?
         };
         let _ = app.emit("changed", ());
-        return Ok(());
+        return follow_rename(&a, renamed).await;
     }
     let s = a.session().await?;
     crate::mail_remote::folder_rename(&s, &id, &name).await?;
     sync::mailboxes(&s, &a.db).await?;
     let _ = app.emit("changed", ());
-    Ok(())
+    follow_rename(&a, renamed).await
+}
+
+/// Aturan menyebut folder dengan namanya. Folder sudah terlanjur diganti, jadi kegagalan di sini harus mengatakannya.
+async fn follow_rename(a: &Active, renamed: Option<crate::rules::Renamed>) -> Result<(), String> {
+    let Some(r) = renamed else { return Ok(()) };
+    crate::rules::rename_folder(a, &r).await.map_err(|m| format!("Nama folder sudah diganti, tetapi aturan yang memakainya belum diperbarui: {m}"))
 }
 
 #[tauri::command]
@@ -2032,11 +2172,22 @@ pub async fn folder_delete(app: AppHandle, state: State<'_, AppState>, id: Strin
     if a.is_pop3() {
         return Err("Folder tidak tersedia untuk akun POP3".into());
     }
+    send_moves(&a, None).await.inspect_err(|_| { let _ = app.emit("changed", ()); })?;
     if a.mail().is_some() {
+        // Ditanyakan ke server tepat sebelum menghapus: cache bisa ketinggalan email yang baru masuk.
+        let filled = "Folder masih berisi email. Pindahkan atau hapus emailnya dulu.";
         let _id = if a.is_ews() {
-            crate::ews::folder_op(&a.ews()?, &a.db, "delete", &id, "").await?
+            let ews = a.ews()?;
+            let (empty, trashed) = crate::ews::folder_state(&ews, &id).await?;
+            if !empty {
+                return Err(filled.into());
+            }
+            crate::ews::folder_op(&ews, &a.db, if trashed { "purge" } else { "delete" }, &id, "").await?
         } else {
             let mut s = a.imap().await?;
+            if !crate::imap::folder_empty(&mut s, &id).await? {
+                return Err(filled.into());
+            }
             let done = crate::imap::folder_op(&mut s, &a.db, "delete", &id, "").await;
             a.drop_idle_imap();
             done?
@@ -2193,32 +2344,13 @@ pub async fn import_ics_data(app: AppHandle, state: State<'_, AppState>, data_ba
 
 /// Satu putaran pemeriksaan pengingat untuk satu akun, dari cache saja.
 fn check_reminders(app: &AppHandle, a: &Active, last_check: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) {
-    crate::task_alerts::check(app, a, last_check, now);
     let (events, fired_raw) = {
         let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
         (db.events().unwrap_or_default(), db.meta(reminders::FIRED_KEY).ok().flatten())
     };
     let fired_list: Vec<String> = fired_raw.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default();
     let fired: std::collections::HashSet<String> = fired_list.iter().cloned().collect();
-    let mut alerts = std::collections::HashMap::new();
-    let mut occurrences = Vec::new();
-    let from = now - chrono::Duration::minutes(2) - (now - last_check);
-    for e in &events {
-        alerts.insert(e.id.clone(), e.alerts.clone());
-        let own = crate::occurrence::own_alerts(e);
-        if e.alerts.is_empty() && own.is_empty() {
-            continue;
-        }
-        // Pengingat paling jauh 7 hari sebelum mulai, jadi cari acara sampai 7 hari ke depan.
-        occurrences.extend(recurrence::expand(e, from, now + chrono::Duration::days(8)).into_iter().map(|mut o| {
-            if own.contains_key(&o.local_start) {
-                o.event_id = format!("{}#{}", e.id, o.local_start);
-            }
-            o
-        }));
-        alerts.extend(own.into_iter().map(|(key, a)| (format!("{}#{key}", e.id), a)));
-    }
-    let due = reminders::due_alerts(&occurrences, &alerts, last_check, now, &fired);
+    let due = reminders::due_events(&events, last_check, now, &fired);
     let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
     let _ = db.set_meta(reminders::CHECK_KEY, &now.to_rfc3339());
     if due.is_empty() {
@@ -2241,12 +2373,13 @@ fn check_reminders(app: &AppHandle, a: &Active, last_check: chrono::DateTime<chr
 async fn reminder_loop(app: AppHandle, a: Arc<Active>) {
     let stored = a.db.lock().unwrap_or_else(|p| p.into_inner()).meta(reminders::CHECK_KEY).ok().flatten();
     let stored = stored.and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok()).map(|d| d.with_timezone(&chrono::Utc));
-    let mut last = reminders::start_from(stored, chrono::Utc::now());
+    let mut window = reminders::Window::new(stored, chrono::Utc::now());
     loop {
         let now = chrono::Utc::now();
-        check_reminders(&app, &a, last, now);
+        let from = window.next(now);
+        crate::task_alerts::check(&app, &a, from, now);
+        check_reminders(&app, &a, from, now);
         check_snoozed(&app, &a, now);
-        last = now;
         let wait = crate::snooze::next_check(&a_db(&a), chrono::Utc::now(), Duration::from_secs(30));
         let _ = tokio::time::timeout(wait, a.snooze_wake.notified()).await;
     }
@@ -2425,8 +2558,8 @@ pub(crate) fn queue_save(a: &Active, kind: &str, input: Value) -> Result<String,
     } else {
         given
     };
-    if a.is_imap() && kind == "contact_save" {
-        // CardDAV mengirim selisihnya saja, jadi keadaan sebelum disunting ikut disimpan.
+    if kind == "contact_save" {
+        // Hanya selisihnya yang dikirim ke server, jadi keadaan sebelum disunting ikut disimpan.
         let before = db.contacts(None)?.into_iter().find(|c| c.id == id);
         if before.as_ref().is_some_and(|c| c.read_only) {
             return Err("Buku alamat di server ini hanya bisa dibaca".into());
@@ -2457,7 +2590,12 @@ pub(crate) fn queue_delete(a: &Active, save_kind: &str, delete_kind: &str, paylo
         for o in db.ops()?.into_iter().filter(|o| o.kind == save_kind && o.payload["tempId"].as_str() == Some(id)) {
             db.delete_op(o.id)?;
         }
-        return ops::apply_local(&mut db, delete_kind, &payload);
+        ops::apply_local(&mut db, delete_kind, &payload)?;
+        // Pernah dikirim tanpa jawaban, atau sedang dikirim: mungkin sudah ada di server.
+        if let Some(p) = ops::unmake(&db, save_kind, id)? {
+            db.push_op(delete_kind, &p)?;
+        }
+        return Ok(());
     }
     if a.is_imap() && delete_kind == "event_delete" {
         crate::dav_events::hide(&mut db, id)?;
@@ -2665,6 +2803,9 @@ pub(crate) fn merge_queued(a: &Active, primary: &str, others: &[String]) -> Resu
     let mut payload = serde_json::to_value(contact_tools::merge_contacts(first, &rest)).map_err(|e| e.to_string())?;
     payload["alsoDelete"] = json!(others);
     let id = queue_save(a, "contact_save", payload)?;
+    for (_, group) in contact_tools::regroup(&all, first, &rest) {
+        queue_save(a, "contact_save", serde_json::to_value(&group).map_err(|e| e.to_string())?)?;
+    }
     a_db(a).contacts(None)?.into_iter().find(|c| c.id == id).ok_or_else(|| "Kontak tidak ditemukan".into())
 }
 
@@ -2687,7 +2828,9 @@ pub async fn contacts_merge(app: AppHandle, state: State<'_, AppState>, primary_
 }
 
 /// Setelan yang disimpan per akun di tabel `meta`.
-const SETTING_KEYS: [&str; 10] = ["signature", "signatures", "templates", "holdSeconds", "theme", "density", "syncMinutes", "notifications", "notifyInboxOnly", "hideOnClose"];
+const SETTING_KEYS: [&str; 12] = ["signAlways", "keyLookup", "signature", "signatures", "templates", "holdSeconds", "theme", "density", "syncMinutes", "notifications", "notifyInboxOnly", "hideOnClose"];
+/// Setelan aplikasi, bukan akun: nilainya disamakan di semua akun supaya tidak berubah saat berpindah akun.
+const APP_KEYS: [&str; 3] = ["theme", "density", "hideOnClose"];
 const SETTING_MAX: usize = 500;
 /// Kumpulan tanda tangan dan template (JSON) boleh lebih panjang dari setelan biasa: logo yang sudah
 /// diperkecil disimpan sebagai data URL di dalamnya.
@@ -2712,13 +2855,33 @@ fn stored_settings(db: &crate::store::Store) -> Result<BTreeMap<String, String>,
 
 #[tauri::command]
 pub fn set_setting(state: State<'_, AppState>, account: Option<String>, key: String, value: String) -> Result<(), String> {
-    check_setting(&key, &value)?;
-    let a = owner(&state, account)?;
-    let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
-    if value.trim().is_empty() {
-        db.remove_meta(&key)?;
-    } else {
-        db.set_meta(&key, &value)?;
+    save_setting(&state, account, &key, &value)
+}
+
+fn save_setting(state: &AppState, account: Option<String>, key: &str, value: &str) -> Result<(), String> {
+    check_setting(key, value)?;
+    let a = owner(state, account)?;
+    let targets = if APP_KEYS.contains(&key) { lock(&state.accounts).clone() } else { vec![a] };
+    for a in targets {
+        let db = a_db(&a);
+        if value.trim().is_empty() {
+            db.remove_meta(key)?;
+        } else {
+            db.set_meta(key, value)?;
+        }
+    }
+    Ok(())
+}
+
+/// Akun yang baru ditambahkan mengikuti setelan aplikasi dari akun yang sedang dipakai.
+fn inherit_settings(state: &AppState, new: &Active) -> Result<(), String> {
+    let Ok(a) = active(state) else { return Ok(()) };
+    let have = stored_settings(&a_db(&a))?;
+    let db = a_db(new);
+    for key in APP_KEYS {
+        if let Some(value) = have.get(key) {
+            db.set_meta(key, value)?;
+        }
     }
     Ok(())
 }
@@ -2742,6 +2905,24 @@ fn check_setting(key: &str, value: &str) -> Result<(), String> {
 // ---------- Impor PST ----------
 
 static PST_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PST_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tanda impor sedang berjalan, dilepas saat nilainya dibuang.
+struct PstBusy;
+
+impl Drop for PstBusy {
+    fn drop(&mut self) {
+        PST_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Satu impor dalam satu waktu: tombol Batal dan kemajuannya dipakai bersama.
+fn pst_begin() -> Result<PstBusy, String> {
+    if PST_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return Err("Impor lain masih berjalan. Tunggu sampai selesai, atau batalkan dulu".into());
+    }
+    Ok(PstBusy)
+}
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -2932,7 +3113,7 @@ pub fn pst_event_input(e: &crate::pst::PstEvent, calendar_id: &str, organizer: &
     let input: EventInput = serde_json::from_value(json!({
         "calendarId": calendar_id,
         "title": title,
-        "description": e.description.chars().take(10_000).collect::<String>(),
+        "description": e.description.chars().take(calendar::MAX_DESCRIPTION).collect::<String>(),
         "location": e.location.chars().take(200).collect::<String>(),
         "start": start_s,
         "timeZone": tz,
@@ -3358,6 +3539,7 @@ async fn pst_upload(a: &Active, folder: &str, list: &[crate::pst::PstMail]) -> (
 #[tauri::command]
 pub async fn pst_import(app: AppHandle, state: State<'_, AppState>, path: String, folders: Vec<String>, target: Option<String>, new_name: Option<String>, prefix: Option<String>) -> Result<PstResult, String> {
     let a = active(&state)?;
+    let _busy = pst_begin()?;
     PST_CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
     let p = path.clone();
     let all = tauri::async_runtime::spawn_blocking(move || crate::pst::scan(std::path::Path::new(&p))).await.map_err(|e| e.to_string())??;
@@ -3713,8 +3895,53 @@ mod pst_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_setting, safe_name, stored_settings, write_download};
-    use crate::store::Store;
+    use super::{check_setting, discard, mark_read, new_mail_text, next_saved_id, safe_name, send_moves, stored_settings, write_download};
+    use crate::store::{Email, Mailbox, Store};
+
+    /// Server yang tidak bisa dihubungi: perubahan yang belum sampai tidak boleh tampak berhasil.
+    #[tokio::test]
+    async fn tanpa_koneksi_tidak_ada_yang_dianggap_selesai() {
+        use crate::mailconf::{MailConf, Protocol, Security, ServerConf};
+        let dir = tempfile::tempdir().unwrap();
+        let server = ServerConf { host: "127.0.0.1".into(), port: 1, security: Security::None, username: "putus@lettra.test".into(), pinned_cert: None };
+        let mail = MailConf { protocol: Protocol::Imap, incoming: server.clone(), smtp: server, pop_delete: false, ews_url: None };
+        let account = crate::account::Account { email: "putus@lettra.test".into(), server: "imap://127.0.0.1".parse().unwrap(), mail: Some(mail) };
+        let a = crate::account::for_test(dir.path(), account, "rahasia");
+        // Draft yang sudah dibuang atau terkirim: penghapusannya di server menunggu di antrean.
+        discard(&a, "draft:a@x".into()).await.unwrap();
+        let op = a.db.lock().unwrap().ops().unwrap().remove(0);
+        assert_eq!((op.kind.as_str(), &op.payload["id"]), ("destroy", &serde_json::json!("draft:a@x")));
+        a.db.lock().unwrap().delete_op(op.id).unwrap();
+        let id = "i1.5.INBOX".to_string();
+        {
+            let mut st = a.db.lock().unwrap();
+            st.replace_mailboxes(&[Mailbox { id: "INBOX".into(), name: "INBOX".into(), role: Some("inbox".into()), ..Default::default() }]).unwrap();
+            st.upsert_emails(&[Email { id: id.clone(), unread: true, received_at: "2026-12-01T00:00:00Z".into(), mailbox_ids: vec!["INBOX".into()], ..Default::default() }]).unwrap();
+        }
+        assert!(mark_read(&a, "INBOX").await.is_err());
+        assert!(a.db.lock().unwrap().email(&id).unwrap().unwrap().unread, "belum dibaca di server, jadi juga di layar");
+
+        assert!(send_moves(&a, None).await.is_ok(), "tidak ada yang dipindah");
+        crate::ops::queue_email(&mut a.db.lock().unwrap(), "move", serde_json::json!({ "id": id, "mailbox": "Arsip" }), true).unwrap();
+        assert!(send_moves(&a, None).await.is_err());
+        assert_eq!(a.db.lock().unwrap().ops().unwrap().len(), 1, "pemindahannya tetap menunggu");
+    }
+
+    #[test]
+    fn pencarian_tersimpan_tidak_memakai_id_yang_masih_ada() {
+        let saved = |id: &str| crate::labels::SavedSearch { id: id.into(), name: "x".into(), query: "x".into() };
+        assert_eq!(next_saved_id(&[]), "s1");
+        assert_eq!(next_saved_id(&[saved("s2"), saved("s10")]), "s11");
+    }
+
+    #[test]
+    fn notifikasi_beberapa_email_ikut_bahasa() {
+        let _g = crate::lang::TEST_LOCK.lock().unwrap();
+        crate::lang::set("en");
+        assert_eq!(new_mail_text(3), "3 new emails");
+        crate::lang::set("id");
+        assert_eq!(new_mail_text(3), "3 email baru");
+    }
 
     #[test]
     fn setelan_tersimpan_terbaca_lagi() {
@@ -3726,6 +3953,41 @@ mod tests {
         }
     }
 
+    /// Tema dan perilaku tray milik aplikasi: berpindah atau menambah akun tidak mengubahnya.
+    #[tokio::test]
+    async fn setelan_aplikasi_sama_di_semua_akun() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = |email: &str| {
+            let account = crate::account::Account { email: email.into(), server: "https://setelan.test".parse().unwrap(), mail: None };
+            crate::account::for_test(dir.path(), account, "x")
+        };
+        let state = super::AppState::default();
+        super::lock(&state.accounts).extend([open("a@setelan.test"), open("b@setelan.test")]);
+        *super::lock(&state.current) = Some("a@setelan.test".into());
+        for (key, value) in [("theme", "dark"), ("hideOnClose", "on"), ("signature", "Andi")] {
+            super::save_setting(&state, None, key, value).unwrap();
+        }
+        let of = |email: &str| stored_settings(&super::a_db(&super::named(&state, email).unwrap())).unwrap();
+        *super::lock(&state.current) = Some("b@setelan.test".into());
+        assert!(super::hide_on_close(&state));
+        assert_eq!(of("b@setelan.test").get("theme").map(String::as_str), Some("dark"));
+        assert_eq!(of("b@setelan.test").get("signature"), None, "tanda tangan tetap per akun");
+
+        let c = open("c@setelan.test");
+        super::inherit_settings(&state, &c).unwrap();
+        let c = stored_settings(&super::a_db(&c)).unwrap();
+        assert_eq!((c.get("theme").map(String::as_str), c.get("hideOnClose").map(String::as_str)), (Some("dark"), Some("on")));
+    }
+
+    #[test]
+    fn satu_akun_rusak_tidak_menutup_akun_lain() {
+        let list = |names: &[&str]| names.iter().map(|n| crate::account::Account { email: n.to_string(), server: "https://a.test".parse().unwrap(), mail: None }).collect::<Vec<_>>();
+        let open = |a: crate::account::Account| if a.email == "rusak" { Err("database rusak".to_string()) } else { Ok(Some(a.email)) };
+        assert_eq!(super::open_all(list(&["rusak", "b"]), open), Ok((vec!["b".to_string()], Some("Akun rusak tidak bisa dibuka: database rusak".into()))));
+        assert_eq!(super::open_all(list(&["rusak"]), open), Err("database rusak".into()));
+        assert_eq!(super::open_all(list(&["a"]), open), Ok((vec!["a".to_string()], None)));
+    }
+
     #[test]
     fn template_disimpan_seperti_tanda_tangan() {
         let besar = "x".repeat(200_000);
@@ -3735,9 +3997,22 @@ mod tests {
         }
         assert!(check_setting("signature", &besar).is_err());
         assert!(check_setting("template", "[]").is_err());
+        // Setiap setelan yang ditulis layar Pengaturan harus diterima.
+        for key in ["signAlways", "keyLookup"] {
+            assert_eq!(check_setting(key, "1"), Ok(()), "{key}");
+            assert!(super::SETTING_KEYS.contains(&key));
+        }
         let st = Store::memory().unwrap();
         st.set_meta("templates", "[]").unwrap();
         assert_eq!(stored_settings(&st).unwrap().get("templates").map(String::as_str), Some("[]"));
+    }
+
+    #[test]
+    fn hanya_satu_impor_dalam_satu_waktu() {
+        let first = super::pst_begin().unwrap();
+        assert!(super::pst_begin().is_err());
+        drop(first);
+        assert!(super::pst_begin().is_ok());
     }
 
     #[test]
@@ -3746,6 +4021,20 @@ mod tests {
         assert_eq!(safe_name("a/b\\c.pdf"), "abc.pdf");
         assert_eq!(safe_name(".."), "lampiran");
         assert_eq!(safe_name("faktur\u{202e}fdp.app"), "fakturfdp.app");
+    }
+
+    #[test]
+    fn berkas_dari_ui_disimpan_dengan_nama_aman_tanpa_menimpa() {
+        use super::{save_base64, MAX_SAVE_BYTES};
+        let dir = tempfile::tempdir().unwrap();
+        let first = save_base64(dir.path(), "../kontak.vcf", "YWJj").unwrap();
+        let second = save_base64(dir.path(), "../kontak.vcf", "ZGVm").unwrap();
+        assert_eq!(first, dir.path().join("kontak.vcf"));
+        assert_eq!(second, dir.path().join("1-kontak.vcf"));
+        assert_eq!(std::fs::read(&first).unwrap(), b"abc");
+        assert_eq!(std::fs::read(&second).unwrap(), b"def");
+        assert!(save_base64(dir.path(), "a", "bukan base64!").is_err());
+        assert!(save_base64(dir.path(), "a", &"A".repeat(MAX_SAVE_BYTES * 4 / 3 + 9)).is_err());
     }
 
     #[test]

@@ -6,7 +6,9 @@ import { demoBackend, liveBackend, type AccountInfo, type Backend } from "./data
 import { nextAfterLogout } from "./ui/accountFlow";
 import { Login } from "./ui/Login";
 import { Mailbox } from "./ui/Mailbox";
+import { setVault } from "./ui/draftStore";
 import { Splash } from "./ui/Splash";
+import { watchModals } from "./ui/modalFocus";
 import { applyDensity, applyTheme } from "./ui/theme";
 import { t, useLang } from "./i18n";
 import { errorText } from "./locales/errors";
@@ -17,6 +19,10 @@ export default function App() {
     document.documentElement.lang = lang;
     if (isTauri()) invoke("set_lang", { lang }).catch(() => {});
   }, [lang]);
+  useEffect(() => watchModals(), []);
+  useEffect(() => {
+    if (isTauri()) void setVault({ seal: (text) => invoke("draft_seal", { text }), open: (sealed) => invoke("draft_open", { sealed }) });
+  }, []);
   // Di browser tidak ada server yang bisa dihubungi, jadi langsung buka data contoh (demo di landing page).
   const [backend, setBackend] = useState<Backend | null>(() => (isTauri() ? null : demoBackend()));
   const [checking, setChecking] = useState(isTauri());
@@ -33,7 +39,7 @@ export default function App() {
   useEffect(() => {
     if (!isTauri()) return;
     invoke<AccountInfo | null>("restore")
-      .then((a) => a && setBackend(liveBackend(a.email, a.server)))
+      .then((a) => { if (a) { setError(a.problem ? errorText(a.problem) : ""); setBackend(liveBackend(a.email, a.server)); } })
       .catch((e) => setError(errorText(e)))
       .finally(() => setChecking(false));
   }, []);
@@ -53,11 +59,12 @@ export default function App() {
     return (
       <Login
         initialError={error}
-        onMailAdded={(a) => setBackend(liveBackend(a.email, a.server))}
+        onMailAdded={(a) => { setError(""); setBackend(liveBackend(a.email, a.server)); }}
         onLogin={async (email, server) => {
           if (!isTauri()) {
             throw t("Login hanya bisa dari aplikasi Lettra.");
           }
+          setError("");
           const a = await invoke<AccountInfo>("login", { email, server }).catch((e: unknown) => { throw errorText(e); });
           setBackend(liveBackend(a.email, a.server));
         }}
@@ -65,7 +72,7 @@ export default function App() {
     );
   }
   return (
-    <Mailbox key={backend.account + backend.live} backend={backend}
+    <Mailbox key={backend.account + backend.live} backend={backend} initialNotice={error}
       onAccount={(next) => { setError(""); setBackend(nextAfterLogout(next, backend.live)); }} />
   );
 }

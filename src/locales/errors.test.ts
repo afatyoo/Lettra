@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setLang } from "../i18n";
-import { errorText, RUST_EN, translateRust } from "./errors";
+import { errorText, isRustError, RUST_EN, translateRust } from "./errors";
 
 afterEach(() => setLang("id"));
 
@@ -56,5 +56,17 @@ describe("pesan dari Rust", () => {
       }
     }
     expect(missing).toEqual([]);
+  });
+
+  it("isRustError mengenali pesan yang sudah diterjemahkan invoke, dan teksnya memang ada di Rust", () => {
+    const rust = readFileSync(join(__dirname, "..", "..", "src-tauri", "src", "pim_sync.rs"), "utf8");
+    for (const m of ["Tugas tidak ditemukan", "Tugas ini sudah diubah di tempat lain", "Catatan tidak ditemukan", "Catatan ini sudah diubah di perangkat lain. Muat versi terbaru dulu."]) {
+      expect(rust).toContain(`"${m}"`);
+      for (const lang of ["id", "en"] as const) {
+        setLang(lang);
+        expect(isRustError(errorText(m), m)).toBe(true);
+      }
+    }
+    expect(isRustError("Server tidak menjawab", "Tugas tidak ditemukan")).toBe(false);
   });
 });

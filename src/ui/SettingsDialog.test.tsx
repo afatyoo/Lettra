@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Backend } from "../data/backend";
+import { dayToUtc } from "./schedule";
 import { SettingsDialog } from "./SettingsDialog";
+import { SignatureEditor } from "./SignatureEditor";
 
 function setup(over: Partial<Backend> = {}) {
   const backend = {
@@ -202,8 +204,9 @@ describe("SettingsDialog", () => {
     await waitFor(() => expect(setVacation).toHaveBeenCalledTimes(1));
     const dikirim = (setVacation as ReturnType<typeof vi.fn>).mock.calls[0][0];
     expect(dikirim.enabled).toBe(true);
-    expect(dikirim.fromDate).toBe("2026-12-20T00:00:00Z");
-    expect(dikirim.toDate).toBe("2026-12-31T23:59:59Z");
+    // Hari dari versi lama tetap sama, batasnya sekarang waktu setempat.
+    expect(dikirim.fromDate).toBe(dayToUtc("2026-12-20", false));
+    expect(dikirim.toDate).toBe(dayToUtc("2026-12-31", true));
     expect(await screen.findByRole("status")).toHaveProperty("textContent", "Tersimpan");
   });
 
@@ -314,5 +317,166 @@ describe("SettingsDialog", () => {
       expect(await screen.findByText(/pengelola paket sistem Anda/)).toBeTruthy();
       expect(screen.queryByRole("checkbox", { name: "Ikut versi beta" })).toBeNull();
     } finally { vi.unstubAllGlobals(); }
+  });
+});
+
+describe("SettingsDialog, setelan yang benar-benar berlaku", () => {
+  const ids = [{ id: "a", name: "Andi", email: "andi@x.test", textSignature: "" }, { id: "b", name: "Sales", email: "sales@x.test", textSignature: "" }];
+  const lib = { list: [{ id: "s1", name: "Pribadi", text: "Andi" }, { id: "s2", name: "Sales", text: "Tim Sales" }, { id: "s3", name: "Lama", text: "x" }], newId: "s1", replyId: "s1", byIdentity: { b: { newId: "s2", replyId: "s3" } } };
+  const tandaTangan = async (over: Record<string, unknown>) => {
+    const setSetting = vi.fn(async (key: string, value: string) => { if (key === "signature" && value.length > 500) throw "Setelan paling banyak 500 karakter"; });
+    const identityUpdate = vi.fn(async (..._x: string[]) => {});
+    const props = setup({ setSetting, identityUpdate, settings: vi.fn(async () => ({ signatures: JSON.stringify(lib) })), identities: vi.fn(async () => ids), ...over } as unknown as Partial<Backend>);
+    fireEvent.click(screen.getByRole("tab", { name: "Tanda tangan" }));
+    await screen.findByLabelText("Nama pengirim");
+    const simpan = async () => { fireEvent.click(screen.getByRole("button", { name: "Simpan" })); await screen.findByText("Tersimpan"); };
+    const tersimpan = () => JSON.parse(setSetting.mock.calls.filter((c) => c[0] === "signatures").at(-1)![1]);
+    return { ...props, setSetting, identityUpdate, simpan, tersimpan };
+  };
+  const daftar = async () => within(await screen.findByRole("listbox", { name: "Daftar tanda tangan" }));
+
+  it("tanpa setelan tersimpan, layarnya sama dengan bawaan Rust", async () => {
+    setup({ settings: vi.fn(async () => ({})) } as unknown as Partial<Backend>);
+    await act(async () => {});
+    expect((screen.getByLabelText("Sinkronisasi") as HTMLSelectElement).value).toBe("5");
+    expect((screen.getByLabelText("Sembunyikan ke tray saat jendela ditutup") as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText("Notifikasi email baru") as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("pengirim tepercaya terdaftar dan bisa dihapus", async () => {
+    const trustSender = vi.fn(async () => []);
+    setup({ trustedSenders: vi.fn(async () => ["toko@x.test"]), trustSender } as unknown as Partial<Backend>);
+    fireEvent.click(screen.getByRole("tab", { name: "Privasi" }));
+    expect(await screen.findByText("toko@x.test")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Hapus" }));
+    expect(await screen.findByText("Belum ada pengirim tepercaya.")).toBeTruthy();
+    expect(trustSender).toHaveBeenCalledWith("toko@x.test", false);
+  });
+
+  it("menambah atau menghapus tanda tangan tidak menghapus pilihan per identitas", async () => {
+    const s = await tandaTangan({});
+    await (await daftar()).findByRole("option", { name: "Lama" });
+    fireEvent.click(screen.getByRole("button", { name: "Baru" }));
+    await s.simpan();
+    expect(s.tersimpan().byIdentity).toEqual(lib.byIdentity);
+    fireEvent.click((await daftar()).getByRole("option", { name: "Lama" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hapus" }));
+    await s.simpan();
+    expect(s.tersimpan().byIdentity).toEqual({ b: { newId: "s2", replyId: null } });
+  });
+
+  it("tanda tangan panjang tersimpan utuh, salinan lamanya dipotong", async () => {
+    const text = "Kerahasiaan. ".repeat(100);
+    const s = await tandaTangan({ settings: vi.fn(async () => ({ signatures: JSON.stringify({ list: [{ id: "s", name: "K", text, html: `<b>${text}</b>` }], newId: "s", replyId: "s" }) })) });
+    await (await daftar()).findByRole("option", { name: "K" });
+    await s.simpan();
+    expect(s.tersimpan().list[0].text).toBe(text);
+    expect(s.setSetting.mock.calls.find((c) => c[0] === "signature")![1]).toHaveLength(500);
+    expect(s.identityUpdate.mock.calls[0][2]).toHaveLength(1000);
+    expect(s.onSignatureSaved).toHaveBeenCalled();
+  });
+
+  it("nama baru tetap setelah pindah identitas, dan tiap identitas mendapat tanda tangannya", async () => {
+    const s = await tandaTangan({});
+    await (await daftar()).findByRole("option", { name: "Lama" });
+    const pilih = (v: string) => fireEvent.change(document.getElementById("sig-identity")!, { target: { value: v } });
+    fireEvent.change(screen.getByLabelText("Nama pengirim"), { target: { value: "Andi Baru" } });
+    await s.simpan();
+    pilih("b");
+    await s.simpan();
+    expect(s.identityUpdate.mock.calls).toEqual([["a", "Andi Baru", "Andi"], ["b", "Sales", "Tim Sales"]]);
+    pilih("a");
+    expect((screen.getByLabelText("Nama pengirim") as HTMLInputElement).value).toBe("Andi Baru");
+  });
+
+  it("akun dengan satu identitas bisa mengisi dan mengosongkan nama pengirim", async () => {
+    const s = await tandaTangan({ identities: vi.fn(async () => [{ id: "main", name: "", email: "andi@x.test", textSignature: "" }]) });
+    await (await daftar()).findByRole("option", { name: "Lama" });
+    await s.simpan();
+    expect(s.identityUpdate).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Nama pengirim"), { target: { value: "Andi" } });
+    await s.simpan();
+    fireEvent.change(screen.getByLabelText("Nama pengirim"), { target: { value: "" } });
+    await s.simpan();
+    expect(s.identityUpdate.mock.calls).toEqual([["main", "Andi", ""], ["main", "", ""]]);
+  });
+
+  const sieve = (over: Record<string, unknown>) => ({ capabilities: vi.fn(async () => ({ contacts: true, calendars: true, vacation: false })), snapshot: vi.fn(async () => ({ folders: [], emails: [], outbox: [], addresses: [] })), labelList: vi.fn(async () => []), ...over }) as unknown as Partial<Backend>;
+  it("Esc di editor aturan tidak menutup Pengaturan", async () => {
+    const { onClose } = setup(sieve({ sieveGet: vi.fn(async () => ({ rules: [], editable: true, otherActive: null, raw: null })) }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Aturan" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Tambah aturan" }));
+    fireEvent.keyDown(screen.getByLabelText("Nama aturan"), { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Batal" }));
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("mengganti skrip buatan tempat lain ditanyakan dulu", async () => {
+    const sieveSave = vi.fn(async () => {});
+    setup(sieve({ sieveSave, sieveGet: vi.fn(async () => ({ rules: [], editable: false, otherActive: null, raw: "keep;" })) }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Aturan" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Ganti dengan aturan Lettra" }));
+    expect(sieveSave).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Ya, ganti" }));
+    await waitFor(() => expect(sieveSave).toHaveBeenCalledWith([], true));
+  });
+
+  it("tautan di tanda tangan: domain diberi https, yang salah diberi tahu", async () => {
+    const exec = vi.fn();
+    Object.defineProperty(document, "execCommand", { value: exec, configurable: true });
+    const { container } = render(<SignatureEditor value="<b>Andi</b>" onChange={() => {}} />);
+    const r = document.createRange();
+    r.selectNodeContents(container.querySelector("[contenteditable]")!);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(r);
+    Object.defineProperty(container.querySelector("[contenteditable]")!, "innerText", { value: "Andi" });
+    fireEvent.click(screen.getByRole("button", { name: "Tautan" }));
+    fireEvent.change(screen.getByLabelText("Alamat tautan"), { target: { value: "file:///etc" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sisipkan" }));
+    expect(screen.getByRole("alert").textContent).toBe("Alamat tautan ini belum benar.");
+    fireEvent.change(screen.getByLabelText("Alamat tautan"), { target: { value: "contoh.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sisipkan" }));
+    expect(exec).toHaveBeenCalledWith("createLink", false, "https://contoh.com");
+  });
+});
+
+describe("SettingsDialog, digambar ulang dan gagal menyimpan", () => {
+  it("digambar ulang saat mengetik tidak memindahkan fokus", async () => {
+    const p = setup();
+    fireEvent.click(screen.getByRole("tab", { name: "Tanda tangan" }));
+    const kotak = screen.getByLabelText("Isi tanda tangan");
+    kotak.focus();
+    cleanup();
+    const { rerender } = render(<SettingsDialog {...p} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Tanda tangan" }));
+    screen.getByLabelText("Isi tanda tangan").focus();
+    rerender(<SettingsDialog {...p} onClose={() => {}} />);
+    expect(document.activeElement).toBe(screen.getByLabelText("Isi tanda tangan"));
+    await act(async () => {});
+  });
+
+  it("setelan yang gagal disimpan kembali ke nilai lama", async () => {
+    setup({ settings: vi.fn(async () => ({ syncMinutes: "15", notifications: "on" })), setSetting: vi.fn(async () => { throw "gagal"; }) } as unknown as Partial<Backend>);
+    const pilih = screen.getByLabelText("Sinkronisasi") as HTMLSelectElement;
+    await waitFor(() => expect(pilih.value).toBe("15"));
+    fireEvent.change(pilih, { target: { value: "0" } });
+    await screen.findByRole("alert");
+    expect(pilih.value).toBe("15");
+    const kotak = screen.getByLabelText("Notifikasi email baru") as HTMLInputElement;
+    fireEvent.click(kotak);
+    await waitFor(() => expect(kotak.checked).toBe(true));
+  });
+
+  it("galat kuota hilang setelah berhasil dimuat ulang", async () => {
+    let gagal = true;
+    setup({ quota: vi.fn(async () => { if (gagal) throw "putus"; return [{ name: "Email", used: 1, limit: 10 }]; }) } as unknown as Partial<Backend>);
+    fireEvent.click(await screen.findByRole("tab", { name: "Penyimpanan" }));
+    await screen.findByText("putus");
+    gagal = false;
+    fireEvent.click(screen.getByRole("tab", { name: "Umum" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Penyimpanan" }));
+    await waitFor(() => expect(screen.queryByText("putus")).toBeNull());
   });
 });

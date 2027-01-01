@@ -5,6 +5,7 @@ import type { Backend, Contact, ContactInput, Labeled } from "../data/backend";
 import { Avatar } from "./Reader";
 import { GroupForm, GroupView } from "./ContactGroups";
 import { MergeContacts } from "./MergeContacts";
+import { saveFile } from "../data/saveFile";
 import { t } from "../i18n";
 import "./contacts.css";
 
@@ -84,7 +85,6 @@ export function Contacts({ backend, readOnly = false, onCompose, empty }: { /** 
   const [dupes, setDupes] = useState<Contact[][]>([]);
   const [merging, setMerging] = useState(false);
   const [notice, setNotice] = useState("");
-  const [exportUrl, setExportUrl] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback((q: string) => {
@@ -92,8 +92,6 @@ export function Contacts({ backend, readOnly = false, onCompose, empty }: { /** 
     backend.contacts("", "individual").then(setPeople).catch(() => {});
     Promise.resolve().then(() => backend.duplicates()).then(setDupes).catch(() => {});
   }, [backend, tab]);
-
-  useEffect(() => () => { if (exportUrl) URL.revokeObjectURL(exportUrl); }, [exportUrl]);
 
   useEffect(() => {
     const timer = setTimeout(() => load(query.trim()), query ? 200 : 0);
@@ -108,6 +106,9 @@ export function Contacts({ backend, readOnly = false, onCompose, empty }: { /** 
   // Selama daftar tab baru belum datang, pakai data orang supaya rincian tidak berkedip kosong.
   const selected = list.find((c) => c.id === selectedId)
     ?? (listTab !== tab ? people.find((c) => c.id === selectedId) : undefined) ?? null;
+
+  // Impor dan gabung belum tersedia untuk Exchange.
+  const exchange = !!backend.server?.startsWith("ews:");
 
   // Satu buku alamat bisa dikunci server walau yang lain boleh diubah.
   const locked = readOnly || !!selected?.readOnly;
@@ -204,15 +205,9 @@ export function Contacts({ backend, readOnly = false, onCompose, empty }: { /** 
     try {
       const text = await backend.exportVcf();
       if (!text) { setNotice(t("Belum ada kontak untuk diekspor.")); return; }
-      const url = URL.createObjectURL(new Blob([text], { type: "text/vcard" }));
-      setExportUrl(url);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "kontak.vcf";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setNotice(t("{v0} kontak diekspor ke kontak.vcf.", { v0: text.match(/BEGIN:VCARD/g)?.length ?? 0 }));
+      const path = await saveFile("kontak.vcf", await fileToBase64(new File([text], "kontak.vcf")));
+      const n = text.match(/BEGIN:VCARD/g)?.length ?? 0;
+      setNotice(path ? t("{n} kontak diekspor. Disimpan di {path}", { n, path }) : t("{v0} kontak diekspor ke kontak.vcf.", { v0: n }));
     } catch (e) {
       setError(String(e));
     }
@@ -244,11 +239,11 @@ export function Contacts({ backend, readOnly = false, onCompose, empty }: { /** 
             <button className={tab === "group" ? "on" : ""} aria-pressed={tab === "group"} onClick={() => pilihTab("group")}>{t("Grup")}</button>
           </div>
           <span className="grow" />
-          {!readOnly && <button className="icon-btn" aria-label={t("Impor vCard")} title={t("Impor vCard")} disabled={busy} onClick={() => fileRef.current?.click()}><IconUpload size={16} /></button>}
+          {!readOnly && !exchange && <button className="icon-btn" aria-label={t("Impor vCard")} title={t("Impor vCard")} disabled={busy} onClick={() => fileRef.current?.click()}><IconUpload size={16} /></button>}
           <input ref={fileRef} type="file" accept=".vcf,text/vcard" hidden data-testid="vcf-input"
             onChange={(e) => { const f = e.target.files?.[0]; if (f) void impor(f); }} />
           <button className="icon-btn" aria-label={t("Ekspor vCard")} title={t("Ekspor vCard")} onClick={() => void ekspor()}><IconDownload size={16} /></button>
-          {!readOnly && <button className="icon-btn merge-btn" aria-label={dupes.length ? t("Gabungkan duplikat ({length})", { length: dupes.length }) : t("Gabungkan duplikat")} title={t("Gabungkan duplikat")}
+          {!readOnly && !exchange && <button className="icon-btn merge-btn" aria-label={dupes.length ? t("Gabungkan duplikat ({length})", { length: dupes.length }) : t("Gabungkan duplikat")} title={t("Gabungkan duplikat")}
             onClick={() => setMerging(true)}>
             <IconGitMerge size={16} />{dupes.length > 0 && <span className="count">{dupes.length}</span>}
           </button>}

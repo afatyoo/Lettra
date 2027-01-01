@@ -33,8 +33,21 @@ pub struct SearchFilter {
     pub min_size_kb: Option<u64>,
 }
 
-fn date_utc(date: &str) -> String {
-    format!("{}T00:00:00Z", date.trim())
+/// Awal hari itu menurut zona waktu komputer, dalam UTC.
+pub(crate) fn date_utc(date: &str) -> String {
+    day_start(&chrono::Local, date)
+}
+
+fn day_start<T: chrono::TimeZone>(zone: &T, date: &str) -> String {
+    let date = date.trim();
+    let start = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok().and_then(|d| {
+        // Di sebagian zona pukul 00.00 tidak ada pada hari jam dimajukan.
+        (0..4).find_map(|h| zone.from_local_datetime(&d.and_hms_opt(h, 0, 0)?).earliest())
+    });
+    match start {
+        Some(at) => at.to_utc().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        None => format!("{date}T00:00:00Z"),
+    }
 }
 
 /// Bentuk filter JMAP untuk `Email/query`.
@@ -110,8 +123,10 @@ pub fn matches_local(f: &SearchFilter, m: &crate::store::Email, mailboxes: &[Mai
     if (f.has_attachment && !m.has_attachment) || (f.unread && !m.unread) || (f.flagged && !m.flagged) {
         return false;
     }
-    let day = m.received_at.get(..10).unwrap_or("");
-    if f.after.as_deref().map(|d| day < d.trim()).unwrap_or(false) || f.before.as_deref().map(|d| day >= d.trim()).unwrap_or(false) {
+    // Tanpa bagian zona: keduanya selalu UTC.
+    let at = m.received_at.get(..19).unwrap_or("");
+    let day = |d: &Option<String>| d.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(date_utc);
+    if day(&f.after).is_some_and(|d| at < d.trim_end_matches('Z')) || day(&f.before).is_some_and(|d| at >= d.trim_end_matches('Z')) {
         return false;
     }
     if let Some(folder) = f.folder.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
@@ -180,10 +195,26 @@ mod tests {
         };
         let v = build_filter(&f, &boxes()).unwrap();
         let text = v.to_string();
-        assert!(text.contains("2026-11-01T00:00:00Z"), "{text}");
-        assert!(text.contains("2026-12-01T00:00:00Z"), "{text}");
+        assert!(text.contains(&date_utc("2026-11-01")), "{text}");
+        assert!(text.contains(&date_utc("2026-12-01")), "{text}");
         assert!(text.contains("$label-proyek"), "{text}");
         assert!(text.contains("2048"), "{text}");
+    }
+
+    #[test]
+    fn hari_mengikuti_zona_waktu_komputer() {
+        let wib = chrono::FixedOffset::east_opt(7 * 3600).unwrap();
+        assert_eq!(day_start(&wib, " 2026-12-01 "), "2026-11-30T17:00:00Z");
+        assert_eq!(day_start(&chrono::Utc, "2026-12-01"), "2026-12-01T00:00:00Z");
+        // Tengah malam dilewati saat jam dimajukan.
+        assert_eq!(day_start(&chrono_tz::Africa::Cairo, "2026-04-24"), "2026-04-23T22:00:00Z");
+        let after = SearchFilter { after: Some("2026-12-01".into()), ..Default::default() };
+        let before = SearchFilter { before: Some("2026-12-01".into()), ..Default::default() };
+        let start = chrono::DateTime::parse_from_rfc3339(&date_utc("2026-12-01")).unwrap().to_utc();
+        let mail = |at: chrono::DateTime<chrono::Utc>| crate::store::Email { received_at: at.format("%Y-%m-%dT%H:%M:%SZ").to_string(), ..Default::default() };
+        let (first, last) = (mail(start), mail(start - chrono::Duration::seconds(1)));
+        assert!(matches_local(&after, &first, &[]) && !matches_local(&after, &last, &[]));
+        assert!(!matches_local(&before, &first, &[]) && matches_local(&before, &last, &[]));
     }
 
     #[test]

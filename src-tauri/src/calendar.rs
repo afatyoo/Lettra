@@ -1,7 +1,7 @@
 //! Kalender dan acara (JSCalendar) dari server, disimpan di cache lokal.
 
 use crate::jmap::{Error, Session, CALENDARS};
-use crate::recurrence::{parse_duration, parse_local};
+use crate::recurrence::{parse_duration, parse_local, read_duration};
 use crate::store::Store;
 use chrono::Duration;
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,7 @@ const STATE: &str = "eventState";
 const DEFAULT: &str = "defaultCalendar";
 const PAGE: usize = 100;
 const MAX_TITLE: usize = 200;
-const MAX_DESCRIPTION: usize = 4000;
+pub(crate) const MAX_DESCRIPTION: usize = 10_000;
 const MAX_LOCATION: usize = 200;
 const REPEATS: [&str; 5] = ["none", "daily", "weekly", "monthly", "yearly"];
 
@@ -221,6 +221,9 @@ pub struct EventInput {
     pub whole_series: bool,
     #[serde(default)]
     pub title_changed: bool,
+    /// None: acara baru atau antrean v0.1.3, yang menulis `title_changed` salah walau judulnya diganti.
+    #[serde(default)]
+    pub calendar_changed: Option<bool>,
     /// Kabari peserta seri. Diisi oleh perintah, bukan layar.
     #[serde(default)]
     pub tell_people: bool,
@@ -278,7 +281,7 @@ fn organizer_of(v: &Value, participants: &[Participant]) -> String {
 }
 
 pub fn parse_alerts(v: &Value, duration: &str) -> Vec<Alert> {
-    let length = parse_duration(duration).map(|d| d.num_seconds()).unwrap_or(0);
+    let length = read_duration(duration).map(|d| d.num_seconds()).unwrap_or(0);
     let mut out: Vec<Alert> = Vec::new();
     for (id, a) in v["alerts"].as_object().into_iter().flatten() {
         let t = &a["trigger"];
@@ -307,12 +310,7 @@ fn signed_duration(s: &str) -> Option<i64> {
         Some(r) => (true, r),
         None => (false, t.strip_prefix('+').unwrap_or(t)),
     };
-    // parse_duration menolak nol; "PT0S" sah untuk pengingat saat mulai.
-    let secs = if rest.eq_ignore_ascii_case("PT0S") || rest.eq_ignore_ascii_case("PT0M") || rest.eq_ignore_ascii_case("P0D") {
-        0
-    } else {
-        parse_duration(rest)?.num_seconds()
-    };
+    let secs = read_duration(rest)?.num_seconds();
     Some(if neg { -secs } else { secs })
 }
 
@@ -366,9 +364,13 @@ fn is_partial(r: &Value, start: &str) -> bool {
     let set = r["bySetPosition"].as_array().map(Vec::len).unwrap_or(0);
     let mixed = set > 1 || (days.iter().any(|d| nth(d).is_some()) && (days.len() > 1 || set > 0)) || (set > 0 && days.is_empty());
     mixed
+        // Tahunan tanpa bulan: hari ke-n dihitung dalam setahun. Tanpa ke-n: semua hari itu.
+        || (r["frequency"] == "yearly" && !days.is_empty() && (r["byMonth"].is_null() || (set == 0 && days.iter().all(|d| nth(d).is_none()))))
         || r.as_object().into_iter().flatten().any(|(k, x)| match k.as_str() {
             "byMonthDay" => !same(x, date.map(|d| d.day())) || !days.is_empty(),
             "byMonth" => r["frequency"] != "yearly" || !same(x, date.map(|d| d.month())),
+            // Minggu yang tidak mulai hari Senin mengubah kelompok harinya bila selang-seling.
+            "firstDayOfWeek" => x != "mo" && r["interval"].as_u64().unwrap_or(1) > 1 && days.len() > 1,
             "byYearDay" | "byWeekNo" | "byHour" | "byMinute" | "bySecond" => x.as_array().is_none_or(|a| !a.is_empty()),
             "skip" => x != "omit",
             "rscale" => !x.as_str().is_some_and(|c| c.eq_ignore_ascii_case("gregorian")),
@@ -446,7 +448,7 @@ pub(crate) fn normalize_start(start: &str) -> String {
 
 fn rules_json(input: &EventInput) -> Value {
     if let Some(rules) = &input.rules {
-        return Value::Array(rules.iter().map(rule_json).collect());
+        return Value::Array(rules.iter().map(|r| rule_json(r, &input.start)).collect());
     }
     if input.repeat == "none" || !REPEATS.contains(&input.repeat.as_str()) {
         return json!([]);
@@ -458,7 +460,7 @@ fn rules_json(input: &EventInput) -> Value {
     json!([rule])
 }
 
-fn rule_json(r: &Rule) -> Value {
+fn rule_json(r: &Rule, start: &str) -> Value {
     let mut v = json!({ "@type": "RecurrenceRule", "frequency": r.frequency, "interval": r.interval.max(1) });
     if let Some(c) = r.count {
         v["count"] = json!(c);
@@ -481,6 +483,10 @@ fn rule_json(r: &Rule) -> Value {
         );
         if let (Some(n), true) = (r.nth, r.by_day.len() > 1) {
             v["bySetPosition"] = json!([n]);
+        }
+        // Tanpa bulan, "Kamis keempat" tahunan berarti dalam setahun (RFC 8984 4.3.3).
+        if let (Some(at), Some(_), "yearly") = (parse_local(&normalize_start(start)), r.nth, r.frequency.as_str()) {
+            v["byMonth"] = json!([chrono::Datelike::month(&at).to_string()]);
         }
     }
     v
@@ -676,6 +682,40 @@ fn merge_people(old: &Value, input: &EventInput) -> Value {
     Value::Object(out)
 }
 
+/// Jam, tanggal, dan zona acara lama tidak disentuh di form. Antrean versi lama tidak punya penandanya.
+pub(crate) fn same_when(input: &EventInput) -> bool {
+    input.alert_changed.is_some() && !input.time_changed && !input.time_zone_changed
+}
+
+pub(crate) fn same_title(input: &EventInput) -> bool {
+    input.calendar_changed.is_some() && !input.title_changed
+}
+
+/// Isian acara baru sebagai perubahan atas acara yang sudah ada: hanya yang berbeda yang ditandai.
+pub fn as_edit(input: &EventInput, now: &Event) -> EventInput {
+    let want = local_event(input, &now.id, None);
+    let at = |e: &Event| (e.start.clone(), read_duration(&e.duration), e.all_day);
+    let keys = |e: &Event| e.excluded.iter().cloned().collect::<std::collections::BTreeSet<_>>();
+    let alerts = |e: &Event| e.alerts.iter().map(|a| (a.offset_seconds, a.absolute.clone())).collect::<Vec<_>>();
+    let same_rules = want.rules == now.rules && keys(&want) == keys(now);
+    let people = now.participants.iter().filter(|p| p.role != "owner" && !p.email.eq_ignore_ascii_case(&now.organizer_email));
+    EventInput {
+        id: Some(now.id.clone()),
+        title_changed: want.title != now.title,
+        calendar_changed: Some(want.calendar_id != now.calendar_id),
+        description_changed: want.description != now.description,
+        description_loaded: true,
+        location_changed: want.location != now.location,
+        time_changed: at(&want) != at(now) || !same_rules,
+        time_zone_changed: want.time_zone != now.time_zone,
+        alert_changed: Some(alerts(&want) != alerts(now)),
+        attendees_before: Some(people.map(|p| Attendee { email: p.email.clone(), optional: p.role == "optional" }).collect()),
+        recurrence: Some(if same_rules { RecurrenceChange::Keep } else { RecurrenceChange::Replace }),
+        overrides: None,
+        ..input.clone()
+    }
+}
+
 /// Patch untuk `CalendarEvent/set update`. Tanpa `uid` dan tanpa identitas.
 pub fn build_patch(input: &EventInput) -> Value {
     let mut patch = base_fields(input);
@@ -687,8 +727,33 @@ pub fn build_patch(input: &EventInput) -> Value {
         if input.location_changed && input.location.trim().is_empty() {
             m.insert("locations".into(), Value::Null);
         }
+        // Tempat yang tidak diubah bisa punya koordinat, tautan, atau tempat lain yang tidak dikenal Lettra.
+        // Antrean versi lama tidak punya penanda apa pun, jadi tempatnya tetap dikirim.
+        if !input.location_changed && input.alert_changed.is_some() {
+            m.remove("locations");
+        }
         if input.alert_changed == Some(false) {
             m.remove("alerts");
+        }
+        // Yang tidak diubah di form tidak ikut dikirim: perangkat lain mungkin sudah mengubahnya.
+        if same_title(input) {
+            m.remove("title");
+        }
+        if input.calendar_changed == Some(false) {
+            m.remove("calendarIds");
+        }
+        if input.alert_changed.is_some() {
+            if !input.description_changed {
+                m.remove("description");
+            }
+            if same_when(input) {
+                for k in ["start", "duration", "showWithoutTime"] {
+                    m.remove(k);
+                }
+            }
+            if !input.time_zone_changed {
+                m.remove("timeZone");
+            }
         }
         // Menulis ulang peserta yang sama akan mengembalikan jawaban mereka ke "belum dijawab".
         if input.attendees_before.is_some() {
@@ -727,15 +792,17 @@ pub fn validate(input: &EventInput) -> Result<(), String> {
     if title.is_empty() {
         return Err("Judul acara harus diisi".into());
     }
-    if title.chars().count() > MAX_TITLE {
+    // Isian panjang dari aplikasi lain tidak menghalangi perubahan isian lain.
+    let old = input.id.as_deref().is_some_and(|i| !i.trim().is_empty());
+    if !(old && same_title(input)) && title.chars().count() > MAX_TITLE {
         return Err(format!("Judul paling banyak {MAX_TITLE} karakter"));
     }
-    // Deskripsi panjang dari aplikasi lain tidak menghalangi perubahan isian lain.
-    let same_description = input.id.as_deref().is_some_and(|i| !i.trim().is_empty()) && input.description_loaded && !input.description_changed;
+    let same_description = old && input.description_loaded && !input.description_changed;
     if !same_description && input.description.trim().chars().count() > MAX_DESCRIPTION {
         return Err(format!("Deskripsi paling banyak {MAX_DESCRIPTION} karakter"));
     }
-    if input.location.trim().chars().count() > MAX_LOCATION {
+    let same_location = old && input.alert_changed.is_some() && !input.location_changed;
+    if !same_location && input.location.trim().chars().count() > MAX_LOCATION {
         return Err(format!("Lokasi paling banyak {MAX_LOCATION} karakter"));
     }
     if parse_local(&input.start).is_none() {
@@ -769,7 +836,8 @@ pub fn validate(input: &EventInput) -> Result<(), String> {
         }
     }
     let attendees = clean_attendees(&input.attendees);
-    if attendees.len() > MAX_ATTENDEES {
+    let same_people = old && input.attendees_before.is_some() && !attendees_changed(input);
+    if !same_people && attendees.len() > MAX_ATTENDEES {
         return Err(format!("Peserta paling banyak {MAX_ATTENDEES} orang"));
     }
     let me = input.organizer_email.trim().to_lowercase();
@@ -903,8 +971,23 @@ pub fn default_calendar(store: &Db) -> Option<String> {
 }
 
 /// Simpan acara ke server, lalu perbarui cache.
+#[cfg(test)]
 pub async fn save(s: &Session, store: &Db, account: &str, input: &EventInput) -> Result<Event, Error> {
+    let uid = format!("{}@lettra", crate::auth::pkce::random_token());
+    save_as(s, store, account, input, &uid).await
+}
+
+/// `uid`: selalu sama untuk acara baru yang sama. Bila jawaban percobaan sebelumnya hilang, acaranya ditemukan lagi,
+/// bukan dibuat dan diundang dua kali.
+pub async fn save_as(s: &Session, store: &Db, account: &str, input: &EventInput, uid: &str) -> Result<Event, Error> {
     validate(input).map_err(Error::Rejected)?;
+    let new = input.id.as_deref().is_none_or(|i| i.trim().is_empty());
+    let made = if new { crate::jmap::id_by_uid(s, "CalendarEvent", account, uid).await? } else { None };
+    let made = match made {
+        Some(id) => fetch(s, account, &[id]).await?.pop().map(|now| as_edit(input, &now)),
+        None => None,
+    };
+    let input = made.as_ref().unwrap_or(input);
     let id = match input.id.as_deref().map(str::trim).filter(|i| !i.is_empty()) {
         Some(id) => {
             let mut patch = build_patch(input);
@@ -918,17 +1001,16 @@ pub async fn save(s: &Session, store: &Db, account: &str, input: &EventInput) ->
                     patch["replyTo"] = Value::Null;
                 }
             }
-            let r = s
-                .call("CalendarEvent/set", json!({ "accountId": account, "update": { id: patch }, "sendSchedulingMessages": tell }))
-                .await?;
+            let r = if patch == json!({}) { Value::Null } else {
+                s.call("CalendarEvent/set", json!({ "accountId": account, "update": { id: patch }, "sendSchedulingMessages": tell })).await?
+            };
             if !r["notUpdated"].as_object().map(|m| m.is_empty()).unwrap_or(true) {
                 return Err(Error::Rejected(server_error(&r["notUpdated"], id)));
             }
             id.to_string()
         }
         None => {
-            let uid = format!("{}@lettra", crate::auth::pkce::random_token());
-            let event = build_create(input, &uid);
+            let event = build_create(input, uid);
             let r = s
                 .call("CalendarEvent/set", json!({ "accountId": account, "create": { "e": event }, "sendSchedulingMessages": notify(input) != Notify::None }))
                 .await?;
@@ -945,7 +1027,8 @@ pub async fn save(s: &Session, store: &Db, account: &str, input: &EventInput) ->
 /// `tell`: server mengirim pembatalan ke peserta.
 pub async fn delete(s: &Session, store: &Db, account: &str, id: &str, tell: bool) -> Result<(), Error> {
     let r = s.call("CalendarEvent/set", json!({ "accountId": account, "destroy": [id], "sendSchedulingMessages": tell })).await?;
-    if !r["notDestroyed"].as_object().map(|m| m.is_empty()).unwrap_or(true) {
+    // Sudah dihapus dari perangkat lain atau pada percobaan sebelumnya.
+    if !r["notDestroyed"].as_object().is_none_or(|m| m.values().all(|e| e["type"] == "notFound")) {
         return Err(Error::Rejected(server_error(&r["notDestroyed"], id)));
     }
     db(store).delete_events(&[id.to_string()]).map_err(Error::Rejected)?;
@@ -1289,6 +1372,25 @@ mod tests {
         // change_key dikosongkan: isi cache bukan lagi versi server.
         assert_eq!((e.description_loaded, e.series_part, e.change_key.as_str()), (Some(false), true, ""));
         assert_eq!(serde_json::from_value::<Event>(json!({ "id": "a", "calendarId": "b", "title": "", "start": "", "duration": "", "allDay": false })).unwrap().description_loaded, None);
+    }
+
+    #[test]
+    fn tempat_yang_tidak_diubah_tidak_ditulis_ulang() {
+        let place = |extra: Value| {
+            let mut v = json!({ "location": "Ruang 2" });
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            build_patch(&ubahan(v))["locations"]["l1"]["name"].as_str().map(str::to_string)
+        };
+        assert_eq!(place(json!({ "locationChanged": false, "alertChanged": false })), None);
+        assert_eq!(place(json!({ "locationChanged": true, "alertChanged": false })).as_deref(), Some("Ruang 2"));
+        // Antrean versi lama tanpa penanda.
+        assert_eq!(place(json!({})).as_deref(), Some("Ruang 2"));
+    }
+
+    #[test]
+    fn pengingat_dalam_minggu_dan_detik_terbaca() {
+        let v = json!({ "alerts": { "a": { "trigger": { "offset": "-P1W" } }, "b": { "trigger": { "offset": "PT30S", "relativeTo": "end" } }, "c": { "trigger": { "offset": "PT0S" } } } });
+        assert_eq!(parse_alerts(&v, "PT0S").iter().map(|a| a.offset_seconds).collect::<Vec<_>>(), [-604_800, 30, 0]);
     }
 
     #[test]

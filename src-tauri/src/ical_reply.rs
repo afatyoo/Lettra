@@ -135,7 +135,7 @@ impl Invite {
 
     /// Jadwal di undangan sama dengan acara itu.
     pub fn same_time(&self, e: &Event) -> bool {
-        let at = |e: &Event| Some((e.all_day, local_to_utc(tz_of(e.time_zone.as_deref()), parse_local(&e.start)?), parse_duration(&e.duration)?));
+        let at = |e: &Event| Some((e.all_day, local_to_utc(tz_of(e.time_zone.as_deref()), parse_local(&e.start)?), read_duration(&e.duration)?));
         at(&self.event) == at(e)
     }
 

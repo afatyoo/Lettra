@@ -36,17 +36,20 @@ fn phone_label(key: &str) -> Option<String> {
     }
 }
 
+/// Isi `EmailAddresses` atau `PhoneNumbers`: kunci dan nilainya, tanpa yang kosong.
+fn entries(n: &Node, field: &str) -> Vec<(String, String)> {
+    let value = |e: &Node| e.text.trim().trim_start_matches("SMTP:").trim_start_matches("smtp:").to_string();
+    n.child(field).map(|c| c.all("Entry").map(|e| (e.attr("Key").unwrap_or_default().to_string(), value(e))).filter(|(_, v)| !v.is_empty()).collect()).unwrap_or_default()
+}
+
 pub fn contact_of(n: &Node, book: &str) -> Option<Contact> {
     let id = n.child("ItemId")?.attr("Id")?.to_string();
-    let entries = |field: &str| -> Vec<(String, String)> {
-        n.child(field).map(|c| c.all("Entry").map(|e| (e.attr("Key").unwrap_or_default().to_string(), e.text.trim().to_string())).filter(|(_, v)| !v.is_empty()).collect()).unwrap_or_default()
-    };
-    let mut emails: Vec<(String, String)> = entries("EmailAddresses");
+    let mut emails: Vec<(String, String)> = entries(n, "EmailAddresses");
     emails.sort();
-    let emails: Vec<Labeled> = emails.into_iter().map(|(_, v)| Labeled { value: v.trim_start_matches("SMTP:").trim_start_matches("smtp:").to_string(), label: None }).collect();
+    let emails: Vec<Labeled> = emails.into_iter().map(|(_, v)| Labeled { value: v, label: None }).collect();
     // Anggota grup Exchange berupa alamat email, jadi uid kontak dibuat dari email pertamanya.
     let uid = emails.first().map(|e| member_uid(&e.value)).unwrap_or_else(|| id.clone());
-    let phones = entries("PhoneNumbers").into_iter().map(|(k, v)| Labeled { value: v, label: phone_label(&k) }).collect();
+    let phones = entries(n, "PhoneNumbers").into_iter().map(|(k, v)| Labeled { value: v, label: phone_label(&k) }).collect();
     let mut name = n.text_of("DisplayName");
     if name.is_empty() {
         name = n.text_of("FileAs");
@@ -91,11 +94,13 @@ pub fn group_xml(input: &ContactInput) -> String {
 
 pub fn contact_xml(input: &ContactInput) -> String {
     let name = esc(input.name.trim());
-    let mut x = format!("<t:Contact><t:FileAs>{name}</t:FileAs><t:DisplayName>{name}</t:DisplayName>");
+    let mut x = format!("<t:FileAs>{name}</t:FileAs><t:DisplayName>{name}</t:DisplayName>");
     if !input.organization.trim().is_empty() {
         x.push_str(&format!("<t:CompanyName>{}</t:CompanyName>", esc(input.organization.trim())));
     }
-    let emails: Vec<&Labeled> = input.emails.iter().filter(|e| !e.value.trim().is_empty()).take(3).collect();
+    let mut emails: Vec<&Labeled> = input.emails.iter().filter(|e| !e.value.trim().is_empty()).collect();
+    // Exchange hanya punya tiga tempat email dan satu tempat per jenis nomor. Sisanya masuk catatan kontak, bukan hilang.
+    let mut rest: Vec<&str> = emails.split_off(emails.len().min(3)).iter().map(|e| e.value.trim()).collect();
     if !emails.is_empty() {
         x.push_str("<t:EmailAddresses>");
         for (i, e) in emails.iter().enumerate() {
@@ -109,13 +114,15 @@ pub fn contact_xml(input: &ContactInput) -> String {
         if let Some(k) = phone_key(p.label.as_deref(), &used) {
             used.push(k);
             phones.push_str(&format!(r#"<t:Entry Key="{k}">{}</t:Entry>"#, esc(p.value.trim())));
+        } else {
+            rest.push(p.value.trim());
         }
     }
     if !phones.is_empty() {
         x.push_str(&format!("<t:PhoneNumbers>{phones}</t:PhoneNumbers>"));
     }
-    x.push_str("</t:Contact>");
-    x
+    let notes = if rest.is_empty() { String::new() } else { format!(r#"<t:Body BodyType="Text">{}</t:Body>"#, esc(&rest.join("\n"))) };
+    format!("<t:Contact>{notes}{x}</t:Contact>")
 }
 
 async fn contacts(ews: &Ews) -> Result<(String, Vec<Contact>), Error> {
@@ -176,8 +183,8 @@ fn duration_text(minutes: i64, all_day: bool) -> String {
     }
 }
 
-/// Waktu dinding dan zonanya untuk satu saat UTC. Zona selalu disertakan: tanpa zona, kalender
-/// menganggap waktunya UTC. Cadangannya UTC, juga untuk jam ganda saat DST berakhir.
+/// Waktu dinding dan zonanya untuk satu saat UTC. Zona selalu disertakan: tanpa zona, waktunya
+/// ikut bergeser bila zona komputer berubah. Cadangannya UTC, juga untuk jam ganda saat DST berakhir.
 fn wall_time(utc: chrono::DateTime<Utc>, zone: Option<chrono_tz::Tz>) -> (NaiveDateTime, String) {
     if let Some(tz) = zone {
         let local = utc.with_timezone(&tz).naive_local();
@@ -447,11 +454,11 @@ fn relative_days(by_day: &[String]) -> String {
 fn is_lossy(rule: &crate::calendar::Rule, start: NaiveDateTime) -> bool {
     use chrono::Datelike;
     if !matches!(rule.frequency.as_str(), "monthly" | "yearly") {
-        return false;
+        return rule.frequency == "daily" && !rule.by_day.is_empty();
     }
     match rule.nth {
         Some(k) if !rule.by_day.is_empty() => !(matches!(k, 1..=4) || k == -1) || exact_relative_days(&rule.by_day).is_none(),
-        _ => start.day() > 28,
+        _ => start.day() > 28 || (rule.frequency == "monthly" && !rule.by_day.is_empty()),
     }
 }
 
@@ -630,15 +637,23 @@ fn event_updates(input: &EventInput) -> Result<String, Error> {
     }
     let (start, s, e) = times(input)?;
     let recurrence = recurrence_update(input, start);
-    let mut u = set_field("item:Subject", &format!("<t:Subject>{}</t:Subject>", esc(input.title.trim())));
+    // Yang tidak diubah di form tidak ditulis: perangkat lain mungkin sudah mengubahnya.
+    let mut u = String::new();
+    if !crate::calendar::same_title(input) {
+        u.push_str(&set_field("item:Subject", &format!("<t:Subject>{}</t:Subject>", esc(input.title.trim()))));
+    }
     // Isi di server bisa berformat; hanya ditimpa kalau pengguna memang mengubahnya.
     if input.description_changed {
         u.push_str(&set_field("item:Body", &format!(r#"<t:Body BodyType="Text">{}</t:Body>"#, esc(input.description.trim()))));
     }
-    u.push_str(&set_field("calendar:Start", &format!("<t:Start>{s}</t:Start>")));
-    u.push_str(&set_field("calendar:End", &format!("<t:End>{e}</t:End>")));
-    u.push_str(&set_field("calendar:IsAllDayEvent", &format!("<t:IsAllDayEvent>{}</t:IsAllDayEvent>", input.all_day)));
-    u.push_str(&set_field("calendar:Location", &format!("<t:Location>{}</t:Location>", esc(input.location.trim()))));
+    if !crate::calendar::same_when(input) || !recurrence.is_empty() {
+        u.push_str(&set_field("calendar:Start", &format!("<t:Start>{s}</t:Start>")));
+        u.push_str(&set_field("calendar:End", &format!("<t:End>{e}</t:End>")));
+        u.push_str(&set_field("calendar:IsAllDayEvent", &format!("<t:IsAllDayEvent>{}</t:IsAllDayEvent>", input.all_day)));
+    }
+    if input.location_changed || input.alert_changed.is_none() {
+        u.push_str(&set_field("calendar:Location", &format!("<t:Location>{}</t:Location>", esc(input.location.trim()))));
+    }
     // Zona asli tidak dibaca saat sinkron. Ditulis hanya bila diubah, atau bila pengulangan baru bergantung padanya.
     if input.time_zone_changed || !recurrence.is_empty() {
         u.push_str(&zone_updates(windows_zone_for(input, machine_zone().as_deref())));
@@ -743,13 +758,71 @@ pub fn hide_series(st: &mut crate::store::Store, id: &str) -> Result<(), String>
     st.delete_events(&ids)
 }
 
-async fn save_event(ews: &Ews, input: &EventInput) -> Result<(), Error> {
+/// Tanda milik Lettra di item baru, untuk mengenalinya lagi bila jawaban pembuatannya hilang.
+const MARK: &str = r#"<t:ExtendedFieldURI DistinguishedPropertySetId="PublicStrings" PropertyName="LettraId" PropertyType="String"/>"#;
+
+/// Sisipkan tanda sebelum isian khusus jenis itemnya: urutan elemen di Exchange tetap.
+fn marked(item: String, mark: &str) -> String {
+    let Some(at) = ["<t:Start>", "<t:FileAs>", "<t:DisplayName>"].iter().find_map(|t| item.find(t)).filter(|_| !mark.is_empty()) else { return item };
+    format!("{}<t:ExtendedProperty>{MARK}<t:Value>{}</t:Value></t:ExtendedProperty>{}", &item[..at], esc(mark), &item[at..])
+}
+
+/// Id item dari percobaan sebelumnya (`op`), bila ternyata sampai.
+async fn find_made(ews: &Ews, store: &crate::sync::Db, op: &crate::store::Op, mark: &str) -> Result<Option<String>, Error> {
+    let folder = if op.kind == "event_save" { "calendar" } else { "contacts" };
+    let body = format!(
+        r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{MARK}</t:AdditionalProperties></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="10" Offset="0" BasePoint="Beginning"/><m:Restriction><t:IsEqualTo>{MARK}<t:FieldURIOrConstant><t:Constant Value="{}"/></t:FieldURIOrConstant></t:IsEqualTo></m:Restriction><m:ParentFolderIds><t:DistinguishedFolderId Id="{folder}"/></m:ParentFolderIds></m:FindItem>"#,
+        esc(mark)
+    );
+    let root = match ews.tree(&body).await {
+        Ok(root) => root,
+        // Server tanpa dukungan tanda sendiri, misalnya Stalwart.
+        Err(Error::Rejected(_)) => return find_alike(ews, store, op, mark).await,
+        Err(e) => return Err(e),
+    };
+    let mut items = Vec::new();
+    for kind in ["CalendarItem", "Contact", "DistributionList"] {
+        root.find_all(kind, &mut items);
+    }
+    // Server bisa mengabaikan pembatas pencarian, jadi tandanya diperiksa lagi.
+    Ok(items.into_iter().find(|n| n.find("Value").is_some_and(|v| v.text.trim() == mark)).and_then(made_id))
+}
+
+/// Item yang isinya sama persis dan belum pernah dilihat Lettra. Cache tidak disinkronkan selama ada perubahan yang
+/// menunggu, jadi item dari percobaan sebelumnya pasti belum ada di sana.
+async fn find_alike(ews: &Ews, store: &crate::sync::Db, op: &crate::store::Op, temp: &str) -> Result<Option<String>, Error> {
+    let bad = |e: serde_json::Error| Error::Rejected(e.to_string());
+    if op.kind == "event_save" {
+        let input: EventInput = serde_json::from_value(op.payload.clone()).map_err(bad)?;
+        let at = |start: &str, zone: Option<&str>| crate::recurrence::parse_local(start).map(|s| utc_of(s, zone));
+        let same = |e: &Event| e.title.trim() == input.title.trim() && e.all_day == input.all_day && at(&e.start, e.time_zone.as_deref()) == at(&input.start, input.time_zone.as_deref());
+        if db(store).events()?.iter().any(|e| e.id != temp && same(e)) {
+            return Ok(None);
+        }
+        return Ok(existing_events(ews).await?.into_iter().find(same).map(|e| e.id));
+    }
+    let input: ContactInput = serde_json::from_value(op.payload.clone()).map_err(bad)?;
+    let mails = |l: &[Labeled]| l.iter().map(|e| e.value.trim().to_lowercase()).filter(|e| !e.is_empty()).take(3).collect::<std::collections::BTreeSet<_>>();
+    let same = |c: &Contact| (c.kind == "group") == input.is_group() && c.name.trim() == input.name.trim() && mails(&c.emails) == mails(&input.emails);
+    if db(store).contacts(None)?.iter().any(|c| c.id != temp && same(c)) {
+        return Ok(None);
+    }
+    Ok(contacts(ews).await?.1.into_iter().find(same).map(|c| c.id))
+}
+
+/// Id yang diberikan Exchange untuk item yang baru dibuat.
+fn made_id(root: &Node) -> Option<String> {
+    root.find("ItemId").and_then(|n| n.attr("Id")).map(str::to_string)
+}
+
+/// Some: id acara yang baru dibuat.
+async fn save_event(ews: &Ews, input: &EventInput, mark: &str) -> Result<Option<String>, Error> {
     let invites = send_mode(input);
     match input.id.as_deref().filter(|i| !i.is_empty() && !i.starts_with("local-")) {
         None => {
             let body = format!(
                 r#"<m:CreateItem SendMeetingInvitations="{invites}"><m:SavedItemFolderId><t:DistinguishedFolderId Id="calendar"/></m:SavedItemFolderId><m:Items>{}</m:Items></m:CreateItem>"#,
-                event_xml(input)?
+                marked(event_xml(input)?, mark)
             );
             let root = ews.tree(&body).await?;
             // Hapus kejadian yang dikecualikan; gagal di sini tidak menggagalkan simpan.
@@ -763,17 +836,20 @@ async fn save_event(ews: &Ews, input: &EventInput) -> Result<(), Error> {
                     let _ = ews.tree(&del).await;
                 }
             }
-            Ok(())
+            Ok(made_id(&root))
         }
-        Some(id) if input.whole_series => save_series(ews, id, input).await,
+        Some(id) if input.whole_series => save_series(ews, id, input).await.map(|_| None),
         Some(id) => {
             let u = event_updates(input)?;
+            if u.is_empty() {
+                return Ok(None);
+            }
             let changed = send_mode(input);
             let body = format!(
                 r#"<m:UpdateItem ConflictResolution="AlwaysOverwrite" SendMeetingInvitationsOrCancellations="{changed}"><m:ItemChanges><t:ItemChange><t:ItemId Id="{}"/><t:Updates>{u}</t:Updates></t:ItemChange></m:ItemChanges></m:UpdateItem>"#,
                 esc(id)
             );
-            ews.tree(&body).await.map(|_| ())
+            ews.tree(&body).await.map(|_| None)
         }
     }
 }
@@ -794,29 +870,193 @@ async fn erase(ews: &Ews, target: &str, cancel: Option<&str>) -> Result<(), Erro
     }
 }
 
-async fn save_contact(ews: &Ews, input: &ContactInput) -> Result<(), Error> {
-    let item = if input.kind == "group" { group_xml(input) } else { contact_xml(input) };
-    let body = format!(r#"<m:CreateItem><m:SavedItemFolderId><t:DistinguishedFolderId Id="contacts"/></m:SavedItemFolderId><m:Items>{item}</m:Items></m:CreateItem>"#);
-    ews.tree(&body).await?;
-    // Ubah = buat yang baru dulu, baru hapus yang lama (tidak ada data hilang bila gagal di tengah).
-    if let Some(old) = input.id.as_deref().filter(|i| !i.is_empty() && !i.starts_with("local-")) {
-        delete(ews, old, None).await?;
+fn contact_field(field: &str, change: Option<&str>) -> String {
+    match change {
+        Some(inner) => format!(r#"<t:SetItemField>{field}<t:Contact>{inner}</t:Contact></t:SetItemField>"#),
+        None => format!("<t:DeleteItemField>{field}</t:DeleteItemField>"),
     }
-    Ok(())
 }
 
-/// Jalankan satu aksi kontak/acara dari antrean.
-pub async fn execute(ews: &Ews, op: &crate::store::Op) -> Result<(), Error> {
+fn plain_field(uri: &str, tag: &str, value: &str) -> String {
+    let inner = format!("<t:{tag}>{}</t:{tag}>", esc(value));
+    contact_field(&format!(r#"<t:FieldURI FieldURI="{uri}"/>"#), (!value.is_empty()).then_some(inner.as_str()))
+}
+
+/// Pasangkan perubahan baris dengan kunci entri di server. Nilai None berarti entrinya dihapus.
+/// `fits`: kunci lama masih cocok untuk isi barunya. `free`: kunci kosong untuk satu baris.
+fn entry_changes(
+    server: Vec<(String, String)>,
+    (gone, fresh): crate::contacts::RowChanges,
+    fits: impl Fn(&str, &Labeled) -> bool,
+    free: impl Fn(&Labeled, &[&str]) -> Option<&'static str>,
+) -> Result<std::collections::BTreeMap<String, Option<String>>, Error> {
+    let mut left = server;
+    let mut out = std::collections::BTreeMap::new();
+    let mut put: Vec<(Option<String>, Labeled)> = Vec::new();
+    for (old, next) in gone {
+        let key = left.iter().position(|(_, v)| v == old.value.trim()).map(|i| left.remove(i).0);
+        let Some(new) = next else {
+            if let Some(k) = key {
+                out.insert(k, None);
+            }
+            continue;
+        };
+        match key {
+            Some(k) if fits(&k, &new) => put.push((Some(k), new)),
+            Some(k) => {
+                out.insert(k, None);
+                put.push((None, new));
+            }
+            None => put.push((None, new)),
+        }
+    }
+    put.extend(fresh.into_iter().map(|row| (None, row)));
+    let mut used: Vec<String> = left.iter().map(|(k, _)| k.clone()).chain(put.iter().filter_map(|(k, _)| k.clone())).collect();
+    for (key, row) in put {
+        let value = row.value.trim();
+        // Sudah ada di server, misalnya dari percobaan sebelumnya.
+        if left.iter().any(|(_, v)| v == value) {
+            if let Some(k) = key {
+                out.insert(k, None);
+            }
+            continue;
+        }
+        let key = match key {
+            Some(k) => k,
+            None => {
+                let taken: Vec<&str> = used.iter().map(String::as_str).collect();
+                free(&row, &taken).map(str::to_string).ok_or_else(|| Error::Rejected(format!("Exchange tidak punya tempat lagi di kontak ini untuk {value}")))?
+            }
+        };
+        used.push(key.clone());
+        out.insert(key, Some(value.to_string()));
+    }
+    Ok(out)
+}
+
+/// Isi `Updates` untuk kontak lama: hanya yang diubah pengguna. `server` adalah kontak di Exchange sekarang.
+/// Tanpa `before` (antrean versi lama) yang tidak ada di isian dibiarkan.
+fn contact_updates(server: &Node, before: Option<&Contact>, input: &ContactInput) -> Result<String, Error> {
+    let guess = || {
+        let mut c = contact_of(server, "").unwrap_or_default();
+        c.emails.retain(|a| input.emails.iter().any(|b| crate::contacts::same_row(a, b)));
+        c.phones.retain(|a| input.phones.iter().any(|b| crate::contacts::same_row(a, b)));
+        if input.name.trim().is_empty() {
+            c.name = String::new();
+        }
+        if input.organization.trim().is_empty() {
+            c.organization = String::new();
+        }
+        c
+    };
+    let before = before.cloned().unwrap_or_else(guess);
+    let mut u = String::new();
+    let name = input.name.trim();
+    if name != before.name.trim() {
+        u.push_str(&plain_field("contacts:FileAs", "FileAs", name));
+        u.push_str(&plain_field("contacts:DisplayName", "DisplayName", name));
+    }
+    let organization = input.organization.trim();
+    if organization != before.organization.trim() {
+        u.push_str(&plain_field("contacts:CompanyName", "CompanyName", organization));
+    }
+    let emails = entry_changes(
+        entries(server, "EmailAddresses"),
+        crate::contacts::row_changes(&before.emails, &input.emails),
+        |_, _| true,
+        |_, used| ["EmailAddress1", "EmailAddress2", "EmailAddress3"].into_iter().find(|k| !used.contains(k)),
+    )?;
+    let phones = entry_changes(
+        entries(server, "PhoneNumbers"),
+        crate::contacts::row_changes(&before.phones, &input.phones),
+        |key, row| crate::contacts::same_row(row, &Labeled { value: row.value.clone(), label: phone_label(key) }),
+        |row, used| phone_key(row.label.as_deref(), used),
+    )?;
+    for (uri, list, changes) in [("contacts:EmailAddress", "EmailAddresses", emails), ("contacts:PhoneNumber", "PhoneNumbers", phones)] {
+        for (key, value) in changes {
+            let inner = value.map(|v| format!(r#"<t:{list}><t:Entry Key="{key}">{}</t:Entry></t:{list}>"#, esc(&v)));
+            u.push_str(&contact_field(&format!(r#"<t:IndexedFieldURI FieldURI="{uri}" FieldIndex="{key}"/>"#), inner.as_deref()));
+        }
+    }
+    Ok(u)
+}
+
+/// Ubah kontak lama di tempatnya, supaya foto, alamat, ulang tahun, dan isi lain yang tidak ditampilkan Lettra tetap ada.
+async fn update_contact(ews: &Ews, id: &str, before: Option<&Contact>, input: &ContactInput) -> Result<(), Error> {
+    let target = format!(r#"<t:ItemId Id="{}"/>"#, esc(id));
+    let root = ews.tree(&format!(r#"<m:GetItem><m:ItemShape><t:BaseShape>AllProperties</t:BaseShape></m:ItemShape><m:ItemIds>{target}</m:ItemIds></m:GetItem>"#)).await?;
+    let server = root.find("Contact").ok_or_else(|| Error::Rejected("Kontak ini tidak bisa dibaca".into()))?;
+    let u = contact_updates(server, before, input)?;
+    if u.is_empty() {
+        return Ok(());
+    }
+    let body = format!(r#"<m:UpdateItem ConflictResolution="AlwaysOverwrite"><m:ItemChanges><t:ItemChange>{target}<t:Updates>{u}</t:Updates></t:ItemChange></m:ItemChanges></m:UpdateItem>"#);
+    ews.tree(&body).await.map(|_| ())
+}
+
+/// Some: id kontak yang baru dibuat.
+async fn save_contact(ews: &Ews, input: &ContactInput, before: Option<&Contact>, mark: &str) -> Result<Option<String>, Error> {
+    let old = input.id.as_deref().filter(|i| !i.is_empty() && !i.starts_with("local-"));
+    if let (Some(id), false) = (old, input.is_group()) {
+        return update_contact(ews, id, before, input).await.map(|_| None);
+    }
+    let item = marked(if input.kind == "group" { group_xml(input) } else { contact_xml(input) }, mark);
+    let body = format!(r#"<m:CreateItem><m:SavedItemFolderId><t:DistinguishedFolderId Id="contacts"/></m:SavedItemFolderId><m:Items>{item}</m:Items></m:CreateItem>"#);
+    let made = made_id(&ews.tree(&body).await?);
+    // Grup: buat yang baru dulu, baru hapus yang lama (tidak ada data hilang bila gagal di tengah).
+    if let Some(old) = old {
+        delete(ews, old, None).await?;
+    }
+    Ok(made)
+}
+
+/// Jalankan satu aksi kontak/acara dari antrean. Item baru yang jawaban pembuatannya hilang dicari dulu, supaya tidak
+/// dibuat dan diundang dua kali.
+pub async fn execute(ews: &Ews, store: &crate::sync::Db, op: &crate::store::Op) -> Result<(), Error> {
+    let db = || db(store);
+    if op.payload["made"].is_object() {
+        // Dihapus sebelum jelas apakah pembuatannya sampai.
+        let save = if op.kind == "event_delete" { "event_save" } else { "contact_save" };
+        let first = crate::store::Op { kind: save.into(), payload: op.payload["made"].clone(), ..op.clone() };
+        let Some(id) = find_made(ews, store, &first, op.payload["id"].as_str().unwrap_or_default()).await? else { return Ok(()) };
+        let real = crate::store::Op { payload: serde_json::json!({ "id": id, "notify": op.payload["notify"] }), ..op.clone() };
+        return execute_marked(ews, store, &real, "").await;
+    }
+    let Some(mark) = crate::ops::creates(op) else { return execute_marked(ews, store, op, "").await };
+    let key = crate::ops::making_key(mark);
+    let before = db().meta(&key)?.and_then(|v| serde_json::from_str(&v).ok());
+    if let Some(payload) = before {
+        let first = crate::store::Op { payload, ..op.clone() };
+        if let Some(id) = find_made(ews, store, &first, mark).await? {
+            // Yang disunting sejak percobaan itu menyusul sebagai perubahan.
+            crate::ops::after_create(store, &first, &id)?;
+            return Ok(db().remove_meta(&key)?);
+        }
+    }
+    crate::ops::making(store, op)?;
+    let result = execute_marked(ews, store, op, mark).await;
+    crate::ops::made(store, op, &result)?;
+    result
+}
+
+async fn execute_marked(ews: &Ews, store: &crate::sync::Db, op: &crate::store::Op, mark: &str) -> Result<(), Error> {
     let id = op.payload["id"].as_str().unwrap_or_default();
     match op.kind.as_str() {
         "contact_save" => {
             let input: ContactInput = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
-            save_contact(ews, &input).await
+            let before = serde_json::from_value::<Contact>(op.payload["before"].clone()).ok();
+            match save_contact(ews, &input, before.as_ref(), mark).await? {
+                Some(id) => crate::ops::after_create(store, op, &id),
+                None => Ok(()),
+            }
         }
         "contact_delete" => delete(ews, id, None).await,
         "event_save" => {
             let input: EventInput = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
-            save_event(ews, &input).await
+            match save_event(ews, &input, mark).await? {
+                Some(id) => crate::ops::after_create(store, op, &id),
+                None => Ok(()),
+            }
         }
         "event_delete" => {
             let tell = op.payload["notify"].as_bool().unwrap_or(false);
@@ -849,11 +1089,26 @@ fn plain(html: &str) -> String {
     out.lines().map(str::trim_end).collect::<Vec<_>>().join("\n").trim().to_string()
 }
 
+/// Waktu Exchange dalam UTC, kadang tanpa "Z" atau dengan pecahan detik. Yang tidak dikenal dibiarkan.
+fn utc_text(s: &str) -> String {
+    let at = chrono::DateTime::parse_from_rfc3339(s).map(|t| t.naive_utc()).or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f"));
+    at.map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string()).unwrap_or_else(|_| s.to_string())
+}
+
+/// Exchange hanya mengenal jadwal dengan dua batas. Dengan satu tanggal saja balasannya akan langsung aktif.
+fn check_schedule(v: &crate::vacation::Vacation) -> Result<(), String> {
+    let filled = |d: &Option<String>| d.as_deref().is_some_and(|d| !d.is_empty());
+    if v.enabled && filled(&v.from_date) != filled(&v.to_date) {
+        return Err("Exchange butuh tanggal mulai dan selesai. Isi keduanya, atau kosongkan keduanya".into());
+    }
+    Ok(())
+}
+
 pub fn vacation_of(root: &Node) -> crate::vacation::Vacation {
     let state = root.find("OofState").map(|n| n.text.trim().to_string()).unwrap_or_default();
     let scheduled = state == "Scheduled";
     let dur = root.find("Duration");
-    let at = |name: &str| dur.and_then(|d| d.child(name)).map(|n| n.text.trim().to_string()).filter(|s| !s.is_empty());
+    let at = |name: &str| dur.and_then(|d| d.child(name)).map(|n| utc_text(n.text.trim())).filter(|s| !s.is_empty());
     let reply = root.find("InternalReply").or_else(|| root.find("ExternalReply")).map(|r| r.text_of("Message")).unwrap_or_default();
     crate::vacation::Vacation {
         enabled: state == "Enabled" || scheduled,
@@ -887,6 +1142,7 @@ pub async fn vacation_get(ews: &Ews, email: &str) -> Result<crate::vacation::Vac
 }
 
 pub async fn vacation_set(ews: &Ews, email: &str, v: &crate::vacation::Vacation) -> Result<(), Error> {
+    check_schedule(v).map_err(Error::Rejected)?;
     ews.tree(&vacation_xml(email, v)).await.map(|_| ())
 }
 
@@ -1225,6 +1481,45 @@ mod tests {
     }
 
     #[test]
+    fn kontak_lama_hanya_diubah_di_bagian_yang_disunting() {
+        let xml = r#"<R><t:Contact xmlns:t="t"><t:ItemId Id="C1"/><t:FileAs>Santoso, Budi</t:FileAs><t:DisplayName>Budi</t:DisplayName><t:CompanyName>Contoh</t:CompanyName><t:EmailAddresses><t:Entry Key="EmailAddress1">SMTP:a@x.test</t:Entry><t:Entry Key="EmailAddress3">c@x.test</t:Entry></t:EmailAddresses><t:PhoneNumbers><t:Entry Key="BusinessFax">021</t:Entry><t:Entry Key="MobilePhone">0812</t:Entry></t:PhoneNumbers></t:Contact></R>"#;
+        let root = parse_tree(xml);
+        let server = root.find("Contact").unwrap();
+        let before = contact_of(server, "B").unwrap();
+        let same = ContactInput { id: Some("C1".into()), name: before.name.clone(), emails: before.emails.clone(), phones: before.phones.clone(), organization: before.organization.clone(), kind: "individual".into(), members: vec![] };
+        let row = |v: &str, l: Option<&str>| Labeled { value: v.into(), label: l.map(str::to_string) };
+        let run = |i: &ContactInput| contact_updates(server, Some(&before), i).unwrap();
+        assert_eq!(run(&same), "");
+
+        // Nomor diganti: tetap di kunci faksnya, tidak menyentuh yang lain.
+        let mut i = same.clone();
+        i.phones[0].value = "022".into();
+        assert_eq!(run(&i), r#"<t:SetItemField><t:IndexedFieldURI FieldURI="contacts:PhoneNumber" FieldIndex="BusinessFax"/><t:Contact><t:PhoneNumbers><t:Entry Key="BusinessFax">022</t:Entry></t:PhoneNumbers></t:Contact></t:SetItemField>"#);
+
+        // Label diganti: pindah kunci.
+        let mut i = same.clone();
+        i.phones[1].label = Some("private".into());
+        let u = run(&i);
+        assert!(u.contains(r#"<t:DeleteItemField><t:IndexedFieldURI FieldURI="contacts:PhoneNumber" FieldIndex="MobilePhone"/></t:DeleteItemField>"#) && u.contains(r#"<t:Entry Key="HomePhone">0812<"#), "{u}");
+
+        // Email ditambah mengisi kunci kosong, email dihapus mengosongkan kuncinya saja.
+        let mut i = same.clone();
+        i.emails.push(row("b@x.test", Some("work")));
+        assert!(run(&i).contains(r#"<t:Entry Key="EmailAddress2">b@x.test<"#) && !run(&i).contains("EmailAddress1"));
+        i.emails.push(row("d@x.test", None));
+        assert!(contact_updates(server, Some(&before), &i).is_err(), "tidak ada tempat keempat");
+        let mut i = same.clone();
+        i.emails.remove(0);
+        i.organization = String::new();
+        assert_eq!(run(&i), r#"<t:DeleteItemField><t:FieldURI FieldURI="contacts:CompanyName"/></t:DeleteItemField><t:DeleteItemField><t:IndexedFieldURI FieldURI="contacts:EmailAddress" FieldIndex="EmailAddress1"/></t:DeleteItemField>"#);
+
+        // Antrean versi lama tanpa keadaan semula: hanya menambah, tidak pernah menghapus.
+        let i = ContactInput { id: Some("C1".into()), name: "Budi S".into(), emails: vec![row("b@x.test", None)], kind: "individual".into(), ..Default::default() };
+        let u = contact_updates(server, None, &i).unwrap();
+        assert!(u.contains("<t:DisplayName>Budi S<") && u.contains("EmailAddress2") && !u.contains("DeleteItemField"), "{u}");
+    }
+
+    #[test]
     fn acara_dibaca_dan_ditulis() {
         let xml = r#"<R><t:CalendarItem xmlns:t="t"><t:ItemId Id="E1"/><t:Subject>Rapat</t:Subject><t:Start>2026-12-10T02:00:00Z</t:Start><t:End>2026-12-10T03:30:00Z</t:End><t:IsAllDayEvent>false</t:IsAllDayEvent><t:ReminderIsSet>true</t:ReminderIsSet><t:ReminderMinutesBeforeStart>10</t:ReminderMinutesBeforeStart></t:CalendarItem></R>"#;
         let e = event_of(parse_tree(xml).find("CalendarItem").unwrap(), "K", None).unwrap();
@@ -1237,6 +1532,20 @@ mod tests {
         assert!(x.contains("<t:DaysOfWeek>Monday</t:DaysOfWeek>") && x.contains("<t:NumberOfOccurrences>4</t:NumberOfOccurrences>"));
         assert!(x.find("<t:Start>").unwrap() < x.find("<t:RequiredAttendees>").unwrap() && x.find("<t:RequiredAttendees>").unwrap() < x.find("<t:Recurrence>").unwrap());
         assert_eq!(duration_text(2880, true), "P2D");
+    }
+
+    #[test]
+    fn balasan_otomatis_dengan_satu_tanggal_ditolak() {
+        let v = |from: Option<&str>, to: Option<&str>| crate::vacation::Vacation { enabled: true, from_date: from.map(str::to_string), to_date: to.map(str::to_string), text_body: "Cuti".into(), ..Default::default() };
+        let (from, to) = (Some("2026-12-19T17:00:00Z"), Some("2026-12-31T16:59:59Z"));
+        assert!(check_schedule(&v(from, None)).is_err());
+        assert!(check_schedule(&v(None, to)).is_err());
+        assert!(check_schedule(&v(from, to)).is_ok());
+        assert!(check_schedule(&v(None, None)).is_ok());
+        assert!(check_schedule(&crate::vacation::Vacation { enabled: false, ..v(from, None) }).is_ok());
+        assert_eq!(utc_text("2026-12-19T17:00:00"), "2026-12-19T17:00:00Z");
+        assert_eq!(utc_text("2026-12-19T17:00:00.000Z"), "2026-12-19T17:00:00Z");
+        assert_eq!(utc_text("besok"), "besok");
     }
 
     #[test]

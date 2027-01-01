@@ -190,11 +190,27 @@ fn uji(rule: &Rule) -> Option<String> {
     }
 }
 
-/// Batas tanggal balasan cuti, dalam UTC seperti isian di layar.
+/// Zona dan tanggal untuk `currentdate` dari satu batas waktu UTC. Batasnya awal atau akhir hari di komputer pengguna,
+/// jadi dipilih offset yang membuat saat itu tepat tengah malam. Dihitung dari isinya saja, bukan dari zona komputer ini,
+/// supaya skripnya sama di komputer mana pun.
+fn local_day(at: &str, end: bool) -> Option<(String, String)> {
+    use chrono::{Duration, Timelike};
+    let Ok(t) = chrono::DateTime::parse_from_rfc3339(at) else { return at.get(..10).map(|d| ("+0000".into(), d.into())) };
+    // Akhir hari ditulis 23:59:59; satu detik kemudian sudah hari berikutnya.
+    let start = t.to_utc() + Duration::seconds(if end { 1 } else { 0 });
+    let minutes = i64::from(start.hour() * 60 + start.minute());
+    // Offset terbesar di dunia +14:00.
+    let offset = if minutes >= 600 { 1440 - minutes } else { -minutes };
+    let day = (start + Duration::minutes(offset)).date_naive() - Duration::days(if end { 1 } else { 0 });
+    let sign = if offset < 0 { '-' } else { '+' };
+    Some((format!("{sign}{:02}{:02}", offset.abs() / 60, offset.abs() % 60), day.format("%Y-%m-%d").to_string()))
+}
+
+/// Batas tanggal balasan cuti.
 fn dates(v: &Vacation) -> Vec<String> {
     [("ge", &v.from_date), ("le", &v.to_date)]
         .into_iter()
-        .filter_map(|(op, d)| d.as_deref().and_then(|d| d.get(..10)).map(|d| format!("currentdate :zone \"+0000\" :value \"{op}\" \"date\" {}", kutip(d))))
+        .filter_map(|(op, d)| local_day(d.as_deref()?, op == "le").map(|(zone, day)| format!("currentdate :zone \"{zone}\" :value \"{op}\" \"date\" {}", kutip(&day))))
         .collect()
 }
 
@@ -311,15 +327,45 @@ pub fn block_rule(email: &str, junk: Option<&str>) -> Rule {
     }
 }
 
-/// Sudah ada aturan blokir untuk alamat ini?
-pub fn sudah_diblokir(rules: &[Rule], email: &str) -> bool {
+/// Aturan ini, bila menyala, membuang semua email dari alamat itu ke Junk atau menghapusnya.
+fn memblokir(r: &Rule, email: &str, junk: Option<&str>) -> bool {
     let target = email.trim().to_lowercase();
-    rules.iter().any(|r| {
-        r.conditions.iter().any(|c| match c {
-            Condition::From { op, value } => op == "is" && value.trim().to_lowercase() == target,
-            _ => false,
-        })
+    let dari = |c: &Condition| matches!(c, Condition::From { op, value } if op == "is" && value.trim().to_lowercase() == target);
+    // Dengan syarat tambahan, aturannya hanya mengenai sebagian emailnya.
+    let kena = !r.conditions.is_empty() && if r.match_all { r.conditions.iter().all(dari) } else { r.conditions.iter().any(dari) };
+    kena && r.actions.iter().any(|a| match a {
+        Action::Discard => true,
+        Action::MoveTo { folder } => junk == Some(folder.as_str()),
+        _ => false,
     })
+}
+
+/// Sudah ada aturan blokir yang menyala untuk alamat ini?
+pub fn sudah_diblokir(rules: &[Rule], email: &str, junk: Option<&str>) -> bool {
+    rules.iter().any(|r| r.enabled && memblokir(r, email, junk))
+}
+
+/// Pastikan alamat ini diblokir. `false`: sudah diblokir, tidak ada yang berubah.
+pub fn add_block(rules: &mut Vec<Rule>, email: &str, junk: Option<&str>) -> bool {
+    if sudah_diblokir(rules, email, junk) {
+        return false;
+    }
+    if let Some(r) = rules.iter_mut().find(|r| memblokir(r, email, junk)) {
+        r.enabled = true;
+        return true;
+    }
+    let mut baru = block_rule(email, junk);
+    // Id-nya bisa sudah dipakai aturan blokir yang diubah pengguna, atau alamat yang mirip.
+    let dasar = baru.id.clone();
+    let mut n = 2;
+    while rules.iter().any(|r| r.id == baru.id) {
+        baru.id = format!("{dasar}-{n}");
+        n += 1;
+    }
+    // Di depan dan berhenti di situ, supaya aturan lain untuk pengirim yang sama tidak tetap memindahkan emailnya.
+    baru.stop = true;
+    rules.insert(0, baru);
+    true
 }
 
 #[cfg(test)]
@@ -398,6 +444,28 @@ mod tests {
     fn tanda_ditulis_sebelum_pindah() {
         let skrip = generate(&[rule(vec![kondisi_from("is", "x")], vec![Action::MoveTo { folder: "Kerja".into() }, Action::Flag])]);
         assert!(skrip.contains("addflag \"\\\\Flagged\";\n  fileinto \"Kerja\";"), "{skrip}");
+    }
+
+    #[test]
+    fn hari_cuti_mengikuti_waktu_setempat() {
+        let day = |at: &str, end: bool| local_day(at, end).unwrap();
+        let is = |zone: &str, date: &str| (zone.to_string(), date.to_string());
+        // Jakarta, 20 sampai 31 Desember.
+        assert_eq!(day("2026-12-19T17:00:00Z", false), is("+0700", "2026-12-20"));
+        assert_eq!(day("2026-12-31T16:59:59Z", true), is("+0700", "2026-12-31"));
+        // New York dan India.
+        assert_eq!(day("2026-12-20T05:00:00Z", false), is("-0500", "2026-12-20"));
+        assert_eq!(day("2027-01-01T04:59:59Z", true), is("-0500", "2026-12-31"));
+        assert_eq!(day("2026-12-19T18:30:00Z", false), is("+0530", "2026-12-20"));
+        // Skrip dari versi lama tetap sama, jadi tidak ditulis ulang.
+        assert_eq!(day("2026-12-20T00:00:00Z", false), is("+0000", "2026-12-20"));
+        assert_eq!(day("2026-12-31T23:59:59Z", true), is("+0000", "2026-12-31"));
+        assert_eq!(local_day("", false), None);
+        let v = Vacation { enabled: true, from_date: Some("2026-12-19T17:00:00Z".into()), to_date: Some("2026-12-31T16:59:59Z".into()), subject: String::new(), text_body: "Cuti".into() };
+        let script = generate_with(&[], &[], Some(&v));
+        assert!(script.contains("currentdate :zone \"+0700\" :value \"ge\" \"date\" \"2026-12-20\""), "{script}");
+        assert!(script.contains("currentdate :zone \"+0700\" :value \"le\" \"date\" \"2026-12-31\""), "{script}");
+        assert_eq!(parse_vacation(&script), Some(v));
     }
 
     #[test]
@@ -483,7 +551,33 @@ mod tests {
         assert_eq!(r.conditions, vec![Condition::From { op: "is".into(), value: "Budi@Contoh.test".into() }]);
         assert_eq!(r.actions, vec![Action::MoveTo { folder: "Junk".into() }]);
         assert_eq!(block_rule("a@b.test", None).actions, vec![Action::Discard]);
-        assert!(sudah_diblokir(&[r], "budi@contoh.test"));
-        assert!(!sudah_diblokir(&[], "budi@contoh.test"));
+        assert!(sudah_diblokir(&[r], "budi@contoh.test", Some("Junk")));
+        assert!(!sudah_diblokir(&[], "budi@contoh.test", Some("Junk")));
+    }
+
+    #[test]
+    fn aturan_lain_dari_pengirim_yang_sama_bukan_blokir() {
+        let blokir = block_rule("budi@contoh.test", Some("Junk"));
+        let cek = |r: Rule| sudah_diblokir(&[r], "budi@contoh.test", Some("Junk"));
+        assert!(cek(Rule { actions: vec![Action::MarkRead, Action::Discard], ..blokir.clone() }));
+        assert!(!cek(Rule { enabled: false, ..blokir.clone() }));
+        assert!(!cek(Rule { actions: vec![Action::MoveTo { folder: "Kerja".into() }], ..blokir.clone() }));
+        assert!(!cek(Rule { actions: vec![Action::Flag], ..blokir.clone() }));
+        let sebagian = vec![blokir.conditions[0].clone(), Condition::HasAttachment];
+        assert!(!cek(Rule { conditions: sebagian.clone(), ..blokir.clone() }));
+        assert!(cek(Rule { conditions: sebagian, match_all: false, ..blokir }));
+    }
+
+    #[test]
+    fn blokir_menyalakan_yang_mati_dan_tidak_membentur_id_lain() {
+        let mut rules = vec![Rule { enabled: false, ..block_rule("budi@contoh.test", Some("Junk")) }];
+        assert!(add_block(&mut rules, "Budi@contoh.test", Some("Junk")));
+        assert_eq!((rules.len(), rules[0].enabled), (1, true));
+        assert!(!add_block(&mut rules, "budi@contoh.test", Some("Junk")));
+
+        rules[0].actions = vec![Action::MoveTo { folder: "Kerja".into() }];
+        assert!(add_block(&mut rules, "budi@contoh.test", Some("Junk")));
+        assert_eq!((rules.len(), rules[0].id.as_str(), rules[0].stop), (2, "blokir-budi-contoh-test-2", true));
+        validate_rules(&rules, &["Kerja".into(), "Junk".into()]).unwrap();
     }
 }

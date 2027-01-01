@@ -285,7 +285,60 @@ pub async fn import_vcf(s: &Session, store: &Db, account: &str, data: Vec<u8>) -
     Ok(ImportResult { created, skipped })
 }
 
-/// Gabungkan di server: perbarui kontak utama, hapus yang lain, lalu sinkronkan.
+/// Grup yang memuat kontak yang akan hilang karena digabung: anggotanya diganti dengan kontak utama.
+/// Mengembalikan grup sebelum diubah dan isian barunya.
+pub fn regroup(all: &[Contact], primary: &Contact, others: &[Contact]) -> Vec<(Contact, ContactInput)> {
+    if primary.uid.is_empty() {
+        return Vec::new();
+    }
+    let lost = |uid: &String| others.iter().any(|o| !o.uid.is_empty() && o.uid == *uid);
+    let groups = all.iter().filter(|g| g.kind == "group" && !g.read_only && g.members.iter().any(&lost));
+    groups
+        .map(|g| {
+            let mut members: Vec<String> = Vec::new();
+            for uid in &g.members {
+                let uid = if lost(uid) { &primary.uid } else { uid };
+                if !members.contains(uid) {
+                    members.push(uid.clone());
+                }
+            }
+            let input = ContactInput { id: Some(g.id.clone()), name: g.name.clone(), emails: g.emails.clone(), phones: g.phones.clone(), organization: g.organization.clone(), kind: "group".into(), members };
+            (g.clone(), input)
+        })
+        .collect()
+}
+
+/// Isi kartu lain yang belum ada di kartu utama. Ulang tahun dan foto kartu utama tidak didampingi yang kedua.
+fn carry(main: &Value, others: &[&Value]) -> Value {
+    const KEYS: [&str; 15] = ["addresses", "anniversaries", "calendars", "cryptoKeys", "directories", "keywords", "links", "media", "nicknames", "notes", "onlineServices", "personalInfo", "preferredLanguages", "schedulingAddresses", "titles"];
+    let mut patch = serde_json::Map::new();
+    for key in KEYS {
+        let mut all = main[key].as_object().cloned().unwrap_or_default();
+        let before = all.len();
+        for (id, v) in others.iter().filter_map(|o| o[key].as_object()).flatten() {
+            let mut v = v.clone();
+            if let Some(m) = v.as_object_mut() {
+                // Menunjuk organisasi di kartu yang akan dihapus.
+                m.remove("organizationId");
+            }
+            let single = matches!(key, "anniversaries" | "media");
+            if key != "keywords" && all.values().any(|x| *x == v || (single && x["kind"] == v["kind"])) {
+                continue;
+            }
+            let mut name = id.clone();
+            while key != "keywords" && all.contains_key(&name) {
+                name.push('m');
+            }
+            all.insert(name, v);
+        }
+        if all.len() > before {
+            patch.insert(key.into(), Value::Object(all));
+        }
+    }
+    Value::Object(patch)
+}
+
+/// Gabungkan di server: perbarui kontak utama dan grupnya, hapus yang lain, lalu sinkronkan.
 pub async fn merge_remote(s: &Session, store: &Db, account: &str, primary_id: &str, other_ids: &[String]) -> Result<Contact, Error> {
     if other_ids.is_empty() || other_ids.iter().any(|o| o == primary_id) {
         return Err(Error::Rejected("Pilih kontak lain untuk digabung".into()));
@@ -297,7 +350,22 @@ pub async fn merge_remote(s: &Session, store: &Db, account: &str, primary_id: &s
         return Err(Error::Rejected("Ada kontak yang tidak ditemukan".into()));
     }
     let input = merge_contacts(&primary, &others);
-    let saved = contacts::save(s, store, account, &input).await?;
+    let saved = contacts::save(s, store, account, &input, Some(&primary), "").await?;
+    for (group, input) in regroup(&all, &primary, &others) {
+        contacts::save(s, store, account, &input, Some(&group), "").await?;
+    }
+    // Alamat, catatan, foto, dan isi lain yang tidak ditampilkan Lettra pindah ke kontak utama sebelum sisanya dihapus.
+    let ids: Vec<&str> = std::iter::once(primary_id).chain(other_ids.iter().map(String::as_str)).collect();
+    let r = s.call("ContactCard/get", json!({ "accountId": account, "ids": ids })).await?;
+    let raw = |id: &str| r["list"].as_array().into_iter().flatten().find(|c| c["id"] == id);
+    let rest: Vec<&Value> = other_ids.iter().filter_map(|id| raw(id)).collect();
+    let patch = carry(raw(primary_id).ok_or_else(|| Error::Rejected("Kontak utama tidak ditemukan".into()))?, &rest);
+    if patch != json!({}) {
+        let done = s.call("ContactCard/set", json!({ "accountId": account, "update": { primary_id: patch } })).await?;
+        if done["notUpdated"].as_object().is_some_and(|m| !m.is_empty()) {
+            return Err(Error::Rejected(contacts::server_error(&done["notUpdated"], primary_id)));
+        }
+    }
     for o in &others {
         contacts::delete(s, store, account, &o.id).await?;
     }
@@ -317,6 +385,19 @@ mod tests {
             kind: "individual".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn gabungan_menggantikan_anggota_grup_tanpa_ganda() {
+        let grup = |id: &str, members: &[&str]| Contact { kind: "group".into(), members: members.iter().map(|m| m.to_string()).collect(), ..orang(id, id, &[]) };
+        let all = vec![
+            orang("1", "Budi", &[]), orang("2", "Budi", &[]), orang("3", "Budi", &[]),
+            grup("g1", &["uid-9", "uid-2", "uid-1", "uid-3"]), grup("g2", &["uid-3"]), grup("g3", &["uid-1", "uid-9"]),
+            Contact { read_only: true, ..grup("g4", &["uid-2"]) },
+        ];
+        let out = regroup(&all, &all[0], &all[1..3]);
+        let short: Vec<_> = out.iter().map(|(g, i)| (g.id.as_str(), i.id.as_deref().unwrap(), i.members.join(","))).collect();
+        assert_eq!(short, [("g1", "g1", "uid-9,uid-1".to_string()), ("g2", "g2", "uid-1".to_string())]);
     }
 
     #[test]

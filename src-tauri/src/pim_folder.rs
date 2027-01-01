@@ -8,6 +8,7 @@ use crate::imap::imap_err;
 use crate::jmap::{Error, Session};
 use crate::mailconf::ImapSession;
 use crate::store::{Mailbox, Store};
+use crate::imap::uid_search;
 use futures_util::{StreamExt, TryStreamExt};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -520,7 +521,7 @@ async fn jmap_upload(s: &Session, folder: &str, raw: &[u8]) -> Result<String, Er
 
 /// Argumen Email/set untuk membuang email dari folder: dihapus bila hanya ada di folder ini,
 /// cukup dikeluarkan bila masih ada di folder lain, dan dibiarkan bila tidak ada di folder ini.
-fn delete_args(list: &Value, folder: &str) -> Option<Value> {
+pub(crate) fn delete_args(list: &Value, folder: &str) -> Option<Value> {
     let mut destroy = Vec::new();
     let mut update = serde_json::Map::new();
     for m in list.as_array().into_iter().flatten() {
@@ -583,7 +584,7 @@ async fn imap_list(s: &mut ImapSession, folder: &str) -> Result<Vec<String>, Err
     }
     let uv = mbox.uid_validity.unwrap_or(0);
     // Pesan bertanda \Deleted sudah kita hapus, hanya belum dibersihkan server.
-    let mut uids: Vec<u32> = s.uid_search("UNDELETED").await.map_err(imap_err)?.into_iter().collect();
+    let mut uids: Vec<u32> = uid_search(s, "UNDELETED").await?.into_iter().collect();
     uids.sort_unstable();
     Ok(uids.into_iter().map(|u| imap_id(uv, u)).collect())
 }
@@ -612,7 +613,7 @@ async fn imap_state(s: &mut ImapSession, kind: Kind, folder: &str) -> Result<Sta
     if mbox.exists as usize > CHECK_MAX {
         return Ok(State::Foreign);
     }
-    let uids: Vec<u32> = s.uid_search("ALL").await.map_err(imap_err)?.into_iter().collect();
+    let uids: Vec<u32> = uid_search(s, "ALL").await?.into_iter().collect();
     let heads = imap_headers(s, &uids, MARKER_FIELDS).await?;
     if heads.is_empty() {
         // Ada pesan tetapi tidak terbaca: jangan dianggap kosong.
@@ -639,7 +640,7 @@ async fn imap_upload(s: &mut ImapSession, folder: &str, raw: &[u8], kind: Kind, 
     let name = kind.uid_header();
     let mut uids: Vec<u32> = Vec::new();
     if !uid.is_empty() && uid.is_ascii() && !uid.chars().any(|c| c.is_ascii_control()) {
-        uids = match s.uid_search(format!("HEADER {name} {}", crate::imap::quote(uid))).await.map_err(imap_err) {
+        uids = match uid_search(s, &format!("HEADER {name} {}", crate::imap::quote(uid))).await {
             Ok(hits) => hits.into_iter().collect(),
             Err(Error::Rejected(_)) => Vec::new(),
             Err(e) => return Err(e),
@@ -647,7 +648,7 @@ async fn imap_upload(s: &mut ImapSession, folder: &str, raw: &[u8], kind: Kind, 
     }
     if uids.is_empty() {
         // Server tidak bisa mencari header ini: periksa pesan terbaru saja.
-        uids = s.uid_search("ALL").await.map_err(imap_err)?.into_iter().collect();
+        uids = uid_search(s, "ALL").await?.into_iter().collect();
         uids.sort_unstable_by(|a, b| b.cmp(a));
         uids.truncate(50);
     }
@@ -662,18 +663,7 @@ async fn imap_delete(s: &mut ImapSession, folder: &str, ids: &[String]) -> Resul
     let mbox = s.select(folder).await.map_err(imap_err)?;
     let uids = uids_for(ids, mbox.uid_validity)?;
     for chunk in uids.chunks(500) {
-        let set = crate::imap::uid_set(chunk);
-        let _: Vec<_> = s.uid_store(&set, "+FLAGS.SILENT (\\Deleted)").await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
-        if uidplus {
-            let _: Vec<_> = s.uid_expunge(&set).await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
-        }
-    }
-    if !uidplus {
-        // EXPUNGE biasa membersihkan semua pesan bertanda: hanya aman bila semuanya milik kita.
-        let marked = s.uid_search("DELETED").await.map_err(imap_err)?;
-        if !marked.is_empty() && marked.iter().all(|u| uids.contains(u)) {
-            let _: Vec<_> = s.expunge().await.map_err(imap_err)?.try_collect().await.map_err(imap_err)?;
-        }
+        crate::imap::expunge_uids(s, chunk, uidplus).await?;
     }
     Ok(())
 }
@@ -777,4 +767,4 @@ async fn ews_state(ews: &Ews, kind: Kind, folder: &str) -> Result<State, Error> 
 
 #[cfg(test)]
 #[path = "pim_folder_tests.rs"]
-mod tests;
+pub(crate) mod tests;

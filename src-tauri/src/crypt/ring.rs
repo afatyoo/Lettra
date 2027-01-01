@@ -115,6 +115,9 @@ pub struct Ring {
     write: Mutex<()>,
 }
 
+/// Isi email terenkripsi yang disegel tidak bisa dibuka: kuncinya ditolak, hilang, atau isinya rusak.
+pub const UNREADABLE: &str = "Email terenkripsi ini tidak bisa dibuka karena kuncinya di penyimpanan kata sandi sistem tidak bisa dibaca.";
+
 static RING: OnceLock<Ring> = OnceLock::new();
 
 /// Dipanggil sekali saat aplikasi mulai.
@@ -123,6 +126,9 @@ pub fn init(dir: &Path) {
 }
 
 pub fn global() -> Result<&'static Ring, String> {
+    #[cfg(test)]
+    return Ok(RING.get_or_init(|| Ring::for_test(&std::env::temp_dir().join(format!("lettra-uji-{}", std::process::id())))));
+    #[cfg(not(test))]
     RING.get().ok_or_else(|| "Penyimpanan kunci belum siap".into())
 }
 
@@ -213,14 +219,30 @@ impl Ring {
         Ok(STANDARD.encode([&nonce[..], &body].concat()))
     }
 
+    /// Segel isi email terenkripsi yang harus menunggu di komputer ini. `what` membedakan kegunaannya.
+    pub fn seal_text(&self, what: &str, text: &str) -> Result<String, String> {
+        let first = !self.load()?.iter().any(|e| e.secret.is_some());
+        self.seal(what, text.as_bytes(), first)
+    }
+
+    pub fn open_text(&self, what: &str, sealed: &str) -> Result<String, String> {
+        // Mengimpor kunci pribadi lagi tidak menolong di sini, jadi pesannya tidak ikut pesan kunci pribadi.
+        let raw = self.unseal(what, sealed, UNREADABLE).map_err(|_| UNREADABLE)?;
+        String::from_utf8(raw.to_vec()).map_err(|_| UNREADABLE.into())
+    }
+
     fn open(&self, e: &Entry) -> Result<Zeroizing<Vec<u8>>, String> {
-        let broken = || "Kunci pribadi Anda tidak bisa dibuka. Impor lagi kunci dari cadangan.".to_string();
-        let mut raw = Zeroizing::new(STANDARD.decode(e.secret.as_deref().unwrap_or_default()).map_err(|_| broken())?);
+        self.unseal(&e.id, e.secret.as_deref().unwrap_or_default(), "Kunci pribadi Anda tidak bisa dibuka. Impor lagi kunci dari cadangan.")
+    }
+
+    fn unseal(&self, id: &str, sealed: &str, problem: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+        let broken = || problem.to_string();
+        let mut raw = Zeroizing::new(STANDARD.decode(sealed).map_err(|_| broken())?);
         if raw.len() < 28 {
             return Err(broken());
         }
         let nonce = aead::Nonce::try_assume_unique_for_key(&raw[..12]).map_err(|_| broken())?;
-        let plain = self.cipher(false)?.open_in_place(nonce, aead::Aad::from(e.id.as_bytes()), &mut raw[12..]).map_err(|_| broken())?;
+        let plain = self.cipher(false)?.open_in_place(nonce, aead::Aad::from(id.as_bytes()), &mut raw[12..]).map_err(|_| broken())?;
         Ok(Zeroizing::new(plain.to_vec()))
     }
 
@@ -263,6 +285,22 @@ impl Ring {
         }
         self.put(i.id.clone(), Method::Pgp, pgp::armor_public(k)?, None)?;
         self.one(&i.id)
+    }
+
+    /// Kunci dari domain penerima, yang hanya memuat alamat yang dicari. Kalau kuncinya sudah tersimpan
+    /// untuk alamat lain, keduanya digabung.
+    pub fn add_found(&self, k: SignedPublicKey) -> Result<KeyInfo, String> {
+        let id = pgp::fingerprint(&k);
+        let k = match self.load()?.iter().find(|e| e.id == id) {
+            Some(old) => pgp::merge(k, pgp::public_from(&old.public)?),
+            None => k,
+        };
+        self.add_pgp(&k)
+    }
+
+    /// Pernah menyimpan kunci OpenPGP lain untuk alamat ini, misalnya yang sudah kedaluwarsa.
+    pub fn had_other(&self, email: &str, id: &str) -> Result<bool, String> {
+        Ok(self.list()?.iter().any(|k| k.kind == Method::Pgp && k.id != id && k.emails.iter().any(|e| e == email)))
     }
 
     /// `k` sudah tanpa kata sandi.
@@ -406,19 +444,29 @@ impl Ring {
         Ok(self.pick(method, email, |i| i.can_encrypt)?.is_some())
     }
 
-    pub fn pgp_to(&self, email: &str) -> Result<SignedPublicKey, String> {
-        let e = self.pick(Method::Pgp, email, |i| i.can_encrypt)?.ok_or_else(|| format!("Belum ada kunci untuk {email}"))?;
+    /// Seperti `can_encrypt_to`, tetapi hanya kunci yang kunci pribadinya ada di sini, jadi salinannya bisa dibuka lagi.
+    pub fn can_encrypt_self(&self, method: Method, email: &str) -> Result<bool, String> {
+        Ok(self.pick(method, email, |i| i.mine && i.can_encrypt)?.is_some())
+    }
+
+    /// Kunci untuk mengenkripsi ke `email`. `own`: alamat pengirim sendiri, wajib kunci yang bisa dibuka di sini.
+    fn encrypt_key(&self, method: Method, email: &str, own: bool) -> Result<Entry, String> {
+        self.pick(method, email, |i| i.can_encrypt && (i.mine || !own))?.ok_or_else(|| if own { format!("Anda belum punya kunci untuk {email}") } else { format!("Belum ada kunci untuk {email}") })
+    }
+
+    pub fn pgp_to(&self, email: &str, own: bool) -> Result<SignedPublicKey, String> {
+        let e = self.encrypt_key(Method::Pgp, email, own)?;
         pgp::public_from(&e.public)
     }
 
     /// Kunci yang akan dipakai untuk alamat ini memakai post-quantum.
-    pub fn post_quantum_to(&self, email: &str) -> bool {
+    pub fn post_quantum_to(&self, email: &str, own: bool) -> bool {
         let now = Utc::now();
-        self.pgp_to(email).is_ok_and(|k| pgp::check(&k, now).post_quantum(now))
+        self.pgp_to(email, own).is_ok_and(|k| pgp::check(&k, now).post_quantum(now))
     }
 
-    pub fn smime_to(&self, email: &str) -> Result<Vec<u8>, String> {
-        let e = self.pick(Method::Smime, email, |i| i.can_encrypt)?.ok_or_else(|| format!("Belum ada kunci untuk {email}"))?;
+    pub fn smime_to(&self, email: &str, own: bool) -> Result<Vec<u8>, String> {
+        let e = self.encrypt_key(Method::Smime, email, own)?;
         smime::read_certs(e.public.as_bytes()).into_iter().next().ok_or_else(|| "Sertifikat tidak bisa dibaca".into())
     }
 

@@ -75,13 +75,39 @@ impl Drop for PooledImap<'_> {
     }
 }
 
-fn db_file(dir: &Path, email: &str) -> PathBuf {
+/// Nama berkas biasa, dan nama yang tidak mungkin dipakai alamat lain (`a-b@x` dan `a.b@x` sama-sama `a_b_x`).
+fn db_names(dir: &Path, email: &str) -> (PathBuf, PathBuf) {
     let name: String = email.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-    dir.join(format!("{name}.db"))
+    let rest: Vec<String> = email.chars().filter(|c| !c.is_ascii_alphanumeric()).map(|c| format!("{:x}", c as u32)).collect();
+    (dir.join(format!("{name}.db")), dir.join(format!("{name}-{}.db", rest.join("-"))))
+}
+
+/// Berkas khusus hanya ada kalau `claim_db` membuatnya, jadi akun lama tetap memakai nama biasa.
+fn db_file(dir: &Path, email: &str) -> PathBuf {
+    let (plain, own) = db_names(dir, email);
+    if own.exists() { own } else { plain }
+}
+
+/// Akun lain di daftar yang memakai berkas ini.
+fn shared(dir: &Path, email: &str, db: &Path) -> Result<bool, String> {
+    Ok(crate::accounts::load(dir)?.accounts.iter().any(|a| a.email != email && db_file(dir, &a.email) == db))
+}
+
+/// Akun baru yang nama berkasnya sudah dipakai akun lain mendapat berkas sendiri.
+fn claim_db(dir: &Path, email: &str) -> Result<(), String> {
+    let (plain, own) = db_names(dir, email);
+    let known = crate::accounts::load(dir)?.find(email).is_some();
+    if known || own.exists() || !shared(dir, email, &plain)? {
+        return Ok(());
+    }
+    std::fs::File::create(&own).map(|_| ()).map_err(|e| e.to_string())
 }
 
 fn open(dir: &Path, account: Account, token: Option<(String, Instant)>) -> Result<Arc<Active>, String> {
-    let db = Mutex::new(Store::open(&db_file(dir, &account.email))?);
+    let store = Store::open(&db_file(dir, &account.email))?;
+    // Gagal di sini (mis. Keychain terkunci) tidak boleh menghalangi akunnya; dicoba lagi saat Lettra dibuka berikutnya.
+    let _ = store.seal_old();
+    let db = Mutex::new(store);
     Ok(Arc::new(Active { account, db, token: tokio::sync::Mutex::new(token), busy: Default::default(), sending: Default::default(), outbox_wake: Default::default(), snooze_wake: Default::default(), imap_idle: Default::default(), imap_slots: Arc::new(tokio::sync::Semaphore::new(3)), search_turn: Default::default(), searching: Default::default() }))
 }
 
@@ -109,6 +135,7 @@ pub fn sign_in(dir: &Path, account: Account, tokens: flow::Tokens) -> Result<Arc
     let refresh = tokens.refresh_token.as_ref().ok_or("Server tidak memberi refresh token")?;
     token_store::save(&account.email, refresh)?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    claim_db(dir, &account.email)?;
     let until = expiry(&tokens);
     open(dir, account, Some((tokens.access_token, until)))
 }
@@ -135,13 +162,15 @@ fn remove_if_exists(path: &Path) -> Result<(), String> {
 /// ikut hilang saat keluar. Berkas akun lain atau yang namanya hanya mirip tidak disentuh.
 pub fn remove_local_data(dir: &Path, email: &str) -> Result<(), String> {
     let db = db_file(dir, email);
-    for f in [db.clone(), db.with_extension("db-wal"), db.with_extension("db-shm")] {
+    // Dua akun dari versi lama bisa berbagi satu berkas; akun yang tersisa masih membutuhkannya.
+    if shared(dir, email, &db)? {
+        return Ok(());
+    }
+    for f in [db.with_extension("db-wal"), db.with_extension("db-shm")] {
         remove_if_exists(&f)?;
     }
-    let Some(nama) = db.file_name().and_then(|n| n.to_str()).map(str::to_string) else { return Ok(()) };
-    let awalan = format!("{nama}.bak-v");
-    let Ok(isi) = std::fs::read_dir(dir) else { return Ok(()) };
-    for entri in isi.flatten() {
+    let awalan = format!("{}.bak-v", db.file_name().unwrap_or_default().to_string_lossy());
+    for entri in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let berkas = entri.file_name().to_string_lossy().to_string();
         let ekor = berkas.strip_prefix(&awalan).unwrap_or("");
         // Cadangan bisa punya berkas pendamping SQLite (`-wal`, `-shm`) yang juga memuat isi email.
@@ -150,13 +179,15 @@ pub fn remove_local_data(dir: &Path, email: &str) -> Result<(), String> {
             remove_if_exists(&entri.path())?;
         }
     }
-    Ok(())
+    // Terakhir: keberadaannya yang menentukan nama berkas akun ini, juga kalau penghapusan di atas gagal dan diulang.
+    remove_if_exists(&db)
 }
 
 /// Simpan akun IMAP/POP3: password ke keychain, lalu buka cache lokalnya.
 pub fn sign_in_password(dir: &Path, account: Account, password: &str) -> Result<Arc<Active>, String> {
     token_store::save(&account.email, password)?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    claim_db(dir, &account.email)?;
     open(dir, account, None)
 }
 
@@ -298,6 +329,54 @@ mod tests {
         let mut sisa: Vec<String> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
         sisa.sort();
         assert_eq!(sisa, ["budi_contoh_test.db.bak-v-wal", "budi_contoh_test.db.bak-v0-walx", "budi_contoh_test.db.bak-v0.txt", "budi_contoh_test.db.bak-vx", "budi_contoh_test2.db", "sari_contoh_test.db", "sari_contoh_test.db.bak-v0"]);
+    }
+
+    fn daftar(dir: &Path, emails: &[&str]) {
+        let accounts = emails.iter().map(|e| Account { email: e.to_string(), server: Url::parse("https://mail.contoh.test").unwrap(), mail: None }).collect();
+        crate::accounts::save(dir, &crate::accounts::AccountsFile { current: None, accounts }).unwrap();
+    }
+
+    #[test]
+    fn akun_baru_yang_namanya_bentrok_mendapat_berkas_sendiri() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let lama = d.join("a_b_contoh_test.db");
+        claim_db(d, "a.b@contoh.test").unwrap();
+        assert_eq!(db_file(d, "a.b@contoh.test"), lama, "tanpa bentrok namanya tetap");
+        buat(d, "a_b_contoh_test.db");
+        daftar(d, &["a.b@contoh.test"]);
+
+        claim_db(d, "a-b@contoh.test").unwrap();
+        let sendiri = db_file(d, "a-b@contoh.test");
+        assert_ne!(sendiri, lama);
+        assert_eq!(db_file(d, "a.b@contoh.test"), lama);
+        Store::open(&sendiri).unwrap().set_meta("signature", "Salam").unwrap();
+        daftar(d, &["a.b@contoh.test", "a-b@contoh.test"]);
+        // Mulai lagi, atau masuk ulang.
+        claim_db(d, "a-b@contoh.test").unwrap();
+        assert_eq!(Store::open(&db_file(d, "a-b@contoh.test")).unwrap().meta("signature").unwrap().as_deref(), Some("Salam"));
+
+        // Mengeluarkan salah satu, juga dua kali, tidak menyentuh yang lain.
+        buat(d, &format!("{}.bak-v1", sendiri.file_name().unwrap().to_string_lossy()));
+        remove_local_data(d, "a-b@contoh.test").unwrap();
+        remove_local_data(d, "a-b@contoh.test").unwrap();
+        let sisa: Vec<String> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).filter(|f| f.contains(".db")).collect();
+        assert_eq!(sisa, ["a_b_contoh_test.db"]);
+    }
+
+    #[test]
+    fn akun_lama_yang_terlanjur_berbagi_berkas_tidak_saling_menghapus() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        buat(d, "a_b_contoh_test.db");
+        daftar(d, &["a.b@contoh.test", "a-b@contoh.test"]);
+        claim_db(d, "a-b@contoh.test").unwrap();
+        assert_eq!(db_file(d, "a-b@contoh.test"), d.join("a_b_contoh_test.db"), "akun lama tetap di berkas yang sama");
+        remove_local_data(d, "a-b@contoh.test").unwrap();
+        assert!(d.join("a_b_contoh_test.db").exists());
+        daftar(d, &["a.b@contoh.test"]);
+        remove_local_data(d, "a.b@contoh.test").unwrap();
+        assert!(!d.join("a_b_contoh_test.db").exists());
     }
 
     #[test]

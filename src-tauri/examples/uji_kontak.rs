@@ -54,11 +54,11 @@ BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Joko Impor {t}\r\nEMAIL:joko.{t}@contoh.test\r\
 
     println!("== Grup");
     let anggota: Vec<String> = [&rina, &joko].iter().filter_map(|c| c.as_ref().map(|c| c.uid.clone())).collect();
-    let g = contacts::save(&s, &db, &acc, &contacts::ContactInput { name: format!("Tim Uji {t}"), kind: "group".into(), members: anggota.clone(), ..Default::default() }).await;
+    let g = contacts::save(&s, &db, &acc, &contacts::ContactInput { name: format!("Tim Uji {t}"), kind: "group".into(), members: anggota.clone(), ..Default::default() }, None, &format!("grup-{t}")).await;
     h.cek("buat grup dengan 2 anggota", g.as_ref().map(|c| c.kind == "group" && c.members.len() == 2).unwrap_or(false), format!("{g:?}"));
     if let Ok(g) = &g {
         buang.push(g.id.clone());
-        let ubah = contacts::save(&s, &db, &acc, &contacts::ContactInput { id: Some(g.id.clone()), name: format!("Tim Uji Ubah {t}"), kind: "group".into(), members: anggota[..1].to_vec(), ..Default::default() }).await;
+        let ubah = contacts::save(&s, &db, &acc, &contacts::ContactInput { id: Some(g.id.clone()), name: format!("Tim Uji Ubah {t}"), kind: "group".into(), members: anggota[..1].to_vec(), ..Default::default() }, Some(g), "").await;
         h.cek("ubah grup: nama dan anggota", ubah.as_ref().map(|c| c.members.len() == 1 && c.name.starts_with("Tim Uji Ubah")).unwrap_or(false), format!("{ubah:?}"));
         h.cek("ekspor melewati grup", !tools::export(&db.lock().unwrap().contacts(None).unwrap(), Some(std::slice::from_ref(&g.id))).contains("BEGIN"), "grup ikut");
     }
@@ -67,7 +67,7 @@ BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Joko Impor {t}\r\nEMAIL:joko.{t}@contoh.test\r\
     let dup = contacts::save(&s, &db, &acc, &contacts::ContactInput {
         name: format!("rina impor {t}"), emails: vec![contacts::Labeled { value: format!("rina.lain.{t}@contoh.test"), label: None }],
         phones: vec![contacts::Labeled { value: format!("+62811{t}"), label: None }], ..Default::default()
-    }).await.expect("kontak ganda");
+    }, None, &format!("ganda-{t}")).await.expect("kontak ganda");
     let grup_dup = tools::find_duplicates(&db.lock().unwrap().contacts(None).unwrap());
     let rina_id = rina.as_ref().map(|c| c.id.clone()).unwrap_or_default();
     h.cek("duplikat ditemukan lewat nama sama", grup_dup.iter().any(|g| g.contains(&rina_id) && g.contains(&dup.id)), format!("{grup_dup:?}"));

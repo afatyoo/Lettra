@@ -28,6 +28,8 @@ export type EmailKey = { id: string; kind: CryptMethod; name: string; emails: st
 export type Protection = { method: CryptMethod; encrypted: boolean; opened: boolean; signature: "none" | "valid" | "unverified" | "unknownKey" | "mismatch" | "invalid"; signer: string; fingerprint: string; problem: string | null; /** Kunci pengirim yang belum disimpan. */ offer: EmailKey | null };
 export type Protect = { method: CryptMethod; sign: boolean; encrypt: boolean };
 /** Yang bisa dipakai untuk satu email. `missing`: penerima yang belum punya kunci. */
+/** Hasil mencari kunci satu penerima di domain emailnya. `changed`: pernah ada kunci lain untuk alamat ini. */
+export type KeyFound = { email: string; key: EmailKey | null; changed: boolean; problem: string | null };
 export type CryptChoice = { method: CryptMethod; canSign: boolean; canEncrypt: boolean; missing: string[]; /** Semua kunci untuk email ini tahan komputer kuantum. */ postQuantum?: boolean };
 export type InvitationInfo = { blobId: string; uid: string; title: string; startLocal: string; timeZone: string | null; duration: string; allDay: boolean; location: string; organizer: string; method: string; myStatus: string | null; error: string | null };
 export type Participant = { id: string; name: string; email: string; role: "owner" | "attendee" | string; status: string };
@@ -49,7 +51,7 @@ export type Occurrence = { eventId: string; calendarId: string; title: string; s
 /** Aturan pengulangan; `nth` dengan beberapa `byDay` berarti posisi dalam himpunan (-1 = terakhir). */
 export type RepeatRule = { frequency: string; interval?: number; count?: number | null; until?: string | null; byDay?: string[]; nth?: number | null };
 /** `recurrence` pada acara lama: keep = jangan sentuh aturan, adjust = kirim `rules` tetapi pengecualian tetap, replace = ganti semuanya. */
-export type EventInput = { id?: string | null; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; repeat: string; repeatCount: number | null; attendees?: string[]; alertMinutes?: number | null; recurrence?: "keep" | "adjust" | "replace"; rules?: RepeatRule[]; excluded?: string[]; overrides?: Record<string, unknown>; descriptionChanged?: boolean; titleChanged?: boolean; wholeSeries?: boolean; locationChanged?: boolean; timeChanged?: boolean; descriptionLoaded?: boolean; timeZoneChanged?: boolean; alertChanged?: boolean; attendeesBefore?: { email: string; optional: boolean }[] };
+export type EventInput = { id?: string | null; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; repeat: string; repeatCount: number | null; attendees?: string[]; alertMinutes?: number | null; recurrence?: "keep" | "adjust" | "replace"; rules?: RepeatRule[]; excluded?: string[]; overrides?: Record<string, unknown>; descriptionChanged?: boolean; titleChanged?: boolean; calendarChanged?: boolean; wholeSeries?: boolean; locationChanged?: boolean; timeChanged?: boolean; descriptionLoaded?: boolean; timeZoneChanged?: boolean; alertChanged?: boolean; attendeesBefore?: { email: string; optional: boolean }[] };
 export type CalendarEvent = { id: string; uid?: string; calendarId: string; title: string; description: string; location: string; start: string; timeZone: string | null; duration: string; allDay: boolean; rules: unknown[]; rulesPartial?: boolean; seriesPart?: boolean; descriptionLoaded?: boolean | null; attendeesLoaded?: boolean | null; excluded: string[]; overrides: unknown; participants?: Participant[]; organizerEmail?: string; alerts?: EventAlert[] };
 export type Vacation = { enabled: boolean; fromDate: string | null; toDate: string | null; subject: string; textBody: string };
 export type Capabilities = { contacts: boolean; calendars: boolean; vacation: boolean; /** Server memberi tahu pemakaian penyimpanan. */ quota?: boolean; /** Tugas dan catatan tidak disimpan di server (POP3). */ pimLocal?: boolean; /** Tidak ada kalender yang boleh ditulis (akun IMAP). */ calendarReadOnly?: boolean; /** Akun IMAP: true bila server mengabari peserta tiap acara berubah, false bila tidak mengirim undangan. Kosong untuk jenis akun lain. */ calendarInvites?: boolean | null; /** Tidak ada buku alamat yang boleh ditulis (akun IMAP). */ contactsReadOnly?: boolean };
@@ -90,7 +92,8 @@ export type Identity = { id: string; name: string; email: string; textSignature:
 export type Outgoing = { to: string; cc: string; bcc: string; subject: string; html: string; text: string; inReplyTo: string | null; attachments: Upload[]; identityId?: string | null; holdSeconds?: number; /** Kirim terjadwal: waktu mutlak (ISO, UTC), menggantikan `holdSeconds`. */ sendAt?: string | null; requestReceipt?: boolean; priority?: string; replyTo?: string; protect?: Protect | null };
 export type Status = { offline: boolean; needLogin: boolean; message: string | null };
 export type Action = "flag" | "seen" | "move" | "destroy";
-export type AccountInfo = { email: string; server: string };
+/** `problem`: akun lain yang gagal dibuka saat Lettra dimulai. */
+export type AccountInfo = { email: string; server: string; problem?: string };
 export type AccountSummary = { email: string; server: string; unread: number; current: boolean };
 
 /** "quiet": diizinkan, tetapi banner dimatikan. */
@@ -224,6 +227,9 @@ export interface Backend extends TasksApi, NotesApi {
   cryptExport?(id: string, password: string | null): Promise<string>;
   cryptSaveSender?(emailId: string, id: string): Promise<EmailKey>;
   cryptCheck?(identityId: string | null, to: string): Promise<CryptChoice[]>;
+  /** Hanya jalan kalau setelan `keyLookup` menyala. Tidak menyimpan apa pun. */
+  cryptLookup?(emails: string[]): Promise<KeyFound[]>;
+  cryptLookupSave?(email: string, id: string): Promise<EmailKey>;
 }
 
 export function liveBackend(account: string, server?: string): Backend {
@@ -246,6 +252,8 @@ export function liveBackend(account: string, server?: string): Backend {
     cryptExport: (id, password) => invoke("crypt_export", { id, password }),
     cryptSaveSender: (emailId, id) => invoke("crypt_save_sender", { account, emailId, id }),
     cryptCheck: (identityId, to) => invoke("crypt_check", { account, identityId, to }),
+    cryptLookup: (emails) => invoke("crypt_lookup", { account, emails }),
+    cryptLookupSave: (email, id) => invoke("crypt_lookup_save", { email, id }),
     action: (kind, id, value, mailbox) => invoke("action", { account, kind, id, value, mailbox }),
     send: (message) => invoke("send_email", { account, message }),
     outbox: (id, retry) => invoke("outbox_action", { account, id, retry }),
@@ -298,7 +306,12 @@ export function liveBackend(account: string, server?: string): Backend {
     createFolder: (name) => invoke("folder_create", { name }),
     renameFolder: (id, name) => invoke("folder_rename", { id, name }),
     deleteFolder: (id) => invoke("folder_delete", { id }),
-    actionBulk: (kind, ids, value, mailbox) => invoke("action_bulk", { account, kind, ids, value: value ?? null, mailbox: mailbox ?? null }),
+    async actionBulk(kind, ids, value, mailbox) {
+      // Rust menerima paling banyak 500 email sekali aksi (bulk::MAX_IDS).
+      for (let i = 0; i === 0 || i < ids.length; i += 500) {
+        await invoke("action_bulk", { account, kind, ids: ids.slice(i, i + 500), value: value ?? null, mailbox: mailbox ?? null });
+      }
+    },
     markFolderRead: (mailbox) => invoke("mark_folder_read", { account, mailbox }),
     emptyFolder: (mailbox) => invoke("empty_folder", { mailbox }),
     identities: () => invoke("identities", { account }),
@@ -414,7 +427,8 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
     subject: m.subject, preview: m.id === "m5" && demoProtected(m.id) ? "" : m.preview, encrypted: m.id === "m5" && demoProtected(m.id), receivedAt: m.date, unread: m.unread, flagged: m.flagged,
     hasAttachment: m.attachments.length > 0 && !(m.id === "m5" && demoProtected(m.id)), size: demoSize(m), mailboxIds: [m.folderId], labels: m.labels,
   }));
-  let changed = () => {};
+  const listeners = new Set<() => void>();
+  const changed = () => listeners.forEach((f) => f());
   const english = getLang() === "en";
   const pim = { ...demoTasks(() => changed(), english), ...demoNotes(() => changed(), english) };
   const settings: Record<string, string> = {};
@@ -573,7 +587,8 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
         snoozed: snoozed.filter((s) => inInbox(s.id)),
       };
     },
-    subscribe(onChange) { changed = onChange; return () => { changed = () => {}; }; },
+    // Kalender dan Kontak ikut mendengarkan; menutupnya tidak boleh membuat daftar email berhenti diperbarui.
+    subscribe(onChange) { listeners.add(onChange); return () => { listeners.delete(onChange); }; },
     async open(id) {
       const m = find(id)!;
       return {
@@ -934,6 +949,14 @@ export function demoBackend(account = "uji@lettra.test"): Backend {
       const own = demoKeys.some((k) => k.mine);
       const list = to.split(/[,;]/).map((a) => (/<([^>]+)>/.exec(a)?.[1] ?? a).trim().toLowerCase()).filter((a) => /.@./.test(a));
       return [{ method: "pgp", canSign: own, canEncrypt: own, missing: list.filter((a) => !demoKeys.some((k) => k.emails.includes(a))) }];
+    },
+    async cryptLookup(emails) {
+      return emails.map((email) => ({ email, key: email.endsWith(".test") ? demoKey("", email, false, "C41E08B7") : null, changed: false, problem: null }));
+    },
+    async cryptLookupSave(email, id) {
+      const key = { ...demoKey(email, email, false, "C41E08B7"), id };
+      demoKeys = [...demoKeys, key];
+      return key;
     },
     async openNotificationSettings() { throw t("Hanya tersedia di aplikasi Lettra."); },
   };

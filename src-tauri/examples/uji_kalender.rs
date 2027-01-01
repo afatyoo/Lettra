@@ -143,7 +143,7 @@ END:VCALENDAR\r\n"
         attendees: vec!["budi@contoh.test".into(), "sari@contoh.test".into()], organizer_email: user.clone(), alert_minutes: Some(15),
         ..Default::default()
     };
-    let e = calendar::save(&s, &db, &acc, &input).await;
+    let e = calendar::save_as(&s, &db, &acc, &input, &format!("peserta-{tanda}")).await;
     h.cek("simpan acara dengan peserta dan pengingat", e.is_ok(), format!("{e:?}"));
     if let Ok(e) = &e {
         dibuat.push(e.id.clone());
@@ -156,13 +156,13 @@ END:VCALENDAR\r\n"
         ubah.title = "Judul diubah".into();
         ubah.attendees = vec![];
         ubah.alert_minutes = None;
-        let u = calendar::save(&s, &db, &acc, &ubah).await;
+        let u = calendar::save_as(&s, &db, &acc, &ubah, "").await;
         h.cek("ubah tanpa isian peserta tidak menghapus peserta", u.as_ref().map(|x| x.participants.len() == 3 && x.title == "Judul diubah").unwrap_or(false), format!("{u:?}"));
         h.cek("pengingat dihapus saat pilih Tidak ada", u.as_ref().map(|x| x.alerts.is_empty()).unwrap_or(false), format!("{u:?}"));
     }
     let mut ganda = input.clone();
     ganda.attendees = vec![user.clone()];
-    h.cek("alamat sendiri sebagai peserta ditolak", calendar::save(&s, &db, &acc, &ganda).await.is_err(), "lolos");
+    h.cek("alamat sendiri sebagai peserta ditolak", calendar::save_as(&s, &db, &acc, &ganda, &format!("ganda-{tanda}")).await.is_err(), "lolos");
 
     println!("== Bersih-bersih");
     for id in &dibuat {

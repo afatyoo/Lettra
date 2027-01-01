@@ -218,6 +218,15 @@ async fn relocate(dav: &Dav, from: &Url, to: &Url) -> Result<(), Error> {
     Err(Error::Rejected("Acara tidak bisa dipindah ke kalender itu".into()))
 }
 
+/// UID dan alamat berkas untuk acara baru.
+fn new_path(a: &Active, p: &Value) -> (String, String) {
+    let uid = new_uid(a, p["tempId"].as_str().unwrap_or_default());
+    // Carbonio dan Zimbra menolak berkas yang namanya bukan UID acaranya.
+    let own = p["raw"].as_str().and_then(|raw| ical::parse(raw, "x", "", "", ical::machine_zone()).into_iter().next()).and_then(|e| file_name(&e.uid));
+    let path = format!("{}/{}.ics", p["calendarId"].as_str().unwrap_or_default().trim_end_matches('/'), own.as_deref().unwrap_or(&uid));
+    (uid, path)
+}
+
 async fn save(a: &Active, dav: &Dav, base: &Url, p: &Value) -> Result<Saved, Error> {
     let at = |path: &str| base.join(path).map_err(|_| Error::Rejected("Alamat server tidak valid".into()));
     let zone = ical::machine_zone();
@@ -227,10 +236,7 @@ async fn save(a: &Active, dav: &Dav, base: &Url, p: &Value) -> Result<Saved, Err
     let id = match p["id"].as_str().filter(|i| !i.is_empty()) {
         Some(id) => id.to_string(),
         None => {
-            let uid = new_uid(a, p["tempId"].as_str().unwrap_or_default());
-            // Carbonio dan Zimbra menolak berkas yang namanya bukan UID acaranya.
-            let own = p["raw"].as_str().and_then(|raw| ical::parse(raw, "x", "", "", zone).into_iter().next()).and_then(|e| file_name(&e.uid));
-            let path = format!("{}/{}.ics", calendar.trim_end_matches('/'), own.as_deref().unwrap_or(&uid));
+            let (uid, path) = new_path(a, p);
             let text = match (p["raw"].as_str(), &input) {
                 (Some(raw), _) => raw.to_string(),
                 (None, Ok(i)) => ical_edit::create(i, &uid, zone, Utc::now()).map_err(Error::Rejected)?,
@@ -368,8 +374,13 @@ pub async fn flush(a: &Active, st: &DavState) -> Result<(Vec<String>, usize), Er
     let total = queued.len();
     for op_id in queued {
         // Dibaca ulang: kiriman sebelumnya bisa memindah berkas yang sama ke kalender lain.
-        let Some(op) = db(a).ops()?.into_iter().find(|o| o.id == op_id) else { continue };
+        let Some(mut op) = db(a).ops()?.into_iter().find(|o| o.id == op_id) else { continue };
         let removing = op.kind == "event_delete";
+        // Dihapus sebelum jelas apakah pembuatannya sampai.
+        if op.payload["made"].is_object() && op.payload["id"].as_str().is_some_and(|i| i.starts_with("local-")) {
+            op.payload["id"] = json!(new_path(a, &op.payload["made"]).1);
+        }
+        crate::ops::making(&a.db, &op)?;
         let result = if removing {
             let path = base_of(op.payload["id"].as_str().unwrap_or_default()).to_string();
             delete(a, &dav, &base, &op.payload).await.map(|left| left.map(|text| Saved { calendar: parent(&path), path, text }))
@@ -378,6 +389,7 @@ pub async fn flush(a: &Active, st: &DavState) -> Result<(Vec<String>, usize), Er
         } else {
             save(a, &dav, &base, &op.payload).await.map(Some)
         };
+        crate::ops::made(&a.db, &op, &result)?;
         match result {
             Ok(Some(s)) => settle(&mut db(a), &op, &s)?,
             Ok(None) => db(a).delete_op(op.id)?,

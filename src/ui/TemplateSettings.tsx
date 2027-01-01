@@ -12,6 +12,8 @@ export function TemplateSettings({ backend }: { backend: Backend }) {
   const [id, setId] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
+  const [confirming, setConfirming] = useState(false);
+  useEffect(() => setConfirming(false), [id]);
   useEffect(() => {
     // Sebelum terbaca, tombolnya mati: menyimpan daftar kosong akan menghapus semua template.
     backend.settings().then((s) => {
@@ -33,6 +35,7 @@ export function TemplateSettings({ backend }: { backend: Backend }) {
     try { await saveTemplates(backend, next); setSaved(true); return true; } catch (e) { setError(String(e)); return false; }
   }
   async function remove() {
+    setConfirming(false);
     const next = list.filter((x) => x.id !== id);
     if (await store(next)) { setList(next); setId(next[0]?.id ?? null); }
   }
@@ -49,7 +52,7 @@ export function TemplateSettings({ backend }: { backend: Backend }) {
           {loaded && list.length === 0 && <p className="note">{t("Belum ada template.")}</p>}
           <div className="sig-list-foot">
             <button className="btn-line inline" disabled={!loaded} onClick={add}><IconPlus size={14} /> {t("Baru")}</button>
-            <button className="btn-line inline" disabled={!current} onClick={() => void remove()}><IconTrash size={14} /> {t("Hapus")}</button>
+            <button className="btn-line inline" disabled={!current} onClick={() => setConfirming(true)}><IconTrash size={14} /> {t("Hapus")}</button>
           </div>
         </div>
         {current && (
@@ -63,6 +66,13 @@ export function TemplateSettings({ backend }: { backend: Backend }) {
           </div>
         )}
       </div>
+      {confirming && current && (
+        <div className="confirm-row">
+          <p className="note">{t("Hapus template {name}? Ini tidak bisa dibatalkan.", { name: current.name || t("(tanpa nama)") })}</p>
+          <button className="btn-danger" onClick={() => void remove()}>{t("Ya, hapus")}</button>
+          <button className="btn-line" onClick={() => setConfirming(false)}>{t("Batal")}</button>
+        </div>
+      )}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="row">
         <button className="btn-dark inline" disabled={!loaded} onClick={() => void store(list)}>{t("Simpan")}</button>

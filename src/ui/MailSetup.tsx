@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { IconCheck, IconX } from "@tabler/icons-react";
+import { useRef, useState } from "react";
+import { IconBuildingSkyscraper, IconCheck, IconInbox, IconMail, IconX } from "@tabler/icons-react";
 import { t } from "../i18n";
 import { translateRust } from "../locales/errors";
 import {
@@ -69,7 +69,22 @@ function CertTrust({ server, kind, onTrust }: { server: ServerConf; kind: "imap"
   );
 }
 
-export function MailSetup({ onBack, onAdded, initialEmail = "", initialProtocol = "imap" }: { onBack: () => void; onAdded?: (a: AddedAccount) => void; initialEmail?: string; initialProtocol?: Protocol }) {
+/** Tombol untuk jenis akun selain JMAP. */
+export function MailKinds({ onPick }: { onPick: (protocol: Protocol) => void }) {
+  return (
+    <>
+      <p className="login-kinds-label">{t("Atau tambah akun dengan")}</p>
+      <div className="login-kinds" role="group" aria-label={t("Jenis akun lain")}>
+        <button type="button" onClick={() => onPick("imap")}><IconMail size={16} stroke={1.75} /><span>IMAP</span></button>
+        <button type="button" onClick={() => onPick("pop3")}><IconInbox size={16} stroke={1.75} /><span>POP3</span></button>
+        <button type="button" onClick={() => onPick("ews")}><IconBuildingSkyscraper size={16} stroke={1.75} /><span>Exchange</span></button>
+      </div>
+    </>
+  );
+}
+
+/** `dialog`: dibuka di atas kotak surat untuk akun tambahan, bukan sebagai layar masuk. */
+export function MailSetup({ onBack, onAdded, initialEmail = "", initialProtocol = "imap", dialog = false }: { dialog?: boolean; onBack: () => void; onAdded?: (a: AddedAccount) => void; initialEmail?: string; initialProtocol?: Protocol }) {
   const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState("");
   const [conf, setConf] = useState<MailConf | null>(null);
@@ -79,7 +94,15 @@ export function MailSetup({ onBack, onAdded, initialEmail = "", initialProtocol 
   const [result, setResult] = useState<TestResult | null>(null);
   const [ewsSource, setEwsSource] = useState<"autodiscover" | "guess" | "none" | null>(null);
 
-  const edit = (next: MailConf) => { setConf(next); setResult(null); };
+  /** Naik tiap isian berubah: hasil tes yang masih berjalan untuk isian lama tidak dipakai. */
+  const turn = useRef(0);
+  const stale = () => { turn.current += 1; setResult(null); };
+  const edit = (next: MailConf) => { setConf(next); stale(); };
+  function changeEmail(next: string) {
+    const follow = (s: ServerConf) => (s.username === email ? { ...s, username: next } : s);
+    if (conf) edit({ ...conf, incoming: follow(conf.incoming), smtp: follow(conf.smtp) });
+    setEmail(next); setError("");
+  }
 
   async function find(e: React.FormEvent) {
     e.preventDefault();
@@ -110,8 +133,10 @@ export function MailSetup({ onBack, onAdded, initialEmail = "", initialProtocol 
     if (!next) return;
     if (!password) { setError(t("Password harus diisi")); return; }
     setBusy("test"); setError(""); setResult(null);
+    const now = turn.current;
     try {
-      setResult(await testMail(next, password));
+      const r = await testMail(next, password);
+      if (turn.current === now) setResult(r);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -162,16 +187,16 @@ export function MailSetup({ onBack, onAdded, initialEmail = "", initialProtocol 
   const ok = result && !result.incoming && !result.smtp;
 
   return (
-    <div className="login">
+    <div className={dialog ? "overlay" : "login"} {...(dialog ? { role: "dialog", "aria-modal": true, "aria-label": t("Tambah akun") } : {})}>
       <form className={`login-card mail-setup${conf ? " wide" : ""}`} onSubmit={find}>
         <h1>{t(initialProtocol === "ews" ? "Akun Exchange" : initialProtocol === "pop3" ? "Akun POP3" : "Akun IMAP")}</h1>
         <p>{t("Untuk server email yang belum mendukung JMAP.")}</p>
         <div className="mail-creds">
         <label className="login-field"><span>{t("Alamat email")}</span>
-          <input type="email" value={email} autoFocus onChange={(e) => { setEmail(e.target.value); setError(""); }} placeholder={t("nama@perusahaan.co.id")} />
+          <input type="email" value={email} autoFocus onChange={(e) => changeEmail(e.target.value)} placeholder={t("nama@perusahaan.co.id")} />
         </label>
         <label className="login-field"><span>{t("Password")}</span>
-          <input type="password" value={password} onChange={(e) => { setPassword(e.target.value); setResult(null); }} autoComplete="current-password" />
+          <input type="password" value={password} onChange={(e) => { setPassword(e.target.value); stale(); }} autoComplete="current-password" />
         </label>
         </div>
         {!conf && <button className="btn-dark" disabled={busy !== ""}>{busy === "find" ? t("Mencari pengaturan…") : t("Cari pengaturan server")}</button>}
@@ -245,7 +270,7 @@ export function MailSetup({ onBack, onAdded, initialEmail = "", initialProtocol 
           </>
         )}
         {error && <p className="error" role="alert">{error}</p>}
-        <button type="button" className="link mail-back" onClick={onBack}>{t("Kembali ke login JMAP")}</button>
+        <button type="button" className="link mail-back" onClick={onBack}>{dialog ? t("Kembali") : t("Kembali ke login JMAP")}</button>
       </form>
     </div>
   );

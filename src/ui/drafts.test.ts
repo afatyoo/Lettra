@@ -28,3 +28,7 @@ describe("draftFromOutgoing", () => {
     expect(extractCidImages(d.html)).toEqual({ html, images: [{ cid: "g1", mime: "image/png", data: "iVBO" }] });
   });
 });
+
+it("Bcc dari tautan mailto ikut", () => {
+  expect(draftFromMailto({ to: "a@x.test", cc: "", bcc: "arsip@x.test", subject: "", body: "" }).bcc).toBe("arsip@x.test");
+});

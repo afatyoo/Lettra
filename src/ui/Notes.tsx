@@ -6,8 +6,9 @@ import {
   IconLock, IconNotes, IconPaperclip, IconPhoto, IconPin, IconPinFilled, IconPlus, IconSearch, IconStrikethrough, IconTag, IconTrash, IconUnderline, IconUnlink, IconX,
 } from "@tabler/icons-react";
 import type { Note, NoteFile, NotesApi } from "../data/pim";
+import { saveFile } from "../data/saveFile";
 import { locale, t } from "../i18n";
-import { errorText } from "../locales/errors";
+import { errorText, isRustError } from "../locales/errors";
 import { fileToBase64 } from "./Contacts";
 import { escapeHtml } from "./Composer";
 import { ImagePreview } from "./ImagePreview";
@@ -78,7 +79,23 @@ class NoteStore {
   private request = 0;
   private counter = 0;
 
-  constructor(public api: NotesApi) {}
+  constructor(public api: NotesApi, private account = "") {
+    try {
+      const v: unknown = JSON.parse(localStorage.getItem(this.labelsKey()) ?? "[]");
+      if (account && Array.isArray(v)) this.extraLabels = v.filter((x): x is string => typeof x === "string" && x !== "");
+    } catch { /* penyimpanan tidak tersedia */ }
+  }
+
+  private labelsKey() {
+    return `lettra.noteLabels:${this.account}`;
+  }
+
+  /** Label baru yang belum dipakai catatan hanya ada di perangkat ini, dipisah per akun. */
+  private setExtraLabels(next: string[]) {
+    this.extraLabels = next;
+    if (!this.account) return;
+    try { localStorage.setItem(this.labelsKey(), JSON.stringify(next)); } catch { /* penyimpanan tidak tersedia */ }
+  }
 
   subscribe(fn: () => void) {
     this.listeners.add(fn);
@@ -115,7 +132,9 @@ class NoteStore {
       if (!s.focused?.() && !dirty(s)) { s.deleted = true; this.sessions.delete(s); }
       return;
     }
-    if (second(now.updated) < second(s.server.updated) || signature(now) === signature(s.server)) return;
+    if (second(now.updated) < second(s.server.updated)) return;
+    // Isinya sama, waktunya baru (mis. nama label diganti): simpanan berikutnya harus memakai waktu yang baru.
+    if (signature(now) === signature(s.server)) { s.server = withoutData(now); return; }
     // Ketikan yang belum tersimpan tidak disimpan diam-diam di atas versi yang lebih baru.
     if (dirty(s)) { s.remoteChanged = true; clearTimeout(s.timer); }
     else if (s.focused?.()) s.remoteChanged = true;
@@ -233,12 +252,11 @@ class NoteStore {
       this.generation += 1;
       this.list = [s.server, ...(this.list ?? []).filter((n) => n.uid !== saved.uid)];
     } catch (e) {
-      const raw = typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
-      if (raw.startsWith("Catatan ini sudah diubah di perangkat lain")) {
+      if (isRustError(e, "Catatan ini sudah diubah di perangkat lain. Muat versi terbaru dulu.")) {
         // Ketikan tetap ada; pengguna memilih versi mana yang dipakai.
         s.remoteChanged = true;
         s.error = "";
-      } else if (raw === "Catatan tidak ditemukan" && s.uid) {
+      } else if (isRustError(e, "Catatan tidak ditemukan") && s.uid) {
         // Dihapus di perangkat lain: ketikan disimpan sebagai catatan baru.
         s.uid = null;
         s.server = null;
@@ -374,7 +392,7 @@ class NoteStore {
 
   addLabel(name: string): string {
     const clean = this.checkLabel(name);
-    this.extraLabels = [...this.extraLabels, clean];
+    this.setExtraLabels([...this.extraLabels, clean]);
     this.notify();
     return clean;
   }
@@ -394,7 +412,7 @@ class NoteStore {
       throw e;
     }
     this.generation += 1;
-    this.extraLabels = swap(this.extraLabels);
+    this.setExtraLabels(swap(this.extraLabels));
     this.list = this.list?.map((n) => ({ ...n, labels: swap(n.labels) })) ?? null;
     for (const s of this.sessions) if (s.server) s.server = { ...s.server, labels: swap(s.server.labels) };
     this.notify();
@@ -406,9 +424,10 @@ class NoteStore {
 const stores = new Map<string | NotesApi, NoteStore>();
 function storeFor(api: NotesApi): NoteStore {
   const account = (api as { account?: unknown }).account;
-  const key = typeof account === "string" && account ? account : api;
+  const email = typeof account === "string" ? account : "";
+  const key = email || api;
   let store = stores.get(key);
-  if (!store) stores.set(key, (store = new NoteStore(api)));
+  if (!store) stores.set(key, (store = new NoteStore(api, email)));
   else store.api = api;
   return store;
 }
@@ -418,19 +437,6 @@ async function openLink(url: string): Promise<void> {
   if (!/^(https?:|mailto:)/i.test(url)) return;
   if (isTauri()) await invoke("open_link", { url });
   else window.open(url, "_blank", "noopener,noreferrer");
-}
-
-function download(file: NoteFile) {
-  const bytes = Uint8Array.from(atob(file.data ?? ""), (c) => c.charCodeAt(0));
-  // Tipe umum, supaya berkas HTML atau SVG tidak pernah dibuka di dalam aplikasi.
-  const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = file.name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
 export function Notes({ backend, accountNote, refresh, initialUid, empty }: { /** Isi panel kanan selama belum ada catatan dipilih. */ empty?: ReactNode; backend: NotesApi; accountNote?: string; refresh: number; initialUid?: string | null }) {
@@ -483,7 +489,7 @@ export function Notes({ backend, accountNote, refresh, initialUid, empty }: { /*
   }, [list, view, query]);
   // Catatan baru yang gagal disimpan belum ada di server, tapi harus bisa dibuka lagi.
   const unsaved = [...store.sessions].filter((s) => !s.uid && s.error && !s.deleted);
-  const failed = new Map([...store.sessions].filter((s) => s.uid && s.error).map((s) => [s.uid!, s]));
+  const failed = new Map([...store.sessions].filter((s) => s.uid && (s.error || (s.remoteChanged && dirty(s)))).map((s) => [s.uid!, s]));
   const current = active && !active.deleted ? active : null;
 
   function startNew() {
@@ -1077,7 +1083,10 @@ function htmlToInsert(html: string, images: Map<string, NoteFile>): string {
 
 function NoteFiles({ store, session: s }: { store: NoteStore; session: Session }) {
   const [preview, setPreview] = useState<NoteFile | null>(null);
+  const [said, setSaid] = useState("");
   if (!s.attachments.length) return null;
+  const download = (f: NoteFile) => void saveFile(f.name, f.data ?? "")
+    .then((path) => setSaid(path ? t("Disimpan di {p}", { p: path }) : "")).catch((e) => setSaid(errorText(e)));
   return (
     <div className="notes-files" role="group" aria-label={t("Lampiran catatan")}>
       {s.attachments.map((f, i) => {
@@ -1098,6 +1107,7 @@ function NoteFiles({ store, session: s }: { store: NoteStore; session: Session }
         <ImagePreview preview={{ kind: "image", data: `data:${preview.mime};base64,${preview.data}` }} name={preview.name}
           onDownload={() => { download(preview); setPreview(null); }} onClose={() => setPreview(null)} />
       )}
+      {said && <p className="note" role="status">{said}</p>}
     </div>
   );
 }

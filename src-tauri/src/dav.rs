@@ -27,7 +27,7 @@ const CONTACTS_READ_ONLY: &str = "Buku alamat di server ini hanya bisa dibaca";
 pub(crate) const VCARD: &str = "text/vcard";
 pub(crate) const ICS: &str = "text/calendar";
 /// Buku alamat untuk kontak baru; kosong bila tidak ada yang boleh ditulis.
-const WRITE_BOOK: &str = "dav.book";
+pub(crate) const WRITE_BOOK: &str = "dav.book";
 
 /// Hasil pencarian dan pilihan pengguna, disimpan di cache akun.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -521,8 +521,12 @@ pub fn contacts_writable(a: &Active) -> bool {
 
 /// UID tetap untuk satu kontak baru, supaya pengiriman yang diulang tidak membuat dua kontak.
 pub(crate) fn new_uid(a: &Active, temp: &str) -> String {
+    uid_for(&a.account.email, temp)
+}
+
+pub(crate) fn uid_for(account: &str, temp: &str) -> String {
     use sha2::{Digest, Sha256};
-    let h: String = Sha256::digest(format!("{}|{temp}", a.account.email)).iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let h: String = Sha256::digest(format!("{account}|{temp}")).iter().take(16).map(|b| format!("{b:02x}")).collect();
     format!("{}-{}-5{}-a{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32])
 }
 
@@ -531,11 +535,13 @@ pub(crate) struct Got {
     pub tag: Option<String>,
 }
 
+const CONTACT_GONE: &str = "Kontak ini sudah dihapus di server";
+
 fn refused(status: reqwest::StatusCode, kind: &str) -> Error {
     Error::Rejected(match (status.as_u16(), kind == VCARD) {
         (403 | 405, true) => CONTACTS_READ_ONLY.into(),
         (403 | 405, false) => "Server tidak mengizinkan perubahan ini".into(),
-        (404 | 410, true) => "Kontak ini sudah dihapus di server".into(),
+        (404 | 410, true) => CONTACT_GONE.into(),
         (404 | 410, false) => "Acara ini sudah dihapus di server".into(),
         _ => format!("Server menjawab HTTP {status}"),
     })
@@ -573,6 +579,14 @@ pub(crate) async fn erase(dav: &Dav, url: &Url, kind: &str, headers: &[(&str, &s
     }
 }
 
+/// UID dan alamat berkas untuk kontak baru.
+fn new_contact(a: &Active, temp: &str) -> Result<(String, String), Error> {
+    let book = db(a).meta(WRITE_BOOK)?.filter(|b| !b.is_empty()).ok_or_else(|| Error::Rejected(CONTACTS_READ_ONLY.into()))?;
+    let uid = new_uid(a, temp);
+    let path = format!("{}/{uid}.vcf", book.trim_end_matches('/'));
+    Ok((uid, path))
+}
+
 /// Simpan satu kontak; hasilnya path dan isi yang sekarang ada di server.
 async fn save_contact(a: &Active, dav: &Dav, base: &Url, p: &serde_json::Value) -> Result<(String, String), Error> {
     let input: ContactInput = serde_json::from_value(p.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
@@ -581,9 +595,7 @@ async fn save_contact(a: &Active, dav: &Dav, base: &Url, p: &serde_json::Value) 
     let path = match input.id.as_deref().filter(|i| !i.is_empty()) {
         Some(id) => id.to_string(),
         None => {
-            let book = db(a).meta(WRITE_BOOK)?.filter(|b| !b.is_empty()).ok_or_else(|| Error::Rejected(CONTACTS_READ_ONLY.into()))?;
-            let uid = new_uid(a, p["tempId"].as_str().unwrap_or_default());
-            let path = format!("{}/{uid}.vcf", book.trim_end_matches('/'));
+            let (uid, path) = new_contact(a, p["tempId"].as_str().unwrap_or_default())?;
             let text = match p["raw"].as_str() {
                 Some(raw) => crate::vcard::with_uid(raw, &uid),
                 None => crate::vcard::create(&input, &uid),
@@ -608,8 +620,26 @@ async fn save_contact(a: &Active, dav: &Dav, base: &Url, p: &serde_json::Value) 
     Err(Error::Offline("Kontak ini sedang diubah di tempat lain".into()))
 }
 
+/// Bawa alamat, catatan, foto, dan isi lain dari kontak yang akan dihapus ke kontak utamanya.
+pub(crate) async fn gather(dav: &Dav, main: &Url, others: &[Url]) -> Result<String, Error> {
+    let now = fetch(dav, main, VCARD).await?;
+    let mut text = now.text.clone();
+    for other in others {
+        match fetch(dav, other, VCARD).await {
+            Ok(o) => text = crate::vcard::absorb(&text, &o.text),
+            // Sudah terhapus pada percobaan sebelumnya.
+            Err(Error::Rejected(m)) if m == CONTACT_GONE => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if text != now.text && !put(dav, main, VCARD, ("If-Match", now.tag.as_deref()), text.clone()).await? {
+        return Err(Error::Offline("Kontak ini sedang diubah di tempat lain".into()));
+    }
+    Ok(text)
+}
+
 /// Kirim perubahan kontak yang menunggu, berurutan. Mengembalikan pesan untuk yang ditolak dan jumlah yang diproses.
-async fn flush(a: &Active, st: &DavState) -> Result<(Vec<String>, usize), Error> {
+pub(crate) async fn flush(a: &Active, st: &DavState) -> Result<(Vec<String>, usize), Error> {
     let queued: Vec<_> = db(a).ops()?.into_iter().filter(|o| o.kind.starts_with("contact_")).collect();
     if queued.is_empty() {
         return Ok((Vec::new(), 0));
@@ -620,20 +650,27 @@ async fn flush(a: &Active, st: &DavState) -> Result<(Vec<String>, usize), Error>
     let mut problems = Vec::new();
     let total = queued.len();
     for op in queued {
+        crate::ops::making(&a.db, &op)?;
         let result = async {
             let at = |path: &str| base.join(path).map_err(|_| Error::Rejected("Alamat server tidak valid".into()));
             if op.kind == "contact_delete" {
-                erase(&dav, &at(op.payload["id"].as_str().unwrap_or_default())?, VCARD, &[]).await?;
+                let id = op.payload["id"].as_str().unwrap_or_default();
+                // Dihapus sebelum jelas apakah pembuatannya sampai.
+                let path = if op.payload["made"].is_object() { new_contact(a, id)?.1 } else { id.to_string() };
+                erase(&dav, &at(&path)?, VCARD, &[]).await?;
                 return Ok(None);
             }
             let saved = save_contact(a, &dav, &base, &op.payload).await?;
             // Yang digabung baru dihapus setelah kontak utamanya tersimpan.
-            for other in op.payload["alsoDelete"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
-                erase(&dav, &at(other)?, VCARD, &[]).await?;
+            let others: Vec<Url> = op.payload["alsoDelete"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).map(at).collect::<Result<_, _>>()?;
+            let saved = if others.is_empty() { saved } else { (saved.0.clone(), gather(&dav, &at(&saved.0)?, &others).await?) };
+            for other in &others {
+                erase(&dav, other, VCARD, &[]).await?;
             }
             Ok(Some(saved))
         }
         .await;
+        crate::ops::made(&a.db, &op, &result)?;
         match result {
             Ok(saved) => {
                 let mut s = db(a);
@@ -662,7 +699,10 @@ async fn flush(a: &Active, st: &DavState) -> Result<(Vec<String>, usize), Error>
                         s.set_op_payload(op.id, &p)?;
                         continue;
                     }
-                    s.upsert_contacts(&[c])?;
+                    // Dihapus selama pengiriman: hapusannya sudah antre.
+                    if s.ops()?.iter().any(|o| o.id == op.id) {
+                        s.upsert_contacts(&[c])?;
+                    }
                 }
                 s.delete_op(op.id)?;
             }

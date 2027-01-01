@@ -4,7 +4,7 @@ use crate::sanitize::{cid_key, image_mime_ok};
 use ammonia::{Builder, UrlRelative};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, SecondsFormat, Utc};
-use mail_parser::{Encoding, Message, MessageParser, MessagePart, MimeHeaders, PartType, parsers::MessageStream};
+use mail_parser::{Encoding, Message, MessagePart, MimeHeaders, PartType, parsers::MessageStream};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -323,7 +323,7 @@ fn plain_to_html(text: &str) -> String {
 /// Mengurai email menjadi catatan. None = bukan catatan.
 pub fn parse_message(raw: &[u8], id: &str, with_data: bool) -> Option<Note> {
     use sha2::{Digest, Sha256};
-    let msg = MessageParser::default().parse(raw)?;
+    let msg = crate::mime::parse(raw)?;
     if !raw_header(&msg, "X-Uniform-Type-Identifier")?.eq_ignore_ascii_case(NOTE_TYPE) {
         return None;
     }
@@ -704,6 +704,7 @@ pub fn build_message(input: &NoteInput, uid: &str, created: &str, now: &str, fro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mail_parser::MessageParser;
 
     const CREATED: &str = "2026-12-01T08:00:00Z";
     const NOW: &str = "2026-12-20T10:11:12Z";

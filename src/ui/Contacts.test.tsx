@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { cleanup, act, fireEvent, render, screen } from "@testing-library/react";
 import type { Backend, Contact } from "../data/backend";
 import { Contacts } from "./Contacts";
+import { MergeContacts } from "./MergeContacts";
+
+const tauri = vi.hoisted(() => ({ value: false, invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke, isTauri: () => tauri.value }));
 
 const kontak: Contact[] = [
   { id: "k1", name: "Budi Santoso", emails: [{ value: "budi@contoh.test", label: "work" }], phones: [{ value: "+62 812 0000 0001" }], organization: "PT Contoh" },
@@ -121,6 +125,46 @@ describe("Contacts", () => {
     expect(created).toHaveBeenCalled();
     expect(klik).toHaveBeenCalled();
     klik.mockRestore();
+  });
+
+  it("ekspor vCard di aplikasi disimpan ke Unduhan dan lokasinya ditampilkan", async () => {
+    tauri.value = true;
+    tauri.invoke.mockResolvedValue("/Unduhan/kontak.vcf");
+    try {
+      setup({ exportVcf: vi.fn(async () => "BEGIN:VCARD\r\nFN:Zoë\r\nEND:VCARD\r\n") });
+      await screen.findByText("Budi Santoso");
+      fireEvent.click(screen.getByRole("button", { name: "Ekspor vCard" }));
+      expect(await screen.findByText("1 kontak diekspor. Disimpan di /Unduhan/kontak.vcf")).toBeTruthy();
+      const [cmd, args] = tauri.invoke.mock.calls[0] as unknown as [string, { name: string; dataBase64: string }];
+      expect([cmd, args.name]).toEqual(["save_file", "kontak.vcf"]);
+      expect(new TextDecoder().decode(Uint8Array.from(atob(args.dataBase64), (c) => c.charCodeAt(0)))).toContain("FN:Zoë");
+    } finally {
+      tauri.value = false;
+    }
+  });
+
+  it("Exchange: impor dan gabung disembunyikan, ekspor tetap ada", async () => {
+    setup({ server: "ews:https://mail.contoh.test" });
+    await screen.findByText("Budi Santoso");
+    expect(screen.getByRole("button", { name: "Ekspor vCard" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Impor vCard" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Gabungkan duplikat/ })).toBeNull();
+  });
+
+  it("gabung: pilihan kelompok pertama tidak terbawa ke kelompok berikutnya", async () => {
+    const orang = (id: string, name: string): Contact => ({ id, name, emails: [], phones: [], organization: "" });
+    const mergeContacts = vi.fn(async () => orang("a2", "Ani"));
+    const backend = { mergeContacts } as unknown as Backend;
+    const [a, b] = [[orang("a1", "Ani"), orang("a2", "Ani")], [orang("b1", "Budi"), orang("b2", "Budi")]];
+    const view = render(<MergeContacts backend={backend} groups={[a, b]} onClose={() => {}} onMerged={() => {}} />);
+    fireEvent.click(screen.getAllByRole("radio")[1]);
+    fireEvent.click(screen.getAllByRole("button", { name: "Gabungkan" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Ya, gabungkan" }));
+    await vi.waitFor(() => expect(mergeContacts).toHaveBeenCalledWith("a2", ["a1"]));
+    view.rerender(<MergeContacts backend={backend} groups={[b]} onClose={() => {}} onMerged={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Gabungkan" }));
+    fireEvent.click(screen.getByRole("button", { name: "Ya, gabungkan" }));
+    await vi.waitFor(() => expect(mergeContacts).toHaveBeenLastCalledWith("b1", ["b2"]));
   });
 
   it("tab Grup memuat grup dan tombol Grup baru", async () => {

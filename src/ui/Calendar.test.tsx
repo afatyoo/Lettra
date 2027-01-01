@@ -302,6 +302,93 @@ describe("Calendar", () => {
     expect((screen.getByLabelText("Jam mulai") as HTMLInputElement).value).toMatch(/:00$/);
   });
 
+  describe("acara beberapa hari dan isian waktu", () => {
+    const isi = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    const nilai = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value;
+    const baru = async (b: Backend) => {
+      await waitFor(() => expect(b.calendars).toHaveBeenCalled());
+      fireEvent.click(await screen.findByRole("button", { name: /Acara baru/i }));
+      isi("Judul", "Cuti");
+      isi("Mulai", "2027-03-10");
+      isi("Jam mulai", "09:00");
+      isi("Selesai", "2027-03-10");
+      isi("Jam selesai", "10:30");
+    };
+    const simpan = async (b: Backend) => {
+      fireEvent.click(screen.getByRole("button", { name: "Simpan" }));
+      await waitFor(() => expect(b.saveEvent).toHaveBeenCalled());
+      return (b.saveEvent as ReturnType<typeof vi.fn>).mock.calls[0][0] as EventInput;
+    };
+
+    it("tampil di setiap hari yang dilewati, juga di agenda", async () => {
+      const n = new Date();
+      const d = (tgl: number) => new Date(n.getFullYear(), n.getMonth(), tgl);
+      setup([{ ...occurrence("Cuti", d(10), 0), allDay: true, endUtc: d(13).toISOString() }]);
+      await screen.findAllByText("Cuti");
+      const hari = [...document.querySelectorAll(".cal-cell:not(.luar)")];
+      expect(hari.filter((x) => x.querySelector(".cal-chip")).map((x) => x.querySelector(".cal-date")!.textContent)).toEqual(["10", "11", "12"]);
+      fireEvent.click(hari[10]);
+      expect(document.querySelector(".cal-agenda-day")!.textContent).toContain("Cuti");
+    });
+
+    it("sepanjang hari: hari selesai ikut dihitung", async () => {
+      const b = setup();
+      await baru(b);
+      fireEvent.click(screen.getByLabelText("Semua hari"));
+      expect(nilai("Selesai")).toBe("2027-03-10");
+      isi("Selesai", "2027-03-12");
+      expect(await simpan(b)).toMatchObject({ start: "2027-03-10T00:00:00", duration: "P3D" });
+    });
+
+    it("sepanjang hari yang sudah ada: tampil sampai hari terakhir dan tidak berubah saat disimpan", async () => {
+      const ev = { id: "ev-Libur", calendarId: "cal1", title: "Libur", description: "", location: "", start: "2027-03-10T00:00:00", timeZone: null, duration: "P3D", allDay: true, rules: [], excluded: [], overrides: null } as CalendarEvent;
+      const b = setup([occurrence("Libur", new Date(), 0)], { getEvent: vi.fn(async () => ev) });
+      fireEvent.click((await screen.findAllByText("Libur"))[0]);
+      fireEvent.click(screen.getByRole("button", { name: "Ubah" }));
+      await screen.findByRole("dialog", { name: "Ubah acara" });
+      expect(nilai("Selesai")).toBe("2027-03-12");
+      expect(await simpan(b)).toMatchObject({ duration: "P3D", timeChanged: false });
+    });
+
+    it("semua hari dinyalakan lalu dimatikan: jam kembali", async () => {
+      const b = setup();
+      await baru(b);
+      fireEvent.click(screen.getByLabelText("Semua hari"));
+      fireEvent.click(screen.getByLabelText("Semua hari"));
+      expect(await simpan(b)).toMatchObject({ start: "2027-03-10T09:00:00", duration: "PT1H30M" });
+    });
+
+    it("memindah mulai mempertahankan lama acara, juga saat tanggal sempat kosong", async () => {
+      const b = setup();
+      await baru(b);
+      isi("Jam mulai", "23:00");
+      expect([nilai("Selesai"), nilai("Jam selesai")]).toEqual(["2027-03-11", "00:30"]);
+      isi("Mulai", "");
+      isi("Mulai", "2027-04-01");
+      expect(nilai("Selesai")).toBe("2027-04-02");
+      expect(await simpan(b)).toMatchObject({ start: "2027-04-01T23:00:00", duration: "PT1H30M" });
+    });
+
+    it("isian yang sudah diubah tidak dibuang tanpa bertanya", async () => {
+      const b = setup();
+      await baru(b);
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.getByRole("alertdialog", { name: "Buang perubahan acara ini?" })).toBeTruthy();
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(nilai("Judul")).toBe("Cuti");
+      fireEvent.click(document.querySelector(".overlay")!);
+      fireEvent.click(screen.getByRole("button", { name: "Buang" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+  });
+
+  it("Exchange: impor .ics disembunyikan, acara baru tetap ada", async () => {
+    setup([], { server: "ews:https://mail.contoh.test" });
+    expect(await screen.findByRole("button", { name: /Acara baru/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Impor .ics" })).toBeNull();
+  });
+
   it("Esc menutup form", async () => {
     setup();
     fireEvent.click(await screen.findByRole("button", { name: /Acara baru/i }));
@@ -395,7 +482,13 @@ describe("Calendar", () => {
     it("menandai deskripsi dan zona yang diubah", async () => {
       const b = await buka(seri({ description: "Lama", descriptionLoaded: true }));
       fireEvent.change(screen.getByLabelText("Deskripsi"), { target: { value: "Baru" } });
-      expect(await simpan(b)).toMatchObject({ description: "Baru", descriptionChanged: true, descriptionLoaded: true, timeZoneChanged: false });
+      expect(await simpan(b)).toMatchObject({ description: "Baru", descriptionChanged: true, descriptionLoaded: true, timeZoneChanged: false, titleChanged: false, calendarChanged: false });
+    });
+
+    it("acara seharian yang diberi jam ikut membawa zonanya", async () => {
+      const b = await buka(seri({ allDay: true, timeZone: null, start: "2026-01-30T00:00:00", duration: "P1D" }));
+      fireEvent.click(screen.getByLabelText("Semua hari"));
+      expect(await simpan(b)).toMatchObject({ allDay: false, timeZoneChanged: true });
     });
 
     it("deskripsi yang belum dimuat tidak bisa diubah dan tidak ditandai", async () => {
@@ -517,7 +610,7 @@ describe("Calendar", () => {
       fireEvent.change(screen.getByLabelText("Jam mulai"), { target: { value: "09:15" } });
       klik("Simpan");
       await waitFor(() => expect(b.saveEvent).toHaveBeenCalledTimes(1));
-      expect((b.saveEvent as ReturnType<typeof vi.fn>).mock.calls[0][0]).toMatchObject({ id: `${o.eventId}#2027-01-06T09:00:00`, start: "2027-01-06T09:15:00", duration: "PT15M", repeat: "none" });
+      expect((b.saveEvent as ReturnType<typeof vi.fn>).mock.calls[0][0]).toMatchObject({ id: `${o.eventId}#2027-01-06T09:00:00`, start: "2027-01-06T09:15:00", duration: "PT30M", repeat: "none" });
     });
 
     it("mengubah seluruh seri tetap memakai awal seri", async () => {

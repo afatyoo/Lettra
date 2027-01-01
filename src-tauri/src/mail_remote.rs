@@ -2,30 +2,12 @@
 //! supaya bisa diuji langsung ke server.
 use crate::jmap::{self, Session};
 use crate::{bulk, folders, vacation, vacation::Vacation};
-use serde_json::{json, Value};
-
-/// Kumpulkan id email yang cocok dengan filter, halaman demi halaman.
-pub async fn folder_ids(s: &Session, filter: Value) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
-    loop {
-        let r = s
-            .call("Email/query", json!({ "filter": filter, "position": out.len(), "limit": bulk::CHUNK }))
-            .await
-            .map_err(|e| e.to_string())?;
-        let page: Vec<String> = r["ids"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
-        let got = page.len();
-        out.extend(page);
-        if got < bulk::CHUNK {
-            break;
-        }
-    }
-    Ok(out)
-}
+use serde_json::json;
 
 /// Tandai semua email belum dibaca di satu folder, kecuali `skip`. Mengembalikan jumlah yang diterima server.
 pub async fn mark_folder_read(s: &Session, mailbox: &str, skip: &std::collections::HashSet<String>) -> Result<u32, String> {
     let filter = json!({ "operator": "AND", "conditions": [{ "inMailbox": mailbox }, { "notKeyword": "$seen" }] });
-    let mut ids = folder_ids(s, filter).await?;
+    let mut ids = crate::sync::query_ids(s, filter).await?;
     ids.retain(|id| !skip.contains(id));
     let mut total = 0u32;
     for chunk in bulk::chunk_ids(&ids, bulk::CHUNK) {
@@ -39,15 +21,18 @@ pub async fn mark_folder_read(s: &Session, mailbox: &str, skip: &std::collection
     Ok(total)
 }
 
-/// Hapus permanen semua email di satu folder. Pemanggil yang memastikan foldernya Sampah atau Junk.
+/// Hapus permanen semua email di satu folder. Yang juga ada di folder lain hanya dikeluarkan dari folder ini.
+/// Pemanggil yang memastikan foldernya Sampah atau Junk.
 pub async fn empty_folder(s: &Session, mailbox: &str) -> Result<u32, String> {
-    let ids = folder_ids(s, json!({ "inMailbox": mailbox })).await?;
-    let mut total = 0u32;
+    let ids = crate::sync::query_ids(s, json!({ "inMailbox": mailbox })).await?;
+    let mut total = 0;
     for chunk in bulk::chunk_ids(&ids, bulk::CHUNK) {
-        let r = s.call("Email/set", json!({ "destroy": chunk })).await.map_err(|e| e.to_string())?;
-        total += r["destroyed"].as_array().map(|a| a.len()).unwrap_or(0) as u32;
+        let r = s.call("Email/get", json!({ "ids": chunk, "properties": ["id", "mailboxIds"] })).await?;
+        let Some(args) = crate::pim_folder::delete_args(&r["list"], mailbox) else { continue };
+        let r = s.call("Email/set", args).await?;
+        total += r["destroyed"].as_array().map_or(0, Vec::len) + r["updated"].as_object().map_or(0, |m| m.len());
     }
-    Ok(total)
+    Ok(total as u32)
 }
 
 pub async fn folder_create(s: &Session, name: &str) -> Result<String, String> {

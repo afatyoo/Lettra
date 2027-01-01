@@ -154,9 +154,9 @@ fn notifikasi_melewati_folder_tersembunyi() {
 
 // ---------- HTTP tiruan untuk JMAP dan EWS ----------
 
-type Log = Arc<Mutex<Vec<String>>>;
+pub(crate) type Log = Arc<Mutex<Vec<String>>>;
 
-async fn http(reply: impl Fn(&str, &str) -> (u16, String) + Send + Sync + 'static) -> (String, Log) {
+pub(crate) async fn http(reply: impl Fn(&str, &str) -> (u16, String) + Send + Sync + 'static) -> (String, Log) {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
     let log: Log = Default::default();
@@ -181,7 +181,10 @@ async fn http(reply: impl Fn(&str, &str) -> (u16, String) + Send + Sync + 'stati
                 let mut body = vec![0; len];
                 s.read_exact(&mut body).await.unwrap();
                 let body = String::from_utf8_lossy(&body).to_string();
-                let path = first.split(' ').nth(1).unwrap_or("").to_string();
+                let mut path = first.split(' ').nth(1).unwrap_or("").to_string();
+                if first.starts_with("DELETE") {
+                    path = format!("DELETE {path}");
+                }
                 log.lock().unwrap().push(format!("{path} {body}"));
                 let (code, out) = reply(&path, &body);
                 let head = format!("HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", out.len());
@@ -193,7 +196,7 @@ async fn http(reply: impl Fn(&str, &str) -> (u16, String) + Send + Sync + 'stati
 }
 
 /// Server JMAP tiruan; `method` menjawab satu panggilan.
-async fn jmap(method: impl Fn(&str, &Value) -> Value + Send + Sync + 'static) -> (Session, Log) {
+pub(crate) async fn jmap(method: impl Fn(&str, &Value) -> Value + Send + Sync + 'static) -> (Session, Log) {
     let (base, log) = http(move |path, body| {
         if path == "/.well-known/jmap" {
             let s = json!({
@@ -310,7 +313,7 @@ async fn jmap_hapus_melaporkan_penolakan() {
 
 // ---------- EWS ----------
 
-async fn exchange(reply: impl Fn(&str) -> String + Send + Sync + 'static) -> (Ews, Log) {
+pub(crate) async fn exchange(reply: impl Fn(&str) -> String + Send + Sync + 'static) -> (Ews, Log) {
     let (base, log) = http(move |_, body| (200, reply(body))).await;
     let server = crate::mailconf::ServerConf { host: "127.0.0.1".into(), port: 1, security: crate::mailconf::Security::None, username: "u".into(), pinned_cert: None };
     let conf = crate::mailconf::MailConf { protocol: crate::mailconf::Protocol::Ews, incoming: server.clone(), smtp: server, pop_delete: false, ews_url: Some(base) };

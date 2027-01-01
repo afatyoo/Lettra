@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractCidImages, fileSizeLabel, mentionsAttachment } from "./composeHelpers";
+import { extractCidImages, fileSizeLabel, linkUrl, mentionsAttachment } from "./composeHelpers";
 
 describe("mentionsAttachment", () => {
   it("mengenali kata lampiran bahasa Indonesia dan Inggris", () => {
@@ -66,5 +66,18 @@ describe("fileSizeLabel", () => {
     expect(fileSizeLabel(512)).toBe("512 B");
     expect(fileSizeLabel(2048)).toBe("2 KB");
     expect(fileSizeLabel(2 * 1048576)).toBe("2.0 MB");
+  });
+});
+
+describe("linkUrl", () => {
+  it("melengkapi domain dan alamat email", () => {
+    expect(linkUrl(" contoh.com ")).toBe("https://contoh.com");
+    expect(linkUrl("www.contoh.co.id:8443/a?b=c#d")).toBe("https://www.contoh.co.id:8443/a?b=c#d");
+    expect(linkUrl("budi@contoh.com")).toBe("mailto:budi@contoh.com");
+    expect(linkUrl("http://192.168.1.1/x")).toBe("http://192.168.1.1/x");
+    expect(linkUrl("mailto:budi@contoh.com")).toBe("mailto:budi@contoh.com");
+  });
+  it("menolak skema lain dan teks biasa", () => {
+    for (const x of ["javascript:alert(1)", "javascript:contoh.com", "data:text/html,x.com", "file:///etc/passwd", "contoh.com:javascript", "halo", "dua kata.com", "1.5", "https://", ""]) expect(linkUrl(x), x).toBeNull();
   });
 });

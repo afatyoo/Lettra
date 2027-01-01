@@ -4,7 +4,7 @@
 
 A desktop email client for macOS, Windows and Linux that talks to the server over [JMAP](https://jmap.io), with IMAP, POP3 and Microsoft Exchange (EWS) accounts as well. Developed and tested against [Stalwart](https://stalw.art).
 
-> **Status: 0.1.3.** Lettra is still young. Exchange support is experimental, and the encryption has not been reviewed by an outside expert. Please report problems in [Issues](https://github.com/afatyoo/Lettra/issues).
+> **Status: 0.1.3**, with 0.2.0-beta.1 for people who turn on **Get beta versions** in Settings > About. Lettra is still young. Exchange support is experimental, and the encryption has not been reviewed by an outside expert. Please report problems in [Issues](https://github.com/afatyoo/Lettra/issues).
 
 ## Download
 
@@ -32,6 +32,7 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 * Compose, reply and forward with formatting, attachments, several drafts at once and reply templates
 * Scheduled send: pick a date and time; Lettra sends the email itself, so it has to be open (an email that is overdue goes out on the next start)
 * OpenPGP and S/MIME: sign, encrypt, decrypt and check signatures on every account type, with your own keys and the keys of your contacts kept on this computer
+* Optional lookup of recipients' OpenPGP keys at their email domain (Web Key Directory), off by default
 * Star, labels, mark as read or unread, archive, spam, move, delete
 * Folders: create, rename, delete, mark all as read, empty Trash and Junk
 * Filter rules and block sender on every account type: on the server through JMAP Sieve or ManageSieve (IMAP), otherwise run by Lettra while it is open
@@ -55,7 +56,7 @@ For the full feature set you need a JMAP server with OAuth, see [docs/server-set
 
 ## Not done yet
 
-The installers are not signed or notarized yet, so the system warns on first launch. JMAP servers get the full feature set. IMAP and POP3 accounts (with SMTP on port 465 or 587) cover mail, tasks and notes (POP3 keeps tasks and notes on this computer only). Filter rules on Exchange, POP3, and IMAP servers without ManageSieve only work while Lettra is open, and those IMAP servers and POP3 have no vacation reply. IMAP accounts get contacts and calendars over CardDAV and CalDAV, and meeting invitations can be answered from the email. On Exchange accounts Lettra labels stay on the device. Encrypted email does not hide the subject, and Lettra does not look up keys on the internet or check online whether a certificate was revoked. Microsoft 365 needs modern sign-in and is not supported. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
+The installers are not signed or notarized yet, so the system warns on first launch. JMAP servers get the full feature set. IMAP and POP3 accounts (with SMTP on port 465 or 587) cover mail, tasks and notes (POP3 keeps tasks and notes on this computer only). Filter rules on Exchange, POP3, and IMAP servers without ManageSieve only work while Lettra is open, and those IMAP servers and POP3 have no vacation reply. IMAP accounts get contacts and calendars over CardDAV and CalDAV, and meeting invitations can be answered from the email. On Exchange accounts Lettra labels stay on the device. Encrypted email does not hide the subject. Keys are only looked up online if you turn that on, and only at the recipient's email domain. Lettra does not check online whether a certificate was revoked. Microsoft 365 needs modern sign-in and is not supported. The flows in the application window have not been fully tested, especially on Windows. Details are in [docs/temuan-rencana-1.md](docs/temuan-rencana-1.md) (in Indonesian).
 
 Privacy: [docs/privacy.md](docs/privacy.md). Reporting a vulnerability: [SECURITY.md](SECURITY.md). Changes per version: [CHANGELOG.md](CHANGELOG.md).
 

@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IconCalendar, IconChevronLeft, IconChevronRight, IconClock, IconFileImport, IconMapPin, IconPlus, IconTrash, IconUsers } from "@tabler/icons-react";
 import type { Backend, Calendar as Kalender, CalendarEvent, EventInput, Occurrence } from "../data/backend";
 import {
-  dayRangeUtc, formatMonthTitle, isSameDay, minutesToDuration, monthGrid, monthRangeUtc, toDateInput, toTimeInput, weekDays, weekRangeUtc, WEEKDAYS,
+  dayRangeUtc, daysOf, formatMonthTitle, isSameDay, minutesToDuration, monthGrid, monthRangeUtc, toDateInput, toTimeInput, weekDays, weekRangeUtc, WEEKDAYS,
 } from "./calendarGrid";
 import { addDuration, countEditable, dateMoveBlocked, CUSTOM, customText, repeatChoice, repeatCountText, repeatInput, seriesOf, type Series } from "./repeat";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { WeekView } from "./WeekView";
 import { STATUS_TEXT } from "./Invitation";
 import { locale, t } from "../i18n";
@@ -50,8 +51,11 @@ type FormState = {
   allDay: boolean;
   startDate: string;
   startTime: string;
+  /** Hari terakhir, termasuk hari itu. Di server, akhir acara sepanjang hari adalah hari sesudahnya. */
   endDate: string;
   endTime: string;
+  /** Awal terakhir yang utuh, selama isian mulai sedang diketik. */
+  startWas?: string;
   location: string;
   description: string;
   repeat: string;
@@ -71,7 +75,7 @@ type FormState = {
   /** Seluruh seri di Exchange, dibuka lewat salah satu kejadiannya: tanpa jam, tanggal, dan peserta. */
   wholeSeries: boolean;
   /** Isi asli saat form dibuka; null untuk acara baru. `loaded` null: cache lama, tidak diketahui. */
-  original: { title: string; description: string; location: string; timeZone: string; loaded: boolean | null; alert: string; attendees: { email: string; optional: boolean }[] | null; attendeesMissing: boolean; when: string } | null;
+  original: { title: string; description: string; location: string; timeZone: string; floatingDay: boolean; calendarId: string; loaded: boolean | null; alert: string; attendees: { email: string; optional: boolean }[] | null; attendeesMissing: boolean; when: string } | null;
 };
 
 const REPEAT_OPTIONS: { value: string; text: string }[] = [
@@ -107,13 +111,25 @@ function jam(occurrence: Occurrence): string {
   return hhmm(new Date(occurrence.startUtc));
 }
 
+/** Jam acara pada satu hari. Bila mulai atau selesainya di hari lain, tanggalnya ikut ditulis. */
+function jamHari(o: Occurrence, day: Date): string {
+  const sisi = (d: Date, sama: boolean) => (sama ? hhmm(d) : `${d.toLocaleDateString(locale(), { day: "numeric", month: "short" })} ${hhmm(d)}`);
+  const mulai = new Date(o.startUtc);
+  const selesai = new Date(o.endUtc);
+  return `${sisi(mulai, isSameDay(mulai, day))}–${sisi(selesai, isSameDay(new Date(selesai.getTime() - 1), day) || isSameDay(selesai, day))}`;
+}
+
 function rentangTeks(occurrence: Occurrence): string {
   const mulai = new Date(occurrence.startUtc);
   const selesai = new Date(occurrence.endUtc);
   const tanggal = mulai.toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long", year: "numeric" });
-  if (occurrence.allDay) return t("{tanggal} · sepanjang hari", { tanggal });
   const akhir = hhmm(selesai);
-  return `${tanggal} · ${jam(occurrence)}–${akhir}`;
+  // Akhir eksklusif: tengah malam masih milik hari sebelumnya.
+  const hariAkhir = new Date(Math.max(mulai.getTime(), selesai.getTime() - 1));
+  const sama = isSameDay(mulai, hariAkhir);
+  const tanggalAkhir = (occurrence.allDay ? hariAkhir : selesai).toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  if (occurrence.allDay) return t("{tanggal} · sepanjang hari", { tanggal: sama ? tanggal : `${tanggal} – ${tanggalAkhir}` });
+  return sama ? `${tanggal} · ${jam(occurrence)}–${akhir}` : `${tanggal} ${jam(occurrence)} – ${tanggalAkhir} ${akhir}`;
 }
 
 function bacaView(): View {
@@ -137,7 +153,6 @@ function alertValue(ev: CalendarEvent | null): string {
   return String(Math.round(-first.offsetSeconds / 60));
 }
 
-/** Waktu mulai isian. Detik asli dipertahankan bila mulai tidak diubah. */
 /** Kapan acara berlangsung, untuk tahu apakah peserta perlu diberi tahu. */
 function whenOf(f: Pick<FormState, "allDay" | "startDate" | "startTime" | "endDate" | "endTime" | "timeZone" | "repeat" | "repeatCount">): string {
   const time = f.allDay ? [] : [f.startTime, f.endTime, f.timeZone.trim()];
@@ -149,6 +164,35 @@ function tellsPeople(f: FormState): boolean {
   return !!f.original && f.own && f.attendees.trim() !== "" && (whenOf(f) !== f.original.when || f.location !== f.original.location);
 }
 
+/** Waktu dinding sebagai angka, tanpa zona supaya tidak terpengaruh DST. NaN bila isian belum utuh. */
+const dinding = (date: string, time: string) => Date.parse(`${date}T${time}:00Z`);
+const dariDinding = (ms: number) => { const s = new Date(ms).toISOString(); return { date: s.slice(0, 10), time: s.slice(11, 16) }; };
+const HARI = 86400000;
+
+/** Awal dipindah: akhir ikut bergeser supaya lama acara tetap. */
+function geserMulai(f: FormState, next: { startDate?: string; startTime?: string }): FormState {
+  const out = { ...f, ...next };
+  const was = f.startWas ?? `${f.startDate}T${f.startTime}`;
+  const start = dinding(out.startDate, out.startTime);
+  const end = dinding(f.endDate, f.endTime) + start - Date.parse(`${was}:00Z`);
+  // Tahun yang sedang diketik bisa di luar jangkauan tanggal biasa.
+  if (!Number.isFinite(end) || end < Date.parse("0001-01-01") || end >= Date.parse("+010000-01-01")) return { ...out, startWas: was };
+  const to = dariDinding(end);
+  return { ...out, endDate: to.date, endTime: to.time, startWas: undefined };
+}
+
+/** Semua hari dinyalakan atau dimatikan. Jam tetap diingat supaya bisa kembali. */
+function gantiSeharian(f: FormState, allDay: boolean): FormState {
+  const start = dinding(f.startDate, f.startTime);
+  const end = dinding(f.endDate, f.endTime);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return { ...f, allDay };
+  if (allDay) return { ...f, allDay, endDate: f.endTime === "00:00" && end > start ? dariDinding(end - HARI).date : f.endDate };
+  if (end > start) return { ...f, allDay };
+  const to = dariDinding(start + 3600000);
+  return { ...f, allDay, endDate: to.date, endTime: to.time };
+}
+
+/** Waktu mulai isian. Detik asli dipertahankan bila mulai tidak diubah. */
 function mulaiForm(form: FormState): string {
   const menit = `${form.startDate}T${form.allDay ? "00:00" : form.startTime}`;
   return form.series?.start.slice(0, 16) === menit ? form.series.start : `${menit}:00`;
@@ -203,6 +247,9 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  /** Menunggu kepastian sebelum isian yang sudah diubah dibuang. */
+  const [buang, setBuang] = useState(false);
+  const isianAwal = useRef("");
   /** Menunggu pilihan: kejadian ini saja, atau seluruh seri. */
   const [choose, setChoose] = useState<"edit" | "delete" | null>(null);
   /** Yang dihapus hanya kejadian yang dibuka. */
@@ -248,17 +295,27 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
       .catch(() => {});
   }, [backend, form !== null]);
 
+  // Isi form saat dibuka, untuk tahu apakah ada yang diubah.
+  useEffect(() => { if (form) isianAwal.current = JSON.stringify(form); }, [form !== null]);
+
+  function tutupForm() {
+    if (JSON.stringify(form) !== isianAwal.current) { setBuang(true); return; }
+    setForm(null);
+    setError("");
+  }
+
   // Esc menutup dialog yang terbuka tanpa diteruskan ke penangan global.
   useEffect(() => {
     if (!detail && !form) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      // Selama bertanya, Esc milik dialog pertanyaannya.
+      if (e.key !== "Escape" || buang) return;
       e.stopPropagation();
-      if (form) setForm(null); else setDetail(null);
+      if (form) tutupForm(); else setDetail(null);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [detail, form]);
+  }, [detail, form, buang]);
 
   // Rincian lengkap (peserta) untuk dialog detail.
   useEffect(() => {
@@ -275,13 +332,14 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
   const perHari = useMemo(() => {
     const map = new Map<string, Occurrence[]>();
     for (const occurrence of events) {
-      const key = toDateInput(new Date(occurrence.startUtc));
-      const list = map.get(key) ?? [];
-      list.push(occurrence);
-      map.set(key, list);
+      for (const key of daysOf(occurrence.startUtc, occurrence.endUtc, range)) {
+        const list = map.get(key) ?? [];
+        list.push(occurrence);
+        map.set(key, list);
+      }
     }
     return map;
-  }, [events]);
+  }, [events, range]);
 
   const hariKey = toDateInput(selected);
   const hariIni = perHari.get(hariKey) ?? [];
@@ -315,6 +373,8 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
     pilihTanggal(new Date(selected.getFullYear(), selected.getMonth(), selected.getDate() + langkah * hari));
   }
 
+  // Impor .ics belum tersedia untuk Exchange.
+  const bisaImpor = !readOnly && !backend.server?.startsWith("ews:");
   const unit = view === "month" ? t("Bulan") : view === "week" ? t("Minggu") : t("Hari");
   const days = view === "week" ? weekDays(selected) : [new Date(selected.getFullYear(), selected.getMonth(), selected.getDate())];
   const judul = view === "month" ? formatMonthTitle(cursor)
@@ -398,11 +458,12 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
     const people = (ev.participants ?? []).filter((p) => p.role !== "owner");
     // Exchange: peserta yang belum dimuat tidak boleh diubah, supaya yang ada tidak tertimpa.
     const own = ev.attendeesLoaded !== false && (!ev.organizerEmail || ev.organizerEmail.toLowerCase() === backend.account.toLowerCase());
+    const allDay = ev.allDay ?? occurrence.allDay;
     const when = {
-      allDay: ev.allDay ?? occurrence.allDay,
+      allDay,
       startDate: start.slice(0, 10),
       startTime: start.slice(11, 16),
-      endDate: end.slice(0, 10),
+      endDate: allDay && end > start && end.slice(11, 16) === "00:00" ? dariDinding(Date.parse(`${end}Z`) - HARI).date : end.slice(0, 10),
       endTime: end.slice(11, 16),
       timeZone,
       repeat: repeatChoice(series),
@@ -424,7 +485,7 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
       series,
       seriesPart: ev.seriesPart ?? false,
       wholeSeries: whole,
-      original: { title: ev.title ?? occurrence.title, description: ev.description ?? "", location: ev.location ?? "", timeZone, loaded: ev.descriptionLoaded ?? null, alert: alertValue(ev), attendees: own ? people.map((p) => ({ email: p.email, optional: p.role === "optional" })) : null, attendeesMissing: ev.attendeesLoaded === false, when: whenOf(when) },
+      original: { title: ev.title ?? occurrence.title, description: ev.description ?? "", location: ev.location ?? "", timeZone, floatingDay: allDay && !ev.timeZone, calendarId: occurrence.calendarId, loaded: ev.descriptionLoaded ?? null, alert: alertValue(ev), attendees: own ? people.map((p) => ({ email: p.email, optional: p.role === "optional" })) : null, attendeesMissing: ev.attendeesLoaded === false, when: whenOf(when) },
     });
     setDetail(null);
     setError("");
@@ -432,11 +493,9 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
 
   async function simpan() {
     if (!form) return;
-    const jamMulai = form.allDay ? "00:00" : form.startTime;
-    const jamSelesai = form.allDay ? "00:00" : form.endTime;
     // Selisih waktu dinding: dihitung tanpa zona supaya durasi tidak berubah karena DST komputer.
-    const mulai = new Date(`${form.startDate}T${jamMulai}:00Z`).getTime();
-    const selesai = new Date(`${form.endDate}T${jamSelesai}:00Z`).getTime();
+    const mulai = dinding(form.startDate, form.allDay ? "00:00" : form.startTime);
+    const selesai = form.allDay ? dinding(form.endDate, "00:00") + HARI : dinding(form.endDate, form.endTime);
     if (!Number.isFinite(mulai) || !Number.isFinite(selesai)) {
       setError(t("Tanggal atau waktu tidak valid"));
       return;
@@ -463,10 +522,13 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
       ...(form.original && {
         descriptionChanged: form.description !== form.original.description,
         locationChanged: form.location !== form.original.location,
-        ...(form.wholeSeries && { wholeSeries: true, titleChanged: form.title.trim() !== form.original.title.trim() }),
+        ...(form.wholeSeries && { wholeSeries: true }),
+        titleChanged: form.title.trim() !== form.original.title.trim(),
+        calendarChanged: form.calendarId !== form.original.calendarId,
         timeChanged: whenOf(form) !== form.original.when,
         descriptionLoaded: form.original.loaded === true,
-        timeZoneChanged: form.timeZone.trim() !== form.original.timeZone,
+        // Acara seharian tanpa zona yang diberi jam butuh zona.
+        timeZoneChanged: form.timeZone.trim() !== form.original.timeZone || (form.original.floatingDay && !form.allDay),
         alertChanged: form.alert !== form.original.alert,
         ...(form.original.attendees && { attendeesBefore: form.original.attendees }),
       }),
@@ -565,10 +627,10 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
             ))}
           </div>
           <button className={`btn-line cal-task-filter ${showTasks ? "on" : ""}`} aria-pressed={showTasks} title={t("Tampilkan tugas")} onClick={() => setShowTasks(!showTasks)}>{t("Tugas")}</button>
-          {!readOnly && <><button className="icon-btn" aria-label={t("Impor .ics")} title={t("Impor .ics")} disabled={busy} onClick={() => fileRef.current?.click()}><IconFileImport size={17} /></button>
+          {bisaImpor && <><button className="icon-btn" aria-label={t("Impor .ics")} title={t("Impor .ics")} disabled={busy} onClick={() => fileRef.current?.click()}><IconFileImport size={17} /></button>
           <input ref={fileRef} type="file" accept=".ics,text/calendar" hidden data-testid="ics-input"
-            onChange={(e) => { const f = e.target.files?.[0]; if (f) void impor(f); }} />
-          <button className="btn-dark" onClick={() => { setForm(formBaru()); setError(""); }}><IconPlus size={15} /> {" "}{t("Acara baru")}</button></>}
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) void impor(f); }} /></>}
+          {!readOnly && <button className="btn-dark" onClick={() => { setForm(formBaru()); setError(""); }}><IconPlus size={15} /> {" "}{t("Acara baru")}</button>}
         </div>
         {error && !form && !detail && <p className="error" role="alert">{error}</p>}
         {notice && <p className="note" role="status">{notice}</p>}
@@ -600,7 +662,7 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
                         onClick={(e) => { e.stopPropagation(); bukaDetail(occurrence); }}
                         onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); bukaDetail(occurrence); } }}>
                         <span className="cal-dot" style={{ background: occurrence.color ?? "var(--accent)" }} />
-                        {!occurrence.allDay && <span className="cal-chip-time">{jam(occurrence)}</span>}
+                        {!occurrence.allDay && isSameDay(new Date(occurrence.startUtc), day) && <span className="cal-chip-time">{jam(occurrence)}</span>}
                         <span className="cal-chip-title">{occurrence.title}</span>
                       </span>
                     ))}
@@ -629,7 +691,7 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
             <span className="cal-dot" style={{ background: occurrence.color ?? "var(--accent)" }} />
             <span>
               <b>{occurrence.title}</b>
-              <small>{occurrence.allDay ? t("Sepanjang hari") : `${jam(occurrence)}–${hhmm(new Date(occurrence.endUtc))}`}</small>
+              <small>{occurrence.allDay ? t("Sepanjang hari") : jamHari(occurrence, selected)}</small>
             </span>
           </button>
         ))}
@@ -704,7 +766,7 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
       )}
 
       {form && (
-        <div className="overlay" onClick={() => setForm(null)}>
+        <div className="overlay" onClick={tutupForm}>
           <div className="cal-dialog" role="dialog" aria-modal="true" aria-label={form.id ? t("Ubah acara") : t("Acara baru")} onClick={(e) => e.stopPropagation()}>
             <h3>{form.id ? t("Ubah acara") : t("Acara baru")}</h3>
             <div className="field">
@@ -713,12 +775,7 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
             </div>
             {!form.wholeSeries && <label className="cal-check">
               <input type="checkbox" checked={form.allDay}
-                onChange={(e) => {
-                  const allDay = e.target.checked;
-                  const end = new Date(`${form.startDate}T00:00:00`);
-                  end.setDate(end.getDate() + 1);
-                  setForm({ ...form, allDay, endDate: allDay ? toDateInput(end) : form.endDate, endTime: allDay ? "00:00" : form.endTime });
-                }} />
+                onChange={(e) => setForm(gantiSeharian(form, e.target.checked))} />
               
               {t("Semua hari")}
             </label>}
@@ -730,12 +787,12 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
             {!form.wholeSeries && <><div className="cal-row">
               <div className="field">
                 <label htmlFor="ev-start">{t("Mulai")}</label>
-                <input id="ev-start" type="date" required value={form.startDate} onChange={(e) => setForm({ ...form, startDate: e.target.value, endDate: form.endDate < e.target.value ? e.target.value : form.endDate })} />
+                <input id="ev-start" type="date" required value={form.startDate} onChange={(e) => setForm(geserMulai(form, { startDate: e.target.value }))} />
               </div>
               {!form.allDay && (
                 <div className="field">
                   <label htmlFor="ev-start-time">{t("Jam mulai")}</label>
-                  <input id="ev-start-time" type="time" value={form.startTime} onChange={(e) => setForm({ ...form, startTime: e.target.value })} />
+                  <input id="ev-start-time" type="time" value={form.startTime} onChange={(e) => setForm(geserMulai(form, { startTime: e.target.value }))} />
                 </div>
               )}
             </div>
@@ -831,6 +888,8 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
           </div>
         </div>
       )}
+      {buang && <ConfirmDialog title={t("Buang perubahan acara ini?")} text={t("Isian yang belum disimpan akan hilang.")} action={t("Buang")}
+        run={() => { setForm(null); setError(""); }} onClose={() => setBuang(false)} />}
     </section>
   );
 }

@@ -1,12 +1,23 @@
 //! Perintah untuk layar Pengaturan, jendela tulis, dan tampilan baca.
 use super::ring::{self, KeyInfo, Method};
-use super::{pgp, seal};
+use super::{pgp, seal, wkd};
 use crate::commands::{self, AppState};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 const MAX_FILE: usize = 5 * 1024 * 1024;
+
+/// Draft email terenkripsi disimpan di jendela aplikasi dalam keadaan disegel.
+#[tauri::command(async)]
+pub fn draft_seal(text: String) -> Result<String, String> {
+    ring::global()?.seal_text("draft", &text)
+}
+
+#[tauri::command(async)]
+pub fn draft_open(sealed: String) -> Result<String, String> {
+    ring::global()?.open_text("draft", &sealed)
+}
 
 #[tauri::command(async)]
 pub fn crypt_keys() -> Result<Vec<KeyInfo>, String> {
@@ -88,6 +99,55 @@ pub fn crypt_check(state: State<'_, AppState>, account: Option<String>, identity
     let r = ring::global()?;
     [Method::Pgp, Method::Smime]
         .into_iter()
-        .map(|method| Ok(Choice { method, post_quantum: method == Method::Pgp && seal::post_quantum(r, &whole.join(","), &from)?, can_sign: r.can_sign(method, &from)?, can_encrypt: r.can_encrypt_to(method, &from)?, missing: seal::missing(r, method, &whole.join(","))? }))
+        .map(|method| Ok(Choice { method, post_quantum: method == Method::Pgp && seal::post_quantum(r, &whole.join(","), &from)?, can_sign: r.can_sign(method, &from)?, can_encrypt: r.can_encrypt_self(method, &from)?, missing: seal::missing(r, method, &whole.join(","))? }))
         .collect()
+}
+
+/// Hasil mencari kunci satu penerima di domainnya.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Lookup {
+    email: String,
+    key: Option<KeyInfo>,
+    /// Pernah ada kunci lain untuk alamat ini, jadi pemiliknya mengganti kunci atau ada yang tidak beres.
+    changed: bool,
+    /// Domainnya tidak bisa ditanya. `None` berarti sudah ditanya.
+    problem: Option<String>,
+}
+
+const LOOKUP_MAX: usize = 20;
+const LOOKUP_OFF: &str = "Pencarian kunci di domain penerima belum dinyalakan";
+
+/// Tanya domain tiap penerima. Tidak ada yang disimpan sampai pengguna memilihnya.
+#[tauri::command]
+pub async fn crypt_lookup(state: State<'_, AppState>, account: Option<String>, emails: Vec<String>) -> Result<Vec<Lookup>, String> {
+    use futures_util::StreamExt;
+    if !commands::setting_on(&*commands::owner(&state, account)?, "keyLookup", false) {
+        return Err(LOOKUP_OFF.into());
+    }
+    let r = ring::global()?;
+    futures_util::stream::iter(emails.into_iter().take(LOOKUP_MAX))
+        .map(|email| async move {
+            let email = email.trim().to_ascii_lowercase();
+            let (key, problem) = match wkd::lookup(&email).await {
+                Ok(k) => (k.map(|k| ring::pgp_info(&k, false, chrono::Utc::now())), None),
+                Err(e) => (None, Some(e)),
+            };
+            let changed = match &key {
+                Some(k) => r.had_other(&email, &k.id)?,
+                None => false,
+            };
+            Ok(Lookup { email, key, changed, problem })
+        })
+        .buffered(4)
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .collect()
+}
+
+/// Simpan kunci yang tadi ditemukan. `id` harus sidik jari yang dilihat pengguna.
+#[tauri::command(async)]
+pub fn crypt_lookup_save(email: String, id: String) -> Result<KeyInfo, String> {
+    ring::global()?.add_found(wkd::shown(&email, &id).ok_or("Kunci tidak ditemukan")?)
 }

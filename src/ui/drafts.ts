@@ -8,6 +8,7 @@ export function draftFromMailto(draft: MailtoDraft) {
   return {
     to: draft.to,
     cc: draft.cc,
+    bcc: draft.bcc,
     subject: draft.subject,
     html: escapeHtml(draft.body).replace(/\n/g, "<br>"),
   };

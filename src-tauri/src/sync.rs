@@ -9,6 +9,48 @@ pub type Db = Mutex<Store>;
 const PAGE: usize = 100;
 pub const EMAIL_STATE: &str = "emailState";
 const STATE: &str = EMAIL_STATE;
+/// Semua email sejak tanggal ini ada di cache. Email dari pencarian bisa lebih tua tanpa email di antaranya,
+/// jadi "muat lebih lama" tidak boleh berpatokan pada email tertua.
+const SINCE: &str = "jmap.since";
+
+/// Tanggal yang sama untuk satu folder yang sudah dimuat lebih jauh.
+fn since_key(mailbox: &str) -> String {
+    format!("jmap.since.{mailbox}")
+}
+
+fn first_day() -> String {
+    (chrono::Utc::now() - chrono::Duration::days(30)).format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+/// Cache dari versi lama belum punya catatan: pakai email tertua tiap folder, seperti sebelumnya.
+fn note_range(st: &Store) -> Result<(), String> {
+    if st.meta(SINCE)?.is_some() {
+        return Ok(());
+    }
+    for b in st.mailboxes()? {
+        if let Some(oldest) = st.oldest_in(&b.id)? {
+            st.set_meta(&since_key(&b.id), &oldest)?;
+        }
+    }
+    st.set_meta(SINCE, &first_day())
+}
+
+/// Batas email yang sudah termuat di satu folder.
+fn loaded_since(st: &Store, mailbox: &str) -> Result<Option<String>, String> {
+    note_range(st)?;
+    match st.meta(&since_key(mailbox))? {
+        Some(at) => Ok(Some(at)),
+        None => st.meta(SINCE),
+    }
+}
+
+/// Catat batch lebih lama yang baru dimuat, dan simpan isinya.
+fn keep_older(st: &mut Store, mailbox: &str, emails: &[Email]) -> Result<(), String> {
+    if let Some(oldest) = emails.iter().map(|m| m.received_at.as_str()).min() {
+        st.set_meta(&since_key(mailbox), oldest)?;
+    }
+    crate::ops::from_server(st, emails)
+}
 
 fn db(d: &Db) -> std::sync::MutexGuard<'_, Store> {
     d.lock().unwrap_or_else(|p| p.into_inner())
@@ -29,8 +71,8 @@ fn addresses(v: &Value) -> String {
     v.as_array().into_iter().flatten().map(|a| {
         let email = text(&a["email"]);
         match a["name"].as_str().filter(|n| !n.is_empty()) {
-            // Koma di nama dibuang supaya daftar alamat tetap bisa dipisah.
-            Some(n) => format!("{} <{email}>", n.replace([',', '<', '>'], " ")),
+            // Koma dan titik koma di nama dibuang supaya daftar alamat tetap bisa dipisah.
+            Some(n) => format!("{} <{email}>", n.replace([',', ';', '<', '>'], " ")),
             None => email,
         }
     }).collect::<Vec<_>>().join(", ")
@@ -140,13 +182,17 @@ pub async fn thread(s: Option<&Session>, store: &Db, thread_id: &str) -> Result<
     if cached.len() > 1 {
         return Ok(cached);
     }
-    let r = s.call("Email/query", json!({ "filter": { "threadId": thread_id }, "limit": 100 })).await?;
-    let ids: Vec<String> = r["ids"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    let r = s.call("Thread/get", json!({ "ids": [thread_id] })).await?;
+    let ids = ids(&r["list"][0]["emailIds"]);
     if ids.is_empty() {
         return Ok(cached);
     }
     let emails = get_emails(s, &ids).await?;
-    db(store).upsert_emails(&emails)?;
+    {
+        let mut st = db(store);
+        note_range(&st)?;
+        crate::ops::from_server(&mut st, &emails)?;
+    }
     Ok(db(store).emails_in_thread(thread_id)?)
 }
 
@@ -162,29 +208,41 @@ pub async fn mailboxes(s: &Session, store: &Db) -> Result<(), Error> {
     Ok(())
 }
 
+/// Semua id email yang cocok, terbaru dulu. Server boleh memberi halaman lebih kecil dari `limit`,
+/// jadi baru halaman kosong yang berarti habis.
+pub async fn query_ids(s: &Session, filter: Value) -> Result<Vec<String>, Error> {
+    let (mut found, mut seen, mut position) = (Vec::new(), std::collections::HashSet::new(), 0);
+    loop {
+        let q = s.call("Email/query", json!({
+            "filter": filter,
+            "sort": [{ "property": "receivedAt", "isAscending": false }],
+            "position": position, "limit": PAGE,
+        })).await?;
+        let page = ids(&q["ids"]);
+        position += page.len();
+        let before = found.len();
+        // Email yang masuk di tengah jalan menggeser halaman, jadi id yang sama bisa muncul lagi.
+        found.extend(page.into_iter().filter(|id| seen.insert(id.clone())));
+        if found.len() == before {
+            return Ok(found);
+        }
+    }
+}
+
 /// Sync pertama: email 30 hari terakhir. State diambil lebih dulu supaya
 /// perubahan yang terjadi selama sync tidak terlewat.
 async fn initial(s: &Session, store: &Db) -> Result<Vec<Email>, Error> {
     let state = text(&s.call("Email/get", json!({ "ids": [] })).await?["state"]);
-    let after = (chrono::Utc::now() - chrono::Duration::days(30)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let mut found = Vec::new();
-    loop {
-        let q = s.call("Email/query", json!({
-            "filter": { "after": after },
-            "sort": [{ "property": "receivedAt", "isAscending": false }],
-            "position": found.len(), "limit": PAGE,
-        })).await?;
-        let page = ids(&q["ids"]);
-        let n = page.len();
-        found.extend(page);
-        if n < PAGE {
-            break;
-        }
-    }
+    let after = first_day();
+    let found = query_ids(s, json!({ "after": after })).await?;
     let emails = get_emails(s, &found).await?;
     let mut st = db(store);
     st.clear_emails()?;
-    st.upsert_emails(&emails)?;
+    for b in st.mailboxes()? {
+        st.remove_meta(&since_key(&b.id))?;
+    }
+    st.set_meta(SINCE, &after)?;
+    crate::ops::from_server(&mut st, &emails)?;
     st.set_meta(STATE, &state)?;
     Ok(emails)
 }
@@ -197,6 +255,7 @@ pub async fn run(s: &Session, store: &Db) -> Result<Vec<Email>, Error> {
         initial(s, store).await?;
         return Ok(Vec::new());
     };
+    note_range(&db(store))?;
     let mut fresh = Vec::new();
     loop {
         let r = match s.call("Email/changes", json!({ "sinceState": since, "maxChanges": PAGE })).await {
@@ -214,7 +273,7 @@ pub async fn run(s: &Session, store: &Db) -> Result<Vec<Email>, Error> {
         since = text(&r["newState"]);
         {
             let mut st = db(store);
-            st.upsert_emails(&emails)?;
+            crate::ops::from_server(&mut st, &emails)?;
             st.delete_emails(&destroyed)?;
             st.set_meta(STATE, &since)?;
         }
@@ -227,14 +286,20 @@ pub async fn run(s: &Session, store: &Db) -> Result<Vec<Email>, Error> {
 
 /// Email lebih lama dari yang sudah ada di folder. Mengembalikan jumlah yang diambil.
 pub async fn older(s: &Session, store: &Db, mailbox_id: &str) -> Result<usize, Error> {
-    let oldest = db(store).oldest_in(mailbox_id)?;
-    let mut filter = json!({ "inMailbox": mailbox_id });
-    if let Some(o) = oldest {
-        filter["before"] = json!(o);
-    }
+    let since = loaded_since(&db(store), mailbox_id)?;
+    let filter = json!({ "inMailbox": mailbox_id, "before": since });
     let q = s.call("Email/query", json!({ "filter": filter, "sort": [{ "property": "receivedAt", "isAscending": false }], "limit": 50 })).await?;
-    let emails = get_emails(s, &ids(&q["ids"])).await?;
-    db(store).upsert_emails(&emails)?;
+    let mut emails = get_emails(s, &ids(&q["ids"])).await?;
+    // Batch berikutnya dimulai sebelum waktu email tertua ini, jadi yang waktunya sama harus ikut sekarang.
+    if let Some(oldest) = emails.iter().map(|m| m.received_at.clone()).min() {
+        if let Ok(at) = chrono::DateTime::parse_from_rfc3339(&oldest) {
+            let next = (at.to_utc() + chrono::Duration::seconds(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let mut same = query_ids(s, json!({ "inMailbox": mailbox_id, "after": oldest, "before": next })).await?;
+            same.retain(|id| !emails.iter().any(|m| m.id == *id));
+            emails.extend(get_emails(s, &same).await?);
+        }
+    }
+    keep_older(&mut db(store), mailbox_id, &emails)?;
     Ok(emails.len())
 }
 
@@ -242,7 +307,8 @@ pub async fn older(s: &Session, store: &Db, mailbox_id: &str) -> Result<usize, E
 pub async fn fetch_ids(s: &Session, store: &Db, found: &[String]) -> Result<Vec<Email>, Error> {
     let emails = get_emails(s, found).await?;
     let mut st = db(store);
-    st.upsert_emails(&emails)?;
+    note_range(&st)?;
+    crate::ops::from_server(&mut st, &emails)?;
     Ok(st.by_ids(found)?)
 }
 
@@ -339,6 +405,31 @@ mod tests {
         assert!(out[3].depth <= 32);
     }
     use super::*;
+
+    #[test]
+    fn email_hasil_pencarian_tidak_membuat_muat_lebih_lama_melompat() {
+        let mut st = Store::memory().unwrap();
+        st.replace_mailboxes(&[Mailbox { id: "in".into(), name: "Masuk".into(), ..Default::default() }, Mailbox { id: "kosong".into(), name: "Kosong".into(), ..Default::default() }]).unwrap();
+        let mail = |id: &str, at: &str| Email { id: id.into(), received_at: at.into(), mailbox_ids: vec!["in".into()], ..Default::default() };
+        // Cache dari versi lama, sebelum ada catatan.
+        st.upsert_emails(&[mail("a", "2026-11-20T00:00:00Z")]).unwrap();
+        note_range(&st).unwrap();
+        st.upsert_emails(&[mail("cari", "2020-01-01T00:00:00Z")]).unwrap();
+        assert_eq!(loaded_since(&st, "in").unwrap().as_deref(), Some("2026-11-20T00:00:00Z"));
+        assert_eq!(loaded_since(&st, "kosong").unwrap(), st.meta(SINCE).unwrap());
+
+        keep_older(&mut st, "in", &[mail("c", "2026-10-02T00:00:00Z"), mail("b", "2026-10-01T00:00:00Z")]).unwrap();
+        assert_eq!(loaded_since(&st, "in").unwrap().as_deref(), Some("2026-10-01T00:00:00Z"));
+        keep_older(&mut st, "in", &[]).unwrap();
+        assert_eq!(loaded_since(&st, "in").unwrap().as_deref(), Some("2026-10-01T00:00:00Z"));
+        assert!(st.email("b").unwrap().is_some());
+    }
+
+    #[test]
+    fn titik_koma_di_nama_tidak_memecah_daftar_alamat() {
+        let list = addresses(&json!([{ "name": "Budi; PT Maju", "email": "budi@x.test" }, { "name": "Doe, John", "email": "john@x.test" }]));
+        assert_eq!(crate::ops::parse_addresses(&list).unwrap().len(), 2, "{list}");
+    }
 
     #[test]
     fn mengurai_email() {

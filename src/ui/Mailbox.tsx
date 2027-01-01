@@ -20,6 +20,7 @@ import { ConfirmDialog, type Asking } from "./ConfirmDialog";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { clear as clearSelection, prune, range, selectAll, toggle, type Selection } from "./selection";
 import { shortcutAction } from "./shortcuts";
+import { parseAddress, splitAddresses } from "./Recipients";
 import { LabelMenu } from "./LabelMenu";
 import { LabelRow } from "./LabelRow";
 import { SnoozeDialog } from "./SnoozeDialog";
@@ -28,7 +29,7 @@ import { AdvancedSearch } from "./AdvancedSearch";
 import { chips as searchChips, formatSearch, parseSearch } from "./searchQuery";
 import { labelDeletedText, readableTextColor } from "./labels";
 import { draftFromMailto, draftFromOutgoing } from "./drafts";
-import { dropDraft, loadDraft, newDraftId, saveDraft, type DraftInfo } from "./draftStore";
+import { draftSettled, dropDraft, loadDraft, newDraftId, saveDraft, type DraftInfo } from "./draftStore";
 import { LocalDrafts } from "./LocalDrafts";
 import { scheduleLabel } from "./schedule";
 import { planOpenEmail } from "./openEmail";
@@ -64,9 +65,9 @@ const NARROW = 1060;
 const empty: Snapshot = { folders: [], emails: [], outbox: [], addresses: [] };
 
 /** Email dari notifikasi akun lain, dibuka setelah akunnya berganti. */
-let openAfterSwitch: { account: string; id: string; mailboxId: string } | null = null;
+let openAfterSwitch: { account: string; id: string; mailboxId: string } | { account: string; uid: string } | null = null;
 
-export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAccount: (next: AccountInfo | null) => void }) {
+export function Mailbox({ backend: chosen, initialNotice = "", onAccount }: { backend: Backend; initialNotice?: string; onAccount: (next: AccountInfo | null) => void }) {
   const backend = useMemo(() => routed(chosen), [chosen]);
   const [accounts, setAccounts] = useState<{ email: string; unread: number }[]>([]);
   /** Folder dan label tiap akun, terisi selama kotak masuk gabungan dibuka. */
@@ -79,12 +80,13 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   /** Pencarian lanjutan di server (akun IMAP dan Exchange) masih berjalan. */
   const [searching, setSearching] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [content, setContent] = useState<Opened | null>(null);
+  /** Isi email yang tampil. Pemiliknya dicatat: email bisa berganti (notifikasi, tombol panah) sebelum isi barunya datang. */
+  const [content, setContent] = useState<{ id: string; mail: Opened } | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   /** Tanda tangan untuk jendela tulis, bila pengirimnya bukan akun yang dipilih. */
   const [draftLib, setDraftLib] = useState<SignatureLibrary | null>(null);
   const [status, setStatus] = useState<Status>({ offline: false, needLogin: false, message: null });
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState(initialNotice);
   const [signature, setSignature] = useState("");
   const [sigLib, setSigLib] = useState<SignatureLibrary>({ list: [], newId: null, replyId: null });
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -99,7 +101,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     return () => window.removeEventListener("resize", check);
   }, []);
   useEffect(() => setCollapsed(null), [narrow]);
-  const [confirm, setConfirm] = useState<"destroy" | "destroyBulk" | "logout" | null>(null);
+  const [confirm, setConfirm] = useState<"destroy" | "logout" | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [limit, setLimit] = useState(500);
   const [section, setSection] = useState<"mail" | "contacts" | "calendar" | "tasks" | "notes">("mail");
@@ -109,6 +111,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   const [calendarRequest, setCalendarRequest] = useState<CalendarRequest | null>(null);
   // Tugas atau catatan yang dibuka saat pindah layar; dibuang begitu layarnya ditinggal.
   const [taskUid, setTaskUid] = useState<string | null>(null);
+  const [taskAsk, setTaskAsk] = useState(0);
   const [noteUid, setNoteUid] = useState<string | null>(null);
   // Email yang dibuka dari tugas, walau tidak ada di daftar folder yang termuat.
   const [linked, setLinked] = useState<Email | null>(null);
@@ -123,7 +126,10 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   const [newFolder, setNewFolder] = useState("");
   const [folderError, setFolderError] = useState("");
   const [selection, setSelection] = useState<Selection>(clearSelection());
-  const [toast, setToast] = useState<{ text: string; undo?: () => void } | null>(null);
+  const [toast, setToastState] = useState<{ text: string; undo?: () => void; seq: number } | null>(null);
+  const toastSeq = useRef(0);
+  /** Nomor urutnya jadi kunci, supaya pesan yang sama dari tindakan baru mendapat waktu penuh lagi. */
+  const setToast = (next: { text: string; undo?: () => void } | null) => setToastState(next && { ...next, seq: ++toastSeq.current });
   // Email yang masih bisa dibatalkan pengirimannya.
   const [held, setHeld] = useState<{ id: number; subject: string; until: number; account?: string }[]>([]);
   const draftRef = useRef(draft);
@@ -190,10 +196,13 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   const viewRef = useRef(view);
   viewRef.current = view;
 
+  const asked = useRef(0);
   const reload = useCallback(() => {
     const v = viewRef.current;
+    const seq = ++asked.current;
     Promise.all([backend.snapshot(v, limit), v.unified ? backend.unified!(limit) : null]).then(([s, all]) => {
-      if (viewRef.current !== v) return;
+      // Jawaban lama bisa datang setelah yang baru.
+      if (viewRef.current !== v || asked.current !== seq) return;
       const tagged = (all ?? []).map(tagPart);
       setParts(tagged);
       const next = all ? { ...s, emails: mergeInbox(tagged, limit), outbox: tagged.flatMap((p) => p.outbox), waiting: tagged.flatMap((p) => p.waiting ?? []), snoozed: tagged.flatMap((p) => p.snoozed ?? []) } : s;
@@ -231,29 +240,40 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   useEffect(() => {
     const bawa = backend.subscribeDesktop;
     if (!bawa) return;
+    // Akun lain dibuka dulu; isinya menyusul setelah layarnya dimuat ulang. Jendela tulis tidak diganggu.
+    const switchThenOpen = (target: NonNullable<typeof openAfterSwitch>) => {
+      if (draftRef.current) return;
+      openAfterSwitch = target;
+      backend.switchAccount(target.account).then(onAccount).catch((e) => { openAfterSwitch = null; setToast({ text: errorText(e) }); });
+    };
     return bawa.call(backend, {
-      onMailto: (draft) => { const d = draftFromMailto(draft); openDraft({ ...emptyDraft, ...d }); },
-      onNew: () => compose(),
+      onMailto: async (draft) => {
+        // Tautan bisa datang sebelum tanda tangan termuat, jadi dibaca di sini.
+        const lib = await backend.settings().then((s) => parseLibrary(s, t("Tanda tangan"))).catch(() => sigLib);
+        const d = draftFromMailto(draft);
+        openDraft({ ...emptyDraft, ...d, html: d.html + signatureHtml("new", lib) });
+      },
+      onNew: () => composeNow.current(),
       onOpenEmail: (target) => {
         if (target.account !== backend.account) {
-          // Akun lain dibuka dulu; emailnya menyusul setelah layarnya dimuat ulang. Jendela tulis tidak diganggu.
-          if (draftRef.current) return;
-          openAfterSwitch = target;
-          backend.switchAccount(target.account).then(onAccount).catch((e) => { openAfterSwitch = null; setToast({ text: errorText(e) }); });
+          switchThenOpen(target);
           return;
         }
         const rencana = planOpenEmail(data.emails.map((m) => m.id), target);
         if (rencana.action === "select") {
           setSection("mail");
-          setSelectedId(target.id);
+          setQuery("");
+          setSelection(clearSelection());
+          open(data.emails.find((m) => m.id === target.id)!);
           return;
         }
-        pendingOpen.current = target.id;
         go({ mailbox: rencana.mailbox });
+        pendingOpen.current = target.id;
       },
       onOpenTask: (target) => {
-        if (target.account !== backend.account) return;
+        if (target.account !== backend.account) { switchThenOpen(target); return; }
         setTaskUid(target.uid);
+        setTaskAsk((n) => n + 1);
         setSection("tasks");
       },
     });
@@ -307,8 +327,22 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   /** Subfolder dari folder sistem (mis. Inbox/Billing) tampil di bawah folder sistemnya, bukan di daftar Folder. */
   const sysPrefixes = useMemo(() => folders.filter((f) => f.role && ROLES[f.role]).map((f) => ({ id: f.id, prefix: `${(f.path || f.name).toLowerCase()}/` })), [folders]);
   const parentSys = (f: { path?: string; role: string | null }) => (!f.role || !ROLES[f.role]) && f.path ? sysPrefixes.find((p) => f.path!.toLowerCase().startsWith(p.prefix))?.id : undefined;
+  /** Email yang diseret ke baris folder. */
+  const dropProps = (f: (typeof folders)[number]) => ({
+    onDragOver: (e: React.DragEvent) => { e.preventDefault(); setDropTarget(f.id); },
+    onDragLeave: () => setDropTarget(null),
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault();
+      setDropTarget(null);
+      if (f.id === activeId && !query) return;
+      try {
+        const ids = JSON.parse(e.dataTransfer.getData("application/json")) as string[];
+        if (Array.isArray(ids) && ids.length) moveIds(ids, f.id, folderName(f));
+      } catch { /* data bukan dari aplikasi ini */ }
+    },
+  });
   const folderRow = (f: (typeof folders)[number]) => (
-    <FolderRow key={f.id} folder={f} active={activeId === f.id && !query}
+    <FolderRow key={f.id} folder={f} active={activeId === f.id && !query} dropping={dropTarget === f.id} dropProps={dropProps(f)}
       onOpen={() => go({ mailbox: f.id })}
       onRename={(name) => backend.renameFolder(f.id, name)}
       onDelete={async () => {
@@ -370,6 +404,12 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     const cmp = prefs.sort === "size" ? (a: Email[], b: Email[]) => size(a) - size(b) : (a: Email[], b: Email[]) => key(a).localeCompare(key(b));
     return list.sort((a, b) => sign * cmp(a, b) || time.get(b)!.localeCompare(time.get(a)!));
   }, [emails, filter, prefs.threads, prefs.sort, prefs.dir, returned, until, view.snoozed, results]);
+  /** Tempat terakhir email yang terbuka: dengan filter "belum dibaca" barisnya hilang begitu dibuka. */
+  const lastAt = useRef<{ id: string; at: number } | null>(null);
+  const openAt = rows.findIndex((g) => g.some((m) => m.id === selectedId));
+  if (selectedId && openAt >= 0) lastAt.current = { id: selectedId, at: openAt };
+  /** Baris email yang terbuka. `gone`: barisnya sudah hilang, yang menempatinya sekarang adalah baris berikutnya. */
+  const openRow = () => (openAt < 0 && selectedId && lastAt.current?.id === selectedId ? { at: lastAt.current.at, gone: true } : { at: openAt, gone: false });
   const dateHeads = prefs.group === "date" && prefs.sort === "date" && !(view.snoozed && !results);
   const selected = emails.find((m) => m.id === selectedId) ?? (linked && linked.id === selectedId ? linked : null);
   const [threadMails, setThreadMails] = useState<Email[]>([]);
@@ -381,7 +421,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     backend.thread(threadId).then((list) => { if (live) setThreadMails(list); }).catch(() => {});
     return () => { live = false; };
   }, [backend, threadId, selectedId]);
-  const thread = selected ? (threadMails.length > 1 ? threadMails : emails.filter((m) => m.threadId === selected.threadId)) : [];
+  const thread = selected ? (threadMails.length > 1 && threadMails[0].threadId === selected.threadId ? threadMails : emails.filter((m) => m.threadId === selected.threadId)) : [];
 
   const fail = (e: unknown) => setNotice(String(e));
 
@@ -393,17 +433,26 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     const target = openAfterSwitch;
     openAfterSwitch = null;
     if (target?.account !== backend.account) return;
-    pendingOpen.current = target.id;
+    if ("uid" in target) { setTaskUid(target.uid); setSection("tasks"); return; }
     go({ mailbox: target.mailboxId });
+    pendingOpen.current = target.id;
   }, [backend]);
+
+  // Persetujuan hapus hanya berlaku untuk folder dan pilihan saat ditanyakan.
+  useEffect(() => {
+    setAsking(null);
+    setConfirm((old) => (old === "destroy" ? null : old));
+  }, [view, selection, selectedId]);
 
   // Email yang diminta dari notifikasi dibuka setelah folder tujuannya termuat.
   useEffect(() => {
     const target = pendingOpen.current;
     if (!target) return;
-    if (data.emails.some((m) => m.id === target)) {
+    const found = data.emails.find((m) => m.id === target);
+    if (found) {
       setSection("mail");
-      setSelectedId(target);
+      setSelection(clearSelection());
+      open(found);
       pendingOpen.current = null;
     }
   }, [data.emails]);
@@ -422,14 +471,16 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     backend.action(kind, m.id, value, mailbox).catch(fail);
   }
   function open(m: Email) {
+    // Email lain dalam percakapan bisa berada di folder yang tidak termuat (mis. Terkirim).
+    if (!emails.some((x) => x.id === m.id)) setLinked(m);
     setSelectedId(m.id);
-    setContent(null);
+    setContent((old) => (old?.id === m.id ? old : null));
     setConfirm(null);
     if (m.unread) act("seen", m, true);
   }
   /** Isi email untuk tugas atau catatan: yang sudah terbuka, atau dimuat dulu. */
   async function opened(m: Email): Promise<Opened> {
-    if (selected?.id === m.id && content) return content;
+    if (content?.id === m.id) return content.mail;
     return backend.open(m.id, false);
   }
   async function makeTask(m: Email) {
@@ -474,7 +525,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       setToast({ text: errorText(e) });
     }
   }
-  function go(v: View) { setSection("mail"); setView(v); setQuery(""); setSelectedId(null); setNotice(""); }
+  function go(v: View) { pendingOpen.current = null; setSection("mail"); setView(v); setQuery(""); setSelectedId(null); setNotice(""); }
 
   async function simpanFolderBaru() {
     const nama = newFolder.trim();
@@ -500,7 +551,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   function advance(gone: string[]) {
     if (!selectedId || !gone.includes(selectedId)) return;
     const stays = (g: Email[]) => g.some((m) => !gone.includes(m.id));
-    const at = rows.findIndex((g) => g.some((m) => m.id === selectedId));
+    const { at } = openRow();
     const listed = at >= 0 || emails.some((m) => m.id === selectedId);
     const next = prefs.after === "next" && !selection.ids.size && listed
       ? rows.slice(Math.max(at, 0)).find(stays) ?? rows.slice(0, Math.max(at, 0)).reverse().find(stays) : undefined;
@@ -511,12 +562,20 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     const trash = roleFor(id, "trash");
     return !trash || !!m?.mailboxIds.includes(trash);
   };
-  /** Ke Sampah, atau minta persetujuan dulu kalau semuanya sudah di Sampah. */
+  /** Ke Sampah. Yang sudah di Sampah dihapus permanen, dan itu ditanyakan dulu. */
   function trashIds(ids: string[]) {
     if (!ids.length) return;
-    if (!ids.every(inTrashNow)) { moveRole(ids.filter((x) => !inTrashNow(x)), "trash", t("Sampah")); return; }
     const all = wholeRows(ids);
-    setAsking({ title: t("Hapus permanen?"), text: t("{n} email akan dihapus permanen dan tidak bisa diurungkan.", { n: all.length }), action: t("Ya, hapus permanen"), run: () => destroyIds(all) });
+    const gone = all.filter(inTrashNow);
+    const rest = all.filter((x) => !gone.includes(x));
+    if (!gone.length) { moveRole(ids, "trash", t("Sampah")); return; }
+    setAsking({
+      title: t("Hapus permanen?"),
+      text: rest.length ? t("{n} email di Sampah akan dihapus permanen dan tidak bisa diurungkan. {m} email lain dipindahkan ke Sampah.", { n: gone.length, m: rest.length })
+        : t("{n} email akan dihapus permanen dan tidak bisa diurungkan.", { n: gone.length }),
+      action: t("Ya, hapus permanen"),
+      run: () => { destroyIds(gone); if (rest.length) moveRole(rest, "trash", t("Sampah")); },
+    });
   }
   function moveRole(all: string[], role: string, label: string) {
     const ids = all.filter((x) => roleFor(x, role));
@@ -550,6 +609,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     setToast({
       text: ids.length === 1 ? t("Email dipindahkan ke {label}.", { label }) : t("{length} email dipindahkan ke {label}.", { length: ids.length, label }),
       undo: () => {
+        setToast(null);
         if (latestQuery.current === query) setResults((old) => old && [...old, ...found.filter((m) => !old.some((x) => x.id === m.id))]);
         for (const item of before) {
           if (item.mailbox) backend.actionBulk("move", [item.id], undefined, item.mailbox).catch(fail);
@@ -578,8 +638,12 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     });
   }
 
-  function flagIds(kind: "flag" | "seen", ids: string[], value: boolean) {
-    if (!ids.length) return;
+  function flagIds(kind: "flag" | "seen", picked: string[], value: boolean) {
+    if (!picked.length) return;
+    // Baris percakapan baru terlihat sudah dibaca kalau semua emailnya ikut ditandai.
+    const ids = kind === "seen" && value ? picked.flatMap((id) => rows.find((g) => g[0].id === id)?.map((m) => m.id) ?? [id]) : picked;
+    const done = (m: Email) => (!ids.includes(m.id) ? m : kind === "flag" ? { ...m, flagged: value } : { ...m, unread: !value });
+    setResults((old) => old && old.map(done));
     backend.actionBulk(kind, ids, value).catch(fail);
     setSelection(clearSelection());
   }
@@ -626,6 +690,9 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   function compose() {
     openDraft({ ...emptyDraft, html: signatureHtml() });
   }
+  // Baki memanggilnya kapan saja, jadi tanda tangannya harus selalu yang terbaru.
+  const composeNow = useRef(compose);
+  composeNow.current = compose;
   async function resumeDraft(d: DraftInfo) {
     const account = d.account === backend.account ? undefined : d.account;
     try {
@@ -652,8 +719,9 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       }
       const lib = await libraryOf(account);
       const next = { ...draftFromOutgoing(message), account, id: newDraftId(), saved: true };
-      const kept = saveDraft(account ?? backend.account, next.id, next);
+      saveDraft(account ?? backend.account, next.id, next);
       openDraft(next, lib);
+      const kept = await draftSettled(account ?? backend.account, next.id);
       // Baris di Kotak Keluar baru dibuang kalau isinya sudah aman sebagai draft.
       if (kept === "ok") mailer(account).outbox(id, false).catch(fail);
       else setToast({ text: t("Penyimpanan penuh, jadi salinan email ini tetap di Kotak Keluar sampai Anda membuangnya.") });
@@ -674,20 +742,30 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     if (!m) return;
     try {
       const account = ownerOf(m.id);
-      const here = m.id === selected?.id;
-      // Akun yang dipilih dan email yang terbuka sudah termuat, jadi jendela tulis langsung muncul.
       const lib = account ? await libraryOf(account) : sigLib;
-      const o = here ? content : await opened(m);
+      // Isinya mungkin belum selesai dimuat: tanpa itu balasan kehilangan percakapan dan enkripsinya.
+      const o = await opened(m);
       const me = (account ?? backend.account).toLowerCase();
-      const notMe = (s: string) => s.split(",").map((x) => x.trim()).filter((x) => x && !x.toLowerCase().includes(me));
-      const mine = m.fromEmail.toLowerCase() === me;
+      // Dibalas dari alamat yang menerimanya; tanda tangannya dipasang jendela tulis.
+      const got = splitAddresses(`${m.to},${m.cc}`).map((x) => parseAddress(x).email.toLowerCase());
+      const ids = await mailer(account).identities().catch(() => []);
+      const from = m.fromEmail.toLowerCase();
+      const own = ids.find((i) => i.email.toLowerCase() === from);
+      const as = own ?? ids.find((i) => got.includes(i.email.toLowerCase()));
+      const mine = from === me || !!own;
+      const to = mine ? m.to : m.replyTo || m.fromEmail;
+      const emailOf = (x: string) => parseAddress(x).email.toLowerCase();
+      const taken = new Set([me, ...(as ? [as.email.toLowerCase()] : []), ...splitAddresses(to).map(emailOf)]);
+      // Tiap orang cukup sekali, walau alamatnya ada di Kepada dan Cc.
+      const rest = splitAddresses(`${mine ? "" : m.to},${m.cc}`).filter((x) => !taken.has(emailOf(x)) && taken.add(emailOf(x)));
       openDraft({
-        to: mine ? m.to : m.replyTo || m.fromEmail,
-        cc: all ? [...(mine ? [] : notMe(m.to)), ...notMe(m.cc)].join(", ") : "",
+        to,
+        cc: all ? rest.join(", ") : "",
         subject: /^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`,
         html: signatureHtml("reply", lib) + quoted(m, o?.text ?? ""),
         inReplyTo: o?.messageId || null,
         account,
+        ...(as ? { identityId: as.id } : {}),
         ...replyProtection(o),
       }, lib);
     } catch (e) { fail(e); }
@@ -697,7 +775,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     try {
       const account = ownerOf(m.id);
       const lib = account ? await libraryOf(account) : sigLib;
-      const o = m.id === selected?.id ? content : await opened(m);
+      const o = await opened(m);
       // Lampiran asli ikut diteruskan. Blob-nya sudah ada di akun yang sama,
       // jadi cukup kirim blobId-nya dan server memakai ulang tanpa upload lagi.
       const files = (o?.attachments ?? []).map((a) => ({ name: a.name, mime: a.mime, data: "", blobId: a.blobId }));
@@ -712,6 +790,11 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   function applyLabel(slug: string, value: boolean) {
     const ids = targetIds(selected);
     if (ids.some((x) => splitId(x).account !== splitId(ids[0]).account)) { setToast({ text: t("Pilih email dari satu akun untuk memberi label.") }); return; }
+    // Seperti `act`: hasil pencarian dan email dari percakapan tidak ikut dimuat ulang.
+    const key = `$label-${slug}`;
+    const done = (m: Email) => (ids.includes(m.id) ? { ...m, keywords: [...(m.keywords ?? []).filter((k) => k !== key), ...(value ? [key] : [])] } : m);
+    setResults((old) => old && old.map(done));
+    setLinked((x) => x && done(x));
     backend.labelApply(ids, slug, value).catch(fail);
   }
   /** Email yang dikenai palet: yang dicentang, atau yang terbuka. Di layar lain emailnya tidak terlihat. */
@@ -720,16 +803,14 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
     const mails = paletteMails;
     const ids = mails.map((m) => m.id);
     const picked = selection.ids.size > 0;
-    const inTrash = picked ? !!activeId && activeId === roleId("trash") : !!selected && (!roleFor(selected.id, "trash") || selected.mailboxIds.includes(roleFor(selected.id, "trash")!));
+    const inTrash = !!selected && (!roleFor(selected.id, "trash") || selected.mailboxIds.includes(roleFor(selected.id, "trash")!));
     const place = (f: (typeof folders)[number]) => ({ id: f.id, name: folderName(f), role: f.role, path: f.path?.includes("/") ? f.path : undefined });
     const oneAccount = new Set(ids.map((x) => splitId(x).account)).size === 1;
     return {
       mails, picked, composing: !!draft, syncing, caps, account: backend.account, accounts: accounts.map((a) => a.email), unified: !!backend.unified,
       folders: folders.map(place), labels: labelDefs, saved, targets: foldersFor(ids).map(place), mailLabels: oneAccount ? labelsFor(ids[0]) : [],
       canMove: (role) => mails.some((m) => { const to = roleFor(m.id, role); return !!to && !m.mailboxIds.includes(to); }),
-      // Tanpa panel baca, konfirmasi hapus permanen untuk banyak email tidak terlihat.
       canSnooze: canSnooze(ids),
-      canDelete: !(picked && inTrash && prefs.pane === "off"),
       go,
       show: (next) => { setSection(next); setNotice(""); },
       search: (q) => { setSection("mail"); setNotice(""); setQuery(q); },
@@ -739,7 +820,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       moveTo: (f) => { moveIds(ids, f.id, f.name); },
       // Palet hanya meminta konfirmasi; hapus permanen tetap lewat tombolnya.
       remove: () => {
-        if (inTrash) { setConfirm(picked ? "destroyBulk" : "destroy"); return; }
+        if (picked) { trashIds(ids); return; }
+        if (inTrash) { setConfirm("destroy"); return; }
         moveRole(ids, "trash", t("Sampah"));
       },
       flag: (value) => (picked ? flagIds("flag", ids, value) : act("flag", mails[0], value)),
@@ -756,6 +838,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      // Dialog yang terbuka memakai tombolnya sendiri. Jendela tulis bukan dialog modal.
+      if (document.querySelector('[aria-modal="true"]:not([data-shortcuts])')) return;
       const typing = (e.target as HTMLElement).closest("input:not([type=checkbox]), textarea, select, [contenteditable]");
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key.toLowerCase();
@@ -769,7 +853,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       if (e.key === "Escape" && shortcutsOpen) { setShortcutsOpen(false); return; }
       // Pintasan email tidak boleh menghapus atau memindahkan email dari layar lain.
       if (section !== "mail") return;
-      if (typing || mod || draft || menu || shortcutsOpen || folderMenu || snoozing || asking) return;
+      if (typing || mod || draft || menu || shortcutsOpen || folderMenu || labelMenu || snoozing || asking) return;
       if (e.key === "Escape") { setSelection(clearSelection()); setConfirm(null); if (prefs.pane === "off") setSelectedId(null); return; }
       if (k === "g") { pendingG.current = Date.now(); return; }
 
@@ -783,7 +867,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       switch (action.kind) {
         case "open": {
           const list = rows.map((g) => g[0]);
-          const index = selected ? list.findIndex((m) => m.id === selected.id) : -1;
+          const { at, gone } = openRow();
+          const index = gone && action.delta > 0 ? at - 1 : at;
           const next = list[Math.min(Math.max(index + action.delta, 0), list.length - 1)];
           if (next) open(next);
           break;
@@ -918,16 +1003,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
                 e.preventDefault();
                 setFolderMenu({ x: e.clientX, y: e.clientY, id: f.id, name: folderName(f) });
               }}
-              onDragOver={(e) => { e.preventDefault(); setDropTarget(f.id); }}
-              onDragLeave={() => setDropTarget(null)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDropTarget(null);
-                try {
-                  const ids = JSON.parse(e.dataTransfer.getData("application/json")) as string[];
-                  if (Array.isArray(ids) && ids.length) moveIds(ids, f.id, folderName(f));
-                } catch { /* data bukan dari aplikasi ini */ }
-              }}>
+              {...dropProps(f)}>
               <Icon size={17} /> <span>{folderName(f)}</span> {n > 0 && <span className={`count ${f.role === "drafts" ? "" : "unread"}`}>{n}</span>}
             </button>
             {folders.filter((c) => parentSys(c) === f.id).map(folderRow)}
@@ -1016,7 +1092,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
               ))}
             </div>
           )}
-          {status.needLogin && /^(imap|pop):/.test(backend.server ?? "") && backend.mailPassword && (
+          {status.needLogin && /^(imap|pop|ews):/.test(backend.server ?? "") && backend.mailPassword && (
             <PasswordFix onSave={backend.mailPassword} />
           )}
           {status.message && <p className="status" role="status">{status.offline ? t("Offline. ") : ""}{status.message}</p>}
@@ -1029,7 +1105,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       {section === "contacts" ? (
         <Contacts empty={today(t("Pilih kontak untuk dilihat"))} backend={backend} readOnly={!!caps?.contactsReadOnly} onCompose={(email) => { setSection("mail"); openDraft({ ...emptyDraft, to: email, html: signatureHtml() }); }} />
       ) : section === "tasks" ? (
-        <Tasks empty={today(t("Pilih tugas untuk dilihat"), false)} backend={backend} refresh={pimTick} initialUid={taskUid} onOpenEmail={(id) => void openLinked(id)} accountNote={caps?.pimLocal ? t("Hanya disimpan di komputer ini") : undefined} />
+        <Tasks empty={today(t("Pilih tugas untuk dilihat"), false)} backend={backend} refresh={pimTick} initialUid={taskUid} request={taskAsk} onOpenEmail={(id) => void openLinked(id)} accountNote={caps?.pimLocal ? t("Hanya disimpan di komputer ini") : undefined} />
       ) : section === "notes" ? (
         <Notes empty={today(t("Pilih catatan untuk dibuka"))} backend={backend} refresh={pimTick} initialUid={noteUid} accountNote={caps?.pimLocal ? t("Hanya disimpan di komputer ini") : undefined} />
       ) : section === "calendar" ? (
@@ -1042,7 +1118,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
         <div className="bar">
           <label className="search">
             <IconSearch size={16} />
-            <input id="search" placeholder={t("Cari…")} value={query} onChange={(e) => { setQuery(e.target.value); setNotice(""); }} />
+            <input id="search" placeholder={t("Cari…")} value={query} onChange={(e) => { setQuery(e.target.value); setNotice(""); }}
+              onKeyDown={(e) => { if (e.key !== "Escape" || e.nativeEvent.isComposing) return; if (query) setQuery(""); else e.currentTarget.blur(); }} />
             {query ? <button aria-label={t("Hapus pencarian")} onClick={() => setQuery("")}><IconX size={14} /></button> : <kbd>{modKey("K")}</kbd>}
           </label>
           <button className="icon-btn" aria-label={t("Filter")} title={t("Pencarian lanjutan")} onClick={() => setAdvOpen(true)}>
@@ -1157,9 +1234,10 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
                   onClick={(e) => {
                     if (e.shiftKey) { setSelection(range(selection, rows.map((g) => g[0].id), m.id)); return; }
                     if (e.metaKey || e.ctrlKey) { setSelection(toggle(selection, m.id)); return; }
+                    setSelection(clearSelection());
                     open(m);
                   }}
-                  onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && open(m)}>
+                  onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) { setSelection(clearSelection()); open(m); } }}>
                 <div className="card-lead">
                   <Avatar name={m.fromName || m.fromEmail} size={34} />
                   <label className="pick" onClick={(e) => e.stopPropagation()}>
@@ -1214,7 +1292,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
                 .then((all) => {
                   const n = all.reduce((a, b) => a + b, 0);
                   if (data.emails.length >= limit) setLimit((old) => old + 500);
-                  if (n === 0) setNotice(t("Tidak ada email yang lebih lama."));
+                  else if (n === 0) setNotice(t("Tidak ada email yang lebih lama."));
                 })
                 .catch(fail);
             }}>{t("Muat email lama")}</button>
@@ -1252,10 +1330,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
             <h2>{selection.ids.size} {" "}{t("dipilih")}</h2>
             <div className="selection-actions">
               <button className="btn-line" onClick={() => moveRole([...selection.ids], "archive", t("Arsip"))}>{t("Arsip")}</button>
-              <button className="btn-line" onClick={() => {
-                if (activeId && activeId === roleId("trash")) { setConfirm("destroyBulk"); return; }
-                moveRole([...selection.ids], "trash", t("Sampah"));
-              }}>{t("Hapus")}</button>
+              <button className="btn-line" onClick={() => trashIds([...selection.ids])}>{t("Hapus")}</button>
               <button className="btn-line" onClick={() => flagIds("seen", [...selection.ids], true)}>{t("Tandai dibaca")}</button>
               <button className="btn-line" onClick={() => flagIds("seen", [...selection.ids], false)}>{t("Tandai belum dibaca")}</button>
               {canSnooze([...selection.ids]) && <button className="btn-line" onClick={() => askSnooze([...selection.ids])}>{t("Tunda")}</button>}
@@ -1270,17 +1345,10 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
               </select>
               <button className="btn-line" onClick={() => setSelection(clearSelection())}>{t("Batal pilih")}</button>
             </div>
-            {confirm === "destroyBulk" && (
-              <div className="confirm-row">
-                <p className="note">{t("Email di Sampah akan dihapus permanen dan tidak bisa diurungkan.")}</p>
-                <button className="btn-danger" onClick={() => destroyIds([...selection.ids])}>{t("Ya, hapus permanen")}</button>
-                <button className="btn-line" onClick={() => setConfirm(null)}>{t("Batal")}</button>
-              </div>
-            )}
           </div>
         ) : selected ? (
           <Reader key={selected.id} backend={mailer(ownerOf(selected.id))} email={selected} thread={thread} onSelect={open} onRead={(m) => act("seen", m, true)}
-            onStar={() => act("flag", selected, !selected.flagged)} onLoaded={setContent}
+            onStar={() => act("flag", selected, !selected.flagged)} onLoaded={(mail) => setContent(mail && { id: selected.id, mail })}
             onReply={() => void reply(false)} onReplyAll={() => void reply(true)} onForward={() => void forward()}
             onShowCalendar={!caps?.calendars || ownerOf(selected.id) ? undefined : (dateLocal) => { setCalendarRequest({ date: dateLocal, seq: Date.now() }); setSection("calendar"); }}
             onCreateEvent={readOnly || !caps?.calendars || ownerOf(selected.id) ? undefined : (d) => { setCalendarRequest({ draft: d, seq: Date.now() }); setSection("calendar"); }}
@@ -1293,7 +1361,8 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       )}
 
       {labelMenu && (
-        <LabelMenu labels={labelsFor(selected?.id)} selected={(selected ? selected.keywords ?? [] : []).filter((k) => k.startsWith("$label-")).map((k) => k.slice(7))}
+        <LabelMenu labels={labelsFor(targetIds(selected)[0])} canPick={targetIds(selected).length > 0}
+          selected={commonLabels(emails.filter((m) => selection.ids.has(m.id)), selected)}
           onToggle={applyLabel}
           onCreate={(name, color) => {
             const owner = ownerOf(targetIds(selected)[0]);
@@ -1307,7 +1376,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
       )}
 
       {advOpen && (
-        <AdvancedSearch initial={parseSearch(query)} folders={folders} labels={labelDefs}
+        <AdvancedSearch initial={parseSearch(query)} folders={folders.map((f) => ({ ...f, name: folderName(f) }))} labels={labelDefs}
           onApply={(q) => { setQuery(q); setAdvOpen(false); }} onClose={() => setAdvOpen(false)} />
       )}
 
@@ -1316,7 +1385,7 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
           <Toast key={`${h.account ?? ""}${h.id}`} message={t("Mengirim: {subject}", { subject: h.subject || t("(tanpa subjek)") })} until={h.until}
             actionLabel={t("Urungkan")} onAction={() => void reopenSend(h.id, h.account)} onDone={() => dropHeld(h.id, h.account)} />
         ))}
-        {toast && <Toast message={toast.text} actionLabel={toast.undo ? t("Urungkan") : undefined} onAction={toast.undo} onDone={() => setToast(null)} />}
+        {toast && <Toast key={toast.seq} message={toast.text} actionLabel={toast.undo ? t("Urungkan") : undefined} onAction={toast.undo} onDone={() => setToast(null)} />}
       </div>
 
       {menu && (
@@ -1327,9 +1396,9 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
           { id: "tugas", label: t("Buat tugas"), onSelect: () => void makeTask(menu.email) },
           { id: "catatan", label: t("Buat catatan"), onSelect: () => void makeNote(menu.email) },
           { id: "sep-1", separator: true },
-          { id: "dibaca", label: t("Tandai dibaca"), onSelect: () => backend.actionBulk("seen", targetIds(menu.email), true).catch(fail) },
-          { id: "belum", label: t("Tandai belum dibaca"), onSelect: () => backend.actionBulk("seen", targetIds(menu.email), false).catch(fail) },
-          { id: "bintang", label: menu.email.flagged ? t("Hapus bintang") : t("Beri bintang"), onSelect: () => backend.actionBulk("flag", targetIds(menu.email), !menu.email.flagged).catch(fail) },
+          { id: "dibaca", label: t("Tandai dibaca"), onSelect: () => flagIds("seen", targetIds(menu.email), true) },
+          { id: "belum", label: t("Tandai belum dibaca"), onSelect: () => flagIds("seen", targetIds(menu.email), false) },
+          { id: "bintang", label: menu.email.flagged ? t("Hapus bintang") : t("Beri bintang"), onSelect: () => flagIds("flag", targetIds(menu.email), !menu.email.flagged) },
           ...(canSnooze(targetIds(menu.email)) ? [{ id: "tunda", label: t("Tunda…"), onSelect: () => askSnooze(targetIds(menu.email)) }] : []),
           ...(targetIds(menu.email).some((x) => until.has(x)) ? [{ id: "kembalikan", label: t("Kembalikan sekarang"), onSelect: () => void snoozeIds(targetIds(menu.email), null).catch(fail) }] : []),
           { id: "sep-2", separator: true },
@@ -1417,7 +1486,13 @@ export function Mailbox({ backend: chosen, onAccount }: { backend: Backend; onAc
   );
 }
 
-/** Password akun IMAP/POP3 ditolak: isi yang baru tanpa menghapus akun. */
+/** Label yang dipunyai semua email yang dipilih, atau email yang terbuka. */
+function commonLabels(picked: Email[], open: Email | null): string[] {
+  const [first, ...rest] = (picked.length ? picked : open ? [open] : []).map((m) => m.keywords ?? []);
+  return (first ?? []).filter((k) => k.startsWith("$label-") && rest.every((list) => list.includes(k))).map((k) => k.slice(7));
+}
+
+/** Password akun IMAP/POP3/Exchange ditolak: isi yang baru tanpa menghapus akun. */
 function PasswordFix({ onSave }: { onSave: (password: string) => Promise<void> }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { demoBackend } from "../data/backend";
 import { Mailbox } from "./Mailbox";
 
@@ -50,5 +50,41 @@ describe("tugas dan catatan dari email", () => {
   it("Message-ID yang tidak ada memberi pesan jelas", async () => {
     const backend = demoBackend();
     await expect(backend.openByMessageId("<tidak@ada>")).rejects.toBe("Email asal tidak ditemukan");
+  });
+});
+
+describe("balasan dan tautan", () => {
+  async function buka(ubah: (m: import("../data/backend").Email) => import("../data/backend").Email, html?: string) {
+    const backend = demoBackend();
+    const snapshot = backend.snapshot.bind(backend);
+    backend.snapshot = async (...a) => { const s = await snapshot(...a); return { ...s, emails: s.emails.map((m) => (m.subject === "Penawaran proyek migrasi email" ? ubah(m) : m)) }; };
+    if (html) { const open = backend.open.bind(backend); backend.open = async (...a) => ({ ...(await open(...a)), html }); }
+    render(<Mailbox backend={backend} onAccount={() => {}} />);
+    fireEvent.click(await screen.findByText("Penawaran proyek migrasi email"));
+    await screen.findByTitle("Isi email");
+    return backend;
+  }
+
+  it("email yang dikirim dari alamat lain milik sendiri dibalas ke penerimanya, dari alamat yang sama", async () => {
+    await buka((m) => ({ ...m, fromEmail: "it@lettra.test", to: "budi@contoh.test", cc: "", replyTo: "" }));
+    fireEvent.click(screen.getByRole("button", { name: "Balas" }));
+    const d = await screen.findByRole("dialog", { name: "Email baru" });
+    expect(d.querySelector("[aria-label='Hapus budi@contoh.test']")).not.toBeNull();
+    expect(d.querySelector("[aria-label='Hapus it@lettra.test']")).toBeNull();
+    await waitFor(() => expect((screen.getByLabelText("Dari") as HTMLSelectElement).value).toBe("id2"));
+  });
+
+  it("klik tautan yang teksnya menyebut situs lain ditanyakan dulu", async () => {
+    const backend = await buka((m) => m);
+    const opened: string[] = [];
+    backend.openLink = async (url) => { opened.push(url); };
+    const frame = screen.getByTitle("Isi email") as HTMLIFrameElement;
+    const klik = (text: string) => act(() => { window.dispatchEvent(new MessageEvent("message", { data: { lettra: "link", href: "https://jahat.test/login", text }, source: frame.contentWindow })); });
+    klik("https://bank.test/login");
+    expect(opened).toEqual([]);
+    expect(await screen.findByText("Tautan ini mencurigakan. Tetap buka?")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Batal" }));
+    klik("Masuk ke akun");
+    expect(opened).toEqual(["https://jahat.test/login"]);
   });
 });

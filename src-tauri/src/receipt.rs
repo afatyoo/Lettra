@@ -62,7 +62,8 @@ pub async fn send(a: &Active, id: &str) -> Result<(), Error> {
         crate::ews::send_mime(&a.ews()?, mail.as_bytes()).await?;
     } else {
         let envelope = lettre::address::Envelope::new(Some(me), vec![to]).map_err(|e| Error::Rejected(e.to_string()))?;
-        crate::mailconf::smtp_send_raw(&conf.smtp, &a.password()?, &envelope, mail.as_bytes()).await.map_err(crate::smtp::send_error)?;
+        let mut c = crate::mailconf::smtp_open(&conf.smtp, &a.password()?).await.map_err(crate::smtp::send_error)?;
+        crate::mailconf::smtp_send(&mut c, &envelope, mail.as_bytes()).await.map_err(crate::smtp::send_error)?;
     }
     // Tanda bacanya sudah terkirim: gagal menandai tidak boleh terlihat sebagai gagal kirim.
     if a.is_imap() {

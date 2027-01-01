@@ -73,6 +73,23 @@ pub fn resolve_cid(html: &str, inline: &std::collections::BTreeMap<String, Strin
     out
 }
 
+/// Lampiran ber-Content-ID yang tidak benar-benar tampil sebagai gambar di isi email ditampilkan sebagai lampiran biasa.
+/// Gmail dan Outlook memberi Content-ID juga pada PDF. Dipanggil saat email dibuka, jadi berlaku untuk isi yang sudah tersimpan.
+pub fn reveal_attachments(body: &mut crate::store::Body) {
+    if body.attachments.iter().all(|a| a.cid.is_none()) {
+        return;
+    }
+    let html = clean(&body.html, false);
+    let used: std::collections::HashSet<String> = html.split("src=\"cid:").skip(1).filter_map(|p| p.split('"').next()).map(cid_key).collect();
+    let inline = &body.inline;
+    for a in &mut body.attachments {
+        let shown = a.cid.as_ref().is_some_and(|c| image_mime_ok(&a.mime) && used.contains(c) && inline.get(c).is_some_and(|d| safe_image_data_url(d)));
+        if !shown {
+            a.cid = None;
+        }
+    }
+}
+
 /// Alamat tautan di HTML yang sudah disanitasi, supaya bisa ditampilkan apa adanya.
 #[derive(serde::Serialize, Clone, Debug, PartialEq)]
 pub struct LinkPair {
@@ -188,6 +205,20 @@ mod tests {
         assert!(out.contains(r#"src="data:image/png;base64,AAAA""#), "{out}");
         assert!(out.contains("cid:hilang@x"), "{out}");
         assert!(out.contains("<p>hai</p>"), "{out}");
+    }
+
+    #[test]
+    fn lampiran_ber_content_id_terlihat_kecuali_gambar_yang_tampil() {
+        let file = |name: &str, mime: &str, cid: Option<&str>| crate::store::Attachment { blob_id: name.into(), name: name.into(), mime: mime.into(), size: 1, cid: cid.map(str::to_string) };
+        let mut b = crate::store::Body {
+            html: r#"<p>hai</p><img src="cid:logo@x"><img src="cid:besar@x">"#.into(),
+            attachments: vec![file("logo.png", "image/png", Some("logo@x")), file("a.pdf", "application/pdf", Some("f_abc")), file("besar.png", "image/png", Some("besar@x")), file("foto.png", "image/png", Some("foto@x")), file("b.txt", "text/plain", None)],
+            inline: ["logo@x", "foto@x"].into_iter().map(|c| (c.to_string(), "data:image/png;base64,AA==".to_string())).collect(),
+            ..Default::default()
+        };
+        super::reveal_attachments(&mut b);
+        assert_eq!(b.attachments.iter().filter(|a| a.cid.is_some()).map(|a| a.name.as_str()).collect::<Vec<_>>(), ["logo.png"]);
+        assert_eq!(b.attachments.len(), 5);
     }
 
     #[test]

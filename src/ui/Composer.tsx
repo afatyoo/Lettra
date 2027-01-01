@@ -2,14 +2,15 @@ import { EMPTY_LIBRARY, signatureBlock, signatureFor, type SignatureLibrary } fr
 import { useEffect, useRef, useState } from "react";
 import { IconBold, IconClock, IconDots, IconItalic, IconLink, IconList, IconLock, IconLockOpen, IconMaximize, IconMinus, IconPaperclip, IconSend, IconTemplate, IconTrash, IconX } from "@tabler/icons-react";
 import type { Backend, CryptChoice, CryptMethod, Identity, Outgoing, Upload } from "../data/backend";
+import { KeyLookup } from "./KeyLookup";
 import { methodName } from "./Protection";
-import { Recipients, wrongAddresses } from "./Recipients";
-import { extractCidImages, fileSizeLabel, mentionsAttachment, readBase64 } from "./composeHelpers";
-import { dropDraft, dropServerCopy, newDraftId, pushDraft, saveDraft, serverIdOf, type SaveResult } from "./draftStore";
+import { Recipients, wrongAddresses, parseAddress } from "./Recipients";
+import { extractCidImages, fileSizeLabel, linkUrl, mentionsAttachment, readBase64 } from "./composeHelpers";
+import { draftResult, dropDraft, dropServerCopy, newDraftId, onDraftsChanged, pushDraft, saveDraft, serverIdOf, type SaveResult } from "./draftStore";
 import { scheduleLabel } from "./schedule";
 import { ScheduleMenu } from "./ScheduleMenu";
 import { TemplateMenu } from "./TemplateMenu";
-import { insertTemplate, templateBody } from "./templates";
+import { insertTemplate, quoteStart, templateBody } from "./templates";
 import { modKey } from "./commands";
 import { t } from "../i18n";
 
@@ -45,6 +46,8 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
   const [size, setSize] = useState(() => (draft.files ?? []).reduce((n, f) => n + Math.floor((f.data.length * 3) / 4), 0));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  /** Berkas yang masih dibaca: dikirim sekarang berarti berangkat tanpa lampirannya. */
+  const [reading, setReading] = useState(0);
   const [min, setMin] = useState(false);
   const [big, setBig] = useState(false);
   const [link, setLink] = useState<string | null>(null);
@@ -59,6 +62,11 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
   const [showReplyTo, setShowReplyTo] = useState(!!draft.replyTo);
   const [showOpts, setShowOpts] = useState(!!draft.requestReceipt || draft.priority === "high");
   const [choices, setChoices] = useState<CryptChoice[]>([]);
+  /** Kunci baru disimpan dari jendela ini: periksa lagi. */
+  const [keysSaved, setKeysSaved] = useState(0);
+  const [lookup, setLookup] = useState(false);
+  /** Alamat yang masih diketik di Kepada dan Cc: domainnya belum boleh ditanya. */
+  const [typing, setTyping] = useState({ to: "", cc: "" });
   const [method, setMethod] = useState<CryptMethod>(draft.protect?.method ?? "pgp");
   const [sign, setSign] = useState(!!draft.protect?.sign);
   const [encrypt, setEncrypt] = useState(!!draft.protect?.encrypt);
@@ -92,9 +100,11 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
     if (done.current || (!draft.saved && !edited())) return;
     setStored(saveDraft(backend.account, draftId, {
       to, cc, bcc, subject, html: body.current, inReplyTo: draft.inReplyTo, files,
-      identityId: fromId || null, sendAt, requestReceipt: receipt, priority, replyTo, holdSeconds: holdPicked.current ? hold : undefined, protect,
+      identityId: fromId || null, sendAt, requestReceipt: receipt, priority, replyTo, holdSeconds: holdPicked.current ? hold : undefined, protect, missingFiles: draft.missingFiles,
     }));
   };
+  // Draft terenkripsi disegel sesaat setelah disimpan, jadi kegagalannya menyusul.
+  useEffect(() => onDraftsChanged((id) => { if (id === draftId) setStored(draftResult(backend.account, draftId)); }), [backend, draftId]);
   const holdPicked = useRef(draft.holdSeconds !== undefined);
   const readBody = () => { body.current = editor.current!.innerHTML; text.current = editor.current!.innerText ?? ""; };
   // Dipakai juga oleh kode yang selesai belakangan, jadi isian lain harus yang terbaru.
@@ -132,11 +142,17 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
       backend.cryptCheck!(fromId || null, `${to},${cc}`).then((list) => { if (live) setChoices(list); }).catch(() => {});
     }, 250);
     return () => { live = false; clearTimeout(wait); };
-  }, [backend, fromId, to, cc, keysOpen]);
+  }, [backend, fromId, to, cc, keysOpen, keysSaved]);
+  useEffect(() => {
+    if (backend.cryptLookup && !keysOpen) backend.settings().then((s) => setLookup(s.keyLookup === "1")).catch(() => {});
+  }, [backend, keysOpen]);
   const usable = choices.filter((c) => c.canSign || c.canEncrypt);
   const choice = choices.find((c) => c.method === method);
   /** Enkripsi diminta tetapi kuncinya belum lengkap. */
   const noKeys = encrypt && !!choice && (!choice.canEncrypt || choice.missing.length > 0);
+  const unfinished = [typing.to, typing.cc].map((a) => parseAddress(a).email.toLowerCase());
+  const toFind = (choice?.missing ?? []).filter((a) => !unfinished.includes(a));
+  const missingFiles = (draft.missingFiles ?? []).filter((n) => !files.some((f) => f.name === n));
   const [stopped, setStopped] = useState(false);
   useEffect(() => { if (!noKeys) setStopped(false); }, [noKeys]);
   useEffect(() => {
@@ -149,9 +165,9 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
   useEffect(() => {
     backend.identities().then((list) => {
       setIdentities(list);
-      if (list.length > 0) setFromId((old) => old || list[0].id);
-      // Identitas pertama punya pilihan tanda tangan sendiri: pakai itu, bukan pilihan umum.
-      const first = list[0];
+      if (list.length > 0) setFromId((old) => (list.some((i) => i.id === old) ? old : list[0].id));
+      // Identitas pengirim punya pilihan tanda tangan sendiri: pakai itu, bukan pilihan umum.
+      const first = list.find((i) => i.id === draft.identityId) ?? list[0];
       if (first && library.byIdentity?.[first.id] && !draft.saved && !typed.current) gantiBlok(signatureBlock(signatureFor(library, kind, first.id)));
     }).catch(() => {});
     backend.settings().then((s) => {
@@ -168,7 +184,11 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
     const blok = el.querySelector("[data-signature]");
     if (!html) { blok?.remove(); readBody(); latestSave.current(); return; }
     if (blok) blok.outerHTML = html;
-    else el.insertAdjacentHTML("beforeend", `<p><br></p>${html}`);
+    else {
+      const quote = quoteStart(el);
+      if (quote) quote.insertAdjacentHTML("beforebegin", `${html}<p><br></p>`);
+      else el.insertAdjacentHTML("beforeend", `<p><br></p>${html}`);
+    }
     readBody();
     latestSave.current();
   }
@@ -196,9 +216,11 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
   }
 
   function applyLink() {
-    const url = link?.trim() ?? "";
+    const url = linkUrl(link ?? "");
+    if (!url && link?.trim()) { setError(t("Alamat tautan ini belum benar.")); return; }
     setLink(null);
-    if (!/^(https?:\/\/|mailto:)\S+$/i.test(url) || !range.current) return;
+    setError("");
+    if (!url || !range.current) return;
     const sel = window.getSelection()!;
     editor.current?.focus();
     sel.removeAllRanges();
@@ -211,11 +233,14 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
     const extra = list.reduce((n, f) => n + f.size, 0);
     if (size + extra > MAX_ATTACH) { setError(t("Total lampiran maksimal 20 MB.")); return; }
     const added: Upload[] = [];
+    setReading((n) => n + 1);
     try {
       for (const f of list) added.push({ name: f.name, mime: f.type || "application/octet-stream", data: await readBase64(f) });
     } catch {
       setError(t("Berkas tidak bisa dibaca. Folder tidak bisa dilampirkan, jadikan zip dulu."));
       return;
+    } finally {
+      setReading((n) => n - 1);
     }
     setError("");
     setSize((n) => n + extra);
@@ -223,8 +248,8 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
   }
 
   async function send() {
-    if (busy) return;
-    const wrong = wrongAddresses(to, cc, bcc);
+    if (busy || reading) return;
+    const wrong = wrongAddresses(to, cc, bcc, replyTo);
     if (wrong.length) { setError(t("Alamat ini belum benar: {names}", { names: wrong.join(", ") })); return; }
     // Penjelasannya sudah tampil di atas tombol, jadi cukup ditegaskan.
     if (noKeys) { setError(""); setStopped(true); return; }
@@ -307,10 +332,10 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
         <button className="icon-btn" aria-label={t("Perbesar")} onClick={() => { setBig(!big); setMin(false); }}><IconMaximize size={15} /></button>
         <button className="icon-btn" aria-label={t("Tutup, draft disimpan")} title={t("Tutup, draft disimpan")} onClick={onClose}><IconX size={16} /></button>
       </div>
-      <Recipients id="to" locked={encrypt ? choice?.missing : undefined} label={t("Kepada")} value={to} onChange={setTo} addresses={addresses} autoFocus={!draft.to}
+      <Recipients id="to" locked={encrypt ? choice?.missing : undefined} label={t("Kepada")} value={to} onChange={(v, now) => { setTo(v); setTyping((old) => ({ ...old, to: now })); }} addresses={addresses} autoFocus={!draft.to}
         extra={!showCc && <button className="cc" onClick={() => setShowCc(true)}>{t("Cc Bcc")}</button>} />
       {showCc && <>
-        <Recipients id="cc" locked={encrypt ? choice?.missing : undefined} label={t("Cc")} value={cc} onChange={setCc} addresses={addresses} />
+        <Recipients id="cc" locked={encrypt ? choice?.missing : undefined} label={t("Cc")} value={cc} onChange={(v, now) => { setCc(v); setTyping((old) => ({ ...old, cc: now })); }} addresses={addresses} />
         <Recipients id="bcc" label={t("Bcc")} value={bcc} onChange={setBcc} addresses={addresses} />
       </>}
       <div className="field"><label htmlFor="subj">{t("Subjek")}</label><input id="subj" value={subject} onChange={(e) => setSubject(e.target.value)} /></div>
@@ -324,13 +349,14 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
             if (!berkas) return;
             if (berkas.size > MAX_IMAGE) { setError(t("Gambar paling besar 2 MB.")); return; }
             if (size + berkas.size > MAX_ATTACH) { setError(t("Total lampiran maksimal 20 MB.")); return; }
+            setReading((n) => n + 1);
             void readBase64(berkas).then((data) => {
               const cid = `img-${Date.now()}`;
               document.execCommand("insertHTML", false, `<img data-cid="${cid}" src="data:${berkas.type};base64,${data}">`);
               touched();
               setImages((old) => [...old, { name: `gambar-${old.length + 1}.png`, mime: berkas.type, data, cid }]);
               setSize((n) => n + berkas.size);
-            });
+            }).finally(() => setReading((n) => n - 1));
             return;
           }
           e.preventDefault();
@@ -368,6 +394,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
           {noKeys && <button className="btn-line" onClick={toggleEncrypt}>{t("Matikan enkripsi")}</button>}
         </div>
       )}
+      {encrypt && lookup && method === "pgp" && choice?.canEncrypt && toFind.length > 0 && <KeyLookup backend={backend} missing={toFind} onSaved={() => setKeysSaved((n) => n + 1)} />}
       {!encrypt && draft.protect?.encrypt && (
         <div className="composer-confirm" role="alert"><span>{t("Email yang Anda kutip tadinya dienkripsi. Kalau dikirim begini, isinya bisa dibaca di jalan.")}</span></div>
       )}
@@ -429,12 +456,12 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
           <button className="btn-line" onClick={() => setAsk(null)}>{t("Kembali")}</button>
         </div>
       )}
-      {!!draft.missingFiles?.length && <p className="note composer-error" role="status">{t("Lampiran ini tidak ikut tersimpan, lampirkan lagi: {names}", { names: draft.missingFiles.join(", ") })}</p>}
+      {missingFiles.length > 0 && <p className="note composer-error" role="status">{t("Lampiran ini tidak ikut tersimpan, lampirkan lagi: {names}", { names: missingFiles.join(", ") })}</p>}
       {stored === "noFiles" && <p className="note composer-error" role="status">{t("Lampiran terlalu besar untuk disimpan bersama draft. Kalau Lettra ditutup sebelum email ini dikirim, lampirkan lagi.")}</p>}
       {stored === "memory" && <p className="error composer-error" role="alert">{t("Penyimpanan penuh, jadi draft ini belum tersimpan di komputer. Kirim emailnya atau buang draft lain sebelum menutup Lettra.")}</p>}
       {error && <p className="error composer-error" role="alert">{error}</p>}
       <div className="composer-foot">
-        <button className="send" onClick={send} disabled={busy} title={modKey("Enter")}>{sendAt ? t("Jadwalkan") : t("Kirim")}{" "}<IconSend size={15} /></button>
+        <button className="send" onClick={send} disabled={busy || reading > 0} title={modKey("Enter")}>{sendAt ? t("Jadwalkan") : t("Kirim")}{" "}<IconSend size={15} /></button>
         <button className="icon-btn" aria-label={t("Tebal")} onMouseDown={(e) => e.preventDefault()} onClick={() => format("bold")}><IconBold size={17} /></button>
         <button className="icon-btn" aria-label={t("Miring")} onMouseDown={(e) => e.preventDefault()} onClick={() => format("italic")}><IconItalic size={17} /></button>
         <button className="icon-btn" aria-label={t("Daftar")} onMouseDown={(e) => e.preventDefault()} onClick={() => format("insertUnorderedList")}><IconList size={17} /></button>

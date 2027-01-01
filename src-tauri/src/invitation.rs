@@ -2,6 +2,7 @@
 
 use crate::calendar::{self, parse_participants, strip_mailto, Event};
 use crate::jmap::{Error, Session};
+use crate::recurrence::{format_local, local_to_utc, parse_local};
 use crate::store::Store;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -12,6 +13,8 @@ type Db = Mutex<Store>;
 pub const STATUSES: [&str; 3] = ["accepted", "tentative", "declined"];
 pub const MAX_ICS_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_IMPORT: usize = 200;
+const NO_OCCURRENCE: &str = "Undangan ini untuk satu kejadian dari acara berulang yang belum ada di kalender Anda. Sinkronkan kalendernya, lalu jawab lagi";
+const NOT_INVITED: &str = "Anda tidak tercantum sebagai peserta.";
 const DROP_KEYS: [&str; 7] = ["id", "baseEventId", "calendarIds", "isDraft", "isOrigin", "method", "iCalendar"];
 
 #[derive(Serialize, Clone, Debug, Default, PartialEq)]
@@ -42,10 +45,17 @@ fn same(a: &str, b: &str) -> bool {
 
 /// Id peserta "saya" dalam objek JSCalendar mentah (hasil `parse`).
 pub fn my_participant_id(event: &Value, mine: &[String]) -> Option<String> {
-    event["participants"].as_object()?.iter().find_map(|(id, p)| {
-        let email = calendar::participant_email(p);
-        mine.iter().any(|m| same(m, &email)).then(|| id.clone())
-    })
+    event["participants"].as_object()?.iter().find_map(|(id, p)| is_mine(p, mine).then(|| id.clone()))
+}
+
+fn is_mine(participant: &Value, mine: &[String]) -> bool {
+    let email = calendar::participant_email(participant);
+    mine.iter().any(|m| same(m, &email))
+}
+
+/// Jalur ke status peserta di `PatchObject` (RFC 6901).
+fn status_path(id: &str) -> String {
+    format!("participants/{}/participationStatus", id.replace('~', "~0").replace('/', "~1"))
 }
 
 fn my_participant_in(event: &Event, mine: &[String]) -> Option<calendar::Participant> {
@@ -90,11 +100,110 @@ pub fn map_invitation(blob_id: &str, parsed: &Value, mine: &[String], cached: Op
         ..Default::default()
     };
     if let Some(e) = cached {
-        if let Some(p) = my_participant_in(e, mine) {
+        if parsed["recurrenceId"].is_string() {
+            // Jawaban untuk seluruh seri bukan jawaban untuk undangan kejadian ini.
+            if let Some(status) = occurrence_key(parsed, e).and_then(|k| own_status(e, &k, mine)) {
+                info.my_status = Some(status);
+            }
+        } else if let Some(p) = my_participant_in(e, mine) {
             info.my_status = Some(p.status);
         }
     }
     info
+}
+
+/// Waktu asli kejadian yang diundang (`recurrenceId`), dalam zona serinya: kunci di `recurrenceOverrides`.
+fn occurrence_key(parsed: &Value, series: &Event) -> Option<String> {
+    let at = parse_local(parsed["recurrenceId"].as_str()?)?;
+    let zone = |name: Option<&str>| name.and_then(|z| z.parse::<chrono_tz::Tz>().ok());
+    let from = zone(parsed["recurrenceIdTimeZone"].as_str().or(parsed["timeZone"].as_str()));
+    let at = match (from, zone(series.time_zone.as_deref())) {
+        (Some(from), Some(to)) if from != to && !series.all_day => local_to_utc(Some(from), at).with_timezone(&to).naive_local(),
+        _ => at,
+    };
+    Some(format_local(at))
+}
+
+/// Tempat status saya di perubahan khusus satu kejadian: di daftar peserta miliknya sendiri, atau sebagai
+/// jalur ke peserta serinya.
+fn status_slot<'a>(patch: &'a mut Value, series: &Value, mine: &[String]) -> Option<&'a mut Value> {
+    if !patch.is_object() {
+        *patch = json!({});
+    }
+    let m = patch.as_object_mut()?;
+    if m.get("participants").is_some_and(Value::is_object) {
+        let me = m["participants"].as_object_mut()?.values_mut().find(|p| is_mine(p, mine))?;
+        return Some(&mut me["participationStatus"]);
+    }
+    let whole = m.iter().find(|(k, p)| k.strip_prefix("participants/").is_some_and(|rest| !rest.contains('/')) && p.is_object() && is_mine(p, mine)).map(|(k, _)| k.clone());
+    if let Some(key) = whole {
+        return Some(&mut m[&key]["participationStatus"]);
+    }
+    let id = my_participant_id(series, mine)?;
+    Some(m.entry(status_path(&id)).or_insert(Value::Null))
+}
+
+/// Jawaban saya khusus untuk satu kejadian, menurut cache. None bila mengikuti serinya.
+fn own_status(series: &Event, key: &str, mine: &[String]) -> Option<String> {
+    let people: serde_json::Map<String, Value> = series.participants.iter().map(|p| (p.id.clone(), json!({ "email": p.email }))).collect();
+    let mut patch = series.overrides[key].clone();
+    let status = status_slot(&mut patch, &json!({ "participants": people }), mine)?.as_str().map(str::to_string);
+    status
+}
+
+/// Perubahan untuk menjawab satu kejadian. `raw` adalah acara mentah dari server.
+fn occurrence_answer(raw: &Value, parsed: &Value, status: &str, mine: &[String]) -> Result<Value, Error> {
+    // Hanya kejadian itu yang pernah masuk ke kalender, sebagai acara tersendiri.
+    if raw["recurrenceId"].is_string() && raw["recurrenceId"] == parsed["recurrenceId"] {
+        let id = my_participant_id(raw, mine).ok_or_else(|| Error::Rejected(NOT_INVITED.into()))?;
+        return Ok(json!({ status_path(&id): status }));
+    }
+    let series = calendar::parse_event(raw);
+    let key = occurrence_key(parsed, &series)
+        .filter(|k| (!series.rules.is_empty() || series.overrides.is_object()) && crate::occurrence::view(&series, k).is_some())
+        .ok_or_else(|| Error::Rejected(NO_OCCURRENCE.into()))?;
+    let mut overrides = if series.overrides.is_object() { series.overrides.clone() } else { json!({}) };
+    let slot = status_slot(&mut overrides[&key], raw, mine).ok_or_else(|| Error::Rejected(NOT_INVITED.into()))?;
+    *slot = json!(status);
+    Ok(json!({ "recurrenceOverrides": overrides }))
+}
+
+/// Jawab satu kejadian dari seri. Sama seperti `occurrence::write`: seri dibaca ulang tiap percobaan dan hanya
+/// ditulis bila belum berubah sejak dibaca.
+async fn respond_occurrence(s: &Session, store: &Db, account: &str, id: &str, parsed: &Value, status: &str, mine: &[String]) -> Result<Event, Error> {
+    // Stalwart menolak peserta yang menambah kejadian khusus sekaligus mengirim jawabannya ("Cannot modify
+    // property RDATE"). Kejadiannya disiapkan dulu tanpa kirim, lalu jawabannya jadi perubahan biasa.
+    let (mut prepare, mut prepared) = (false, false);
+    for _ in 0..6 {
+        let r = s.call("CalendarEvent/get", json!({ "accountId": account, "ids": [id] })).await?;
+        let raw = r["list"].get(0).ok_or_else(|| Error::Rejected(NO_OCCURRENCE.into()))?;
+        let patch = occurrence_answer(raw, parsed, if prepare { "needs-action" } else { status }, mine)?;
+        let args = json!({ "accountId": account, "ifInState": r["state"], "update": { id: patch }, "sendSchedulingMessages": !prepare });
+        let done = match s.call("CalendarEvent/set", args).await {
+            Err(Error::Rejected(m)) if m.starts_with("stateMismatch") => continue,
+            other => other?,
+        };
+        if let Err(e) = check_answer(&done, id) {
+            if prepared || prepare {
+                return Err(e);
+            }
+            prepare = true;
+            continue;
+        }
+        if prepare {
+            (prepare, prepared) = (false, true);
+            continue;
+        }
+        return refetch(s, store, account, id).await;
+    }
+    Err(Error::Offline("Acara ini sedang diubah di tempat lain".into()))
+}
+
+fn check_answer(r: &Value, id: &str) -> Result<(), Error> {
+    match r["notUpdated"][id].as_object() {
+        Some(err) => Err(Error::Rejected(format!("Server menolak jawaban: {}", err.get("description").and_then(Value::as_str).unwrap_or("error")))),
+        None => Ok(()),
+    }
 }
 
 pub fn cached_by_uid(store: &Db, uid: &str) -> Option<Event> {
@@ -102,7 +211,10 @@ pub fn cached_by_uid(store: &Db, uid: &str) -> Option<Event> {
         return None;
     }
     let events = store.lock().unwrap_or_else(|p| p.into_inner()).events().ok()?;
-    events.into_iter().find(|e| e.uid == uid)
+    // Seri didahulukan: satu kejadiannya bisa tersimpan sebagai acara sendiri dengan uid yang sama.
+    let mut found: Vec<Event> = events.into_iter().filter(|e| e.uid == uid).collect();
+    let at = found.iter().position(|e| !e.rules.is_empty()).unwrap_or(0);
+    (!found.is_empty()).then(|| found.swap_remove(at))
 }
 
 /// `CalendarEvent/parse` untuk satu blob. Mengembalikan daftar acara mentah.
@@ -148,6 +260,10 @@ pub async fn respond(s: &Session, store: &Db, account: &str, blob_id: &str, stat
         return Err(Error::Rejected("Acara ini sudah dibatalkan".into()));
     }
     let uid = first["uid"].as_str().unwrap_or_default().to_string();
+    if first["recurrenceId"].is_string() {
+        let series = cached_by_uid(store, &uid).ok_or_else(|| Error::Rejected(NO_OCCURRENCE.into()))?;
+        return respond_occurrence(s, store, account, &series.id, &first, status, mine).await;
+    }
     let (event_id, participant) = match cached_by_uid(store, &uid) {
         Some(e) => {
             let p = my_participant_in(&e, mine).map(|p| p.id);
@@ -155,7 +271,7 @@ pub async fn respond(s: &Session, store: &Db, account: &str, blob_id: &str, stat
         }
         None => {
             if my_participant_id(&first, mine).is_none() {
-                return Err(Error::Rejected("Anda tidak tercantum sebagai peserta.".into()));
+                return Err(Error::Rejected(NOT_INVITED.into()));
             }
             let calendar_id = calendar::default_calendar(store).ok_or_else(|| Error::Rejected("Belum ada kalender".into()))?;
             let ids = create_events(s, account, &calendar_id, std::slice::from_ref(&first)).await?;
@@ -166,15 +282,12 @@ pub async fn respond(s: &Session, store: &Db, account: &str, blob_id: &str, stat
             (id, p)
         }
     };
-    let participant = participant.ok_or_else(|| Error::Rejected("Anda tidak tercantum sebagai peserta.".into()))?;
-    let path = format!("participants/{participant}/participationStatus");
+    let participant = participant.ok_or_else(|| Error::Rejected(NOT_INVITED.into()))?;
+    let path = status_path(&participant);
     let r = s
         .call("CalendarEvent/set", json!({ "accountId": account, "update": { event_id.clone(): { path: status } }, "sendSchedulingMessages": true }))
         .await?;
-    if let Some(err) = r["notUpdated"][&event_id].as_object() {
-        let detail = err.get("description").and_then(Value::as_str).unwrap_or("error");
-        return Err(Error::Rejected(format!("Server menolak jawaban: {detail}")));
-    }
+    check_answer(&r, &event_id)?;
     refetch(s, store, account, &event_id).await
 }
 
@@ -264,6 +377,60 @@ mod tests {
         e.participants.iter_mut().for_each(|p| if p.email == "uji@lettra.test" { p.status = "accepted".into() });
         let i = map_invitation("blob1", &parsed(), &mine(), Some(&e));
         assert_eq!(i.my_status.as_deref(), Some("accepted"));
+    }
+
+    /// Seri mingguan di zona New York; undangannya menyebut kejadian yang sama di zona Jakarta.
+    fn weekly() -> Value {
+        json!({
+            "id": "s1", "uid": "rapat-1@contoh.test", "calendarIds": { "b": true }, "title": "Rapat proyek",
+            "start": "2026-12-02T21:00:00", "timeZone": "America/New_York", "duration": "PT1H",
+            "recurrenceRules": [{ "frequency": "weekly" }],
+            "participants": { "p/1": { "calendarAddress": "mailto:uji@lettra.test", "participationStatus": "accepted" } }
+        })
+    }
+
+    fn one_invite(at: &str) -> Value {
+        let mut v = parsed();
+        v["recurrenceId"] = json!(at);
+        v
+    }
+
+    #[test]
+    fn jawaban_satu_kejadian_tidak_mengubah_seri() {
+        let answer = |raw: &Value, at: &str| occurrence_answer(raw, &one_invite(at), "declined", &mine());
+        let p = answer(&weekly(), "2026-12-10T09:00:00").unwrap();
+        assert_eq!(p, json!({ "recurrenceOverrides": { "2026-12-09T21:00:00": { "participants/p~11/participationStatus": "declined" } } }));
+
+        // Perubahan khusus yang sudah ada tetap, dan daftar peserta milik kejadian itu yang diubah.
+        let mut raw = weekly();
+        raw["recurrenceOverrides"] = json!({
+            "2026-12-09T21:00:00": { "title": "Lain", "participants": { "q": { "email": "uji@lettra.test", "name": "Uji" }, "r": { "email": "x@y.test" } } },
+            "2026-12-16T21:00:00": { "excluded": true }
+        });
+        let p = answer(&raw, "2026-12-10T09:00:00").unwrap();
+        let o = &p["recurrenceOverrides"];
+        assert_eq!(o["2026-12-09T21:00:00"], json!({ "title": "Lain", "participants": { "q": { "email": "uji@lettra.test", "name": "Uji", "participationStatus": "declined" }, "r": { "email": "x@y.test" } } }));
+        assert_eq!(o["2026-12-16T21:00:00"], json!({ "excluded": true }));
+
+        // Kejadian yang tidak ada atau sudah dihapus ditolak, bukan dijawab untuk seluruh seri.
+        assert!(answer(&raw, "2026-12-17T09:00:00").is_err());
+        assert!(answer(&raw, "2026-12-11T09:00:00").is_err());
+        let mut single = weekly();
+        single.as_object_mut().unwrap().remove("recurrenceRules");
+        assert!(answer(&single, "2026-12-03T09:00:00").is_err());
+        // Kejadian yang tersimpan sebagai acara sendiri.
+        single["recurrenceId"] = json!("2026-12-10T09:00:00");
+        single["participants"] = json!({ "p1": { "email": "uji@lettra.test" } });
+        assert_eq!(answer(&single, "2026-12-10T09:00:00").unwrap(), json!({ "participants/p1/participationStatus": "declined" }));
+    }
+
+    #[test]
+    fn status_satu_kejadian_bukan_status_serinya() {
+        let mut raw = weekly();
+        let status = |raw: &Value| map_invitation("b", &one_invite("2026-12-10T09:00:00"), &mine(), Some(&calendar::parse_event(raw))).my_status;
+        assert_eq!(status(&raw).as_deref(), Some("needs-action"));
+        raw["recurrenceOverrides"] = json!({ "2026-12-09T21:00:00": { "participants/p~11/participationStatus": "declined" } });
+        assert_eq!(status(&raw).as_deref(), Some("declined"));
     }
 
     #[test]

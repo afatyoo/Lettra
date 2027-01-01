@@ -39,7 +39,7 @@ pub fn missing(ring: &Ring, method: Method, list: &str) -> Result<Vec<String>, S
 /// Email ini tahan komputer kuantum hanya kalau setiap salinan kuncinya dibungkus ML-KEM, juga yang untuk pengirim.
 pub fn post_quantum(ring: &Ring, list: &str, from: &str) -> Result<bool, String> {
     let to = addresses(list)?;
-    Ok(!to.is_empty() && to.iter().map(String::as_str).chain([from]).all(|a| ring.post_quantum_to(a)))
+    Ok(!to.is_empty() && to.iter().map(String::as_str).chain([from]).all(|a| ring.post_quantum_to(a, a.eq_ignore_ascii_case(from))))
 }
 
 /// Periksa sebelum masuk antrean, supaya masalahnya terlihat saat jendela tulis masih terbuka.
@@ -53,7 +53,7 @@ pub fn check(ring: &Ring, o: &Outgoing, from: &str) -> Result<(), String> {
             return Err("Bcc tidak bisa dipakai bersama enkripsi, karena penerima lain bisa melihat bahwa email ini juga dienkripsi untuknya".into());
         }
         // Tanpa kunci sendiri, email di Terkirim tidak akan bisa dibuka lagi.
-        if !ring.can_encrypt_to(p.method, from)? {
+        if !ring.can_encrypt_self(p.method, from)? {
             return Err(format!("Anda belum punya kunci untuk {from}"));
         }
         let lost = missing(ring, p.method, &format!("{},{}", o.to, o.cc))?;
@@ -88,7 +88,7 @@ pub fn apply(ring: &Ring, raw: Vec<u8>, o: &Outgoing, from: &str) -> Result<Vec<
                 out.extend_from_slice(b"\r\n");
             }
             if p.encrypt {
-                let keys = to.iter().map(|a| ring.pgp_to(a)).collect::<Result<Vec<_>, _>>()?;
+                let keys = to.iter().map(|a| ring.pgp_to(a, a.eq_ignore_ascii_case(from))).collect::<Result<Vec<_>, _>>()?;
                 let armor = pgp::encrypt(&inner, &keys, signer.as_ref())?;
                 multipart(
                     "multipart/encrypted; protocol=\"application/pgp-encrypted\"",
@@ -116,7 +116,7 @@ pub fn apply(ring: &Ring, raw: Vec<u8>, o: &Outgoing, from: &str) -> Result<Vec<
                 );
             }
             if p.encrypt {
-                let certs = to.iter().map(|a| ring.smime_to(a)).collect::<Result<Vec<_>, _>>()?;
+                let certs = to.iter().map(|a| ring.smime_to(a, a.eq_ignore_ascii_case(from))).collect::<Result<Vec<_>, _>>()?;
                 let cms = smime::encrypt(&entity, &certs)?;
                 entity = format!("Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name=\"smime.p7m\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"smime.p7m\"\r\n\r\n{}", base64_lines(&cms)).into_bytes();
             }

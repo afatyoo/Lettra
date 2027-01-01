@@ -40,7 +40,7 @@ export async function saveTemplates(backend: Backend, list: Template[]): Promise
 }
 
 /** Awal kutipan email yang dibalas: baris "Pada ..., ... menulis:" atau blok kutipannya. */
-function quoteStart(editor: HTMLElement): Element | null {
+export function quoteStart(editor: HTMLElement): Element | null {
   const marked = editor.querySelector("[data-quote]");
   if (marked) return marked;
   const quote = editor.querySelector("blockquote");

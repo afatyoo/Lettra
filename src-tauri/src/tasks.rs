@@ -1,13 +1,13 @@
 //! Tugas: satu tugas disimpan sebagai satu email berisi VCALENDAR dengan satu VTODO.
 //! Modul ini murni (tanpa jaringan dan penyimpanan).
 
-use crate::calendar::{Event, Rule};
+use crate::calendar::Rule;
 use crate::pst::encode_word;
-use crate::recurrence::{expand, format_local, local_to_utc, parse_local, weekday_code};
+use crate::recurrence::{collect_rule, format_local, local_to_utc, parse_local, weekday_code};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, SecondsFormat, Utc, Weekday};
 use chrono_tz::Tz;
-use mail_parser::{HeaderForm, MessageParser, MimeHeaders};
+use mail_parser::{HeaderForm, MimeHeaders};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -544,7 +544,7 @@ fn header(msg: &mail_parser::Message<'_>, name: &'static str) -> Option<String> 
 
 /// None bila email ini bukan tugas Lettra atau VTODO-nya rusak.
 pub fn parse_message(raw: &[u8], id: &str) -> Option<Task> {
-    let msg = MessageParser::default().parse(raw)?;
+    let msg = crate::mime::parse(raw)?;
     if !header(&msg, "X-Lettra-Type")?.eq_ignore_ascii_case("task") {
         return None;
     }
@@ -900,16 +900,17 @@ pub fn build_message(t: &Task, from: &str) -> Vec<u8> {
 
 // ---------- Pengulangan ----------
 
-/// Kemunculan sesudah `from`, dan apakah daftar terpotong oleh batas aman expand.
+/// Kemunculan sesudah `from`, dan apakah daftar terpotong oleh batas aman.
 fn occurrences(rule: &Rule, from: NaiveDateTime) -> (Vec<NaiveDateTime>, bool) {
     let last = end_of_day(NaiveDate::from_ymd_opt(9999, 12, 31).unwrap_or(from.date()));
     let until = rule.until.as_deref().and_then(parse_until).map_or(last, |u| u.min(last));
     // Hitungan dijaga pemanggil, supaya tanggal awal yang di luar pola tidak mengacaukannya.
-    let rule = Rule { count: None, until: Some(format_local(until)), ..rule.clone() };
-    let event = Event { start: format_local(from), duration: "PT1M".into(), rules: vec![rule], ..Default::default() };
-    let found = expand(&event, from.and_utc(), last.and_utc() + Duration::days(1));
-    let capped = found.len() >= crate::recurrence::MAX_OCCURRENCES - 1;
-    (found.iter().filter_map(|o| parse_local(&o.local_start)).filter(|at| *at > from).collect(), capped)
+    let rule = Rule { count: None, until: None, ..rule.clone() };
+    let mut found = Vec::new();
+    collect_rule(&rule, from, until, &mut found);
+    let capped = found.len() >= crate::recurrence::MAX_OCCURRENCES;
+    found.retain(|at| *at > from);
+    (found, capped)
 }
 
 /// Tugas berikutnya dari tugas berulang yang baru selesai; None bila aturannya sudah habis.
@@ -919,9 +920,14 @@ pub fn next_task(done: &Task, new_uid: &str, now: DateTime<Utc>) -> Option<Task>
 
 fn next_task_in(done: &Task, new_uid: &str, now: DateTime<Utc>, local: Option<Tz>) -> Option<Task> {
     let rule = done.rule.as_ref().filter(|r| rule_ok(r))?;
-    let due = parse_when(done.due.as_deref()?)?;
-    let zone = if due.timed { zone_of(done).or(local) } else { local };
+    let due = match done.due.as_deref() {
+        Some(d) => Some(parse_when(d)?),
+        None => None,
+    };
+    let zone = if due.is_some_and(|d| d.timed) { zone_of(done).or(local) } else { local };
     let today = now.with_timezone(&zone.unwrap_or(Tz::UTC)).date_naive();
+    // Tenggatnya dikosongkan: pengulangan dihitung dari hari ini.
+    let due = due.unwrap_or(When { at: midnight(today), timed: false });
     let count = rule.count.filter(|n| *n > 0);
 
     // Kemunculan yang terlewat ikut memakai jatah COUNT, sama seperti di kalender.
@@ -969,6 +975,7 @@ fn next_task_in(done: &Task, new_uid: &str, now: DateTime<Utc>, local: Option<Tz
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mail_parser::MessageParser;
 
     const FROM: &str = "tyo@example.com";
 
@@ -1374,7 +1381,9 @@ mod tests {
         assert_eq!(step_due("2026-01-05T08:00:00", rule("daily", &[], None), early).as_deref(), Some("2026-01-06T08:00:00"));
         assert!(step("2026-01-05", rule("daily", &[], None), early).unwrap().start.is_none());
         assert!(next_task(&base(), "n", at(early)).is_none());
-        assert!(next_task(&Task { rule: Some(rule("daily", &[], None)), ..base() }, "n", at(early)).is_none());
+        // Tanpa tenggat dihitung dari hari ini di zona komputer (07:00 WIB tanggal 1).
+        let undated = Task { rule: Some(rule("daily", &[], None)), ..base() };
+        assert_eq!(next_task_in(&undated, "n", at(early), Some(Tz::Asia__Jakarta)).and_then(|t| t.due).as_deref(), Some("2026-01-02"));
     }
 
     #[test]

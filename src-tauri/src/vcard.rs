@@ -291,6 +291,34 @@ pub fn edit(text: &str, before: &Contact, input: &ContactInput) -> Option<String
     Some(list.into_iter().map(|l| l.raw).collect())
 }
 
+/// Tambahkan isi `other` yang tidak ditampilkan Lettra (alamat, catatan, foto, dan lainnya) ke `text`, untuk kontak yang digabung.
+/// Yang hanya boleh satu, misalnya ulang tahun, mengikuti `text`.
+pub fn absorb(text: &str, other: &str) -> String {
+    const HANDLED: [&str; 14] = ["", "BEGIN", "END", "VERSION", "UID", "FN", "N", "EMAIL", "TEL", "ORG", "PRODID", "REV", "KIND", "X-ADDRESSBOOKSERVER-KIND"];
+    const ONE: [&str; 7] = ["BDAY", "ANNIVERSARY", "PHOTO", "GENDER", "TITLE", "ROLE", "NICKNAME"];
+    let mut list = lines(text);
+    let extra = lines(other);
+    let version = |l: &[Line]| l.iter().find(|l| l.name() == "VERSION").map(|l| l.value().trim().to_string());
+    // Isi biner ditulis berbeda di versi 3 dan 4.
+    let same_version = version(&list) == version(&extra);
+    // Nama kelompok (item1) bisa sudah dipakai untuk baris lain.
+    let mut prefix = "m".to_string();
+    while list.iter().any(|l| l.group().starts_with(&prefix)) {
+        prefix.push('m');
+    }
+    let wanted = |l: &Line| {
+        let name = l.name();
+        !HANDLED.contains(&name.as_str()) && !name.starts_with("X-AB") && !(!same_version && matches!(name.as_str(), "PHOTO" | "LOGO" | "SOUND" | "KEY"))
+            && !list.iter().any(|x| x.name() == name && (ONE.contains(&name.as_str()) || x.value() == l.value()))
+    };
+    let take: Vec<&Line> = extra.iter().filter(|l| wanted(l)).collect();
+    let label = |l: &Line| l.name().starts_with("X-AB") && !l.group().is_empty() && take.iter().any(|t| t.group() == l.group());
+    let new: Vec<Line> = extra.iter().filter(|l| wanted(l) || label(l)).map(|l| if l.group().is_empty() { Line::new(l.text.clone()) } else { Line::new(format!("{prefix}{}", l.text)) }).collect();
+    let at = end(&list);
+    list.splice(at..at, new);
+    list.into_iter().map(|l| l.raw).collect()
+}
+
 fn member(prop: &str, uid: &str) -> String {
     format!("{prop}:urn:uuid:{}", escape(uid))
 }
@@ -429,6 +457,16 @@ pub fn with_uid(card: &str, uid: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gabungan_membawa_isi_yang_tidak_ditampilkan() {
+        let main = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Budi\r\nBDAY:1990-01-01\r\nNOTE:Satu\r\nitem1.EMAIL:a@x.test\r\nitem1.X-ABLabel:Kantor\r\nUID:1\r\nEND:VCARD\r\n";
+        let other = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Budi S\r\nBDAY:1991-01-01\r\nNOTE:Dua\r\nitem1.ADR:;;Jalan Mawar 1;;;;\r\nitem1.X-ABLabel:Rumah\r\nitem2.TEL:1\r\nitem2.X-ABLabel:Lama\r\nPHOTO;ENCODING=b:AAAA\r\nUID:2\r\nEND:VCARD\r\n";
+        let out = absorb(main, other);
+        assert_eq!(out, main.replace("END:", "NOTE:Dua\r\nmitem1.ADR:;;Jalan Mawar 1;;;;\r\nmitem1.X-ABLabel:Rumah\r\nPHOTO;ENCODING=b:AAAA\r\nEND:"));
+        assert_eq!(absorb(&out, other), out, "diulang tidak menggandakan");
+        assert!(!absorb(main, &other.replace("VERSION:3.0", "VERSION:4.0")).contains("PHOTO"));
+    }
 
     #[test]
     fn kontak_apple_dan_versi_empat() {

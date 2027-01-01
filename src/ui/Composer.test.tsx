@@ -50,7 +50,7 @@ describe("Composer, tanda tangan berformat", () => {
   const library = {
     list: [
       { id: "s1", name: "Kantor", text: "Uji", html: `<b>Uji</b><br><img data-cid="sig-logo" src="${logo}">` },
-      { id: "s2", name: "Tim", text: "Tim Aktiva" },
+      { id: "s2", name: "Tim", text: "Tim Uji" },
     ],
     newId: "s1", replyId: "s1", byIdentity: { b: { newId: "s2", replyId: "s2" } },
   };
@@ -59,7 +59,7 @@ describe("Composer, tanda tangan berformat", () => {
     render(<Composer draft={draft} backend={backendTiruan()} addresses={[]} onClose={() => {}} library={library} />);
     const pilih = await screen.findByLabelText("Dari");
     fireEvent.change(pilih, { target: { value: "b" } });
-    await waitFor(() => expect(document.querySelector("[data-signature]")!.textContent).toContain("Tim Aktiva"));
+    await waitFor(() => expect(document.querySelector("[data-signature]")!.textContent).toContain("Tim Uji"));
   });
   it("logo tanda tangan ikut terkirim sebagai lampiran inline", async () => {
     localStorage.clear();
@@ -112,5 +112,79 @@ describe("Composer, sebelum kirim", () => {
     kirim();
     await waitFor(() => expect(b.send).toHaveBeenCalledTimes(1));
     expect((b.send as ReturnType<typeof vi.fn>).mock.calls[0][0].attachments).toEqual([{ name: "laporan.txt", mime: "text/plain", data: "aXNp" }]);
+  });
+});
+
+describe("Composer, tautan, Balas ke, dan letak tanda tangan", () => {
+  const isi = () => screen.getByRole("textbox", { name: "Isi email" });
+  it("alamat tanpa https dilengkapi, yang salah diberi tahu", async () => {
+    const exec = vi.fn();
+    Object.defineProperty(document, "execCommand", { value: exec, configurable: true });
+    render(<Composer draft={{ ...emptyDraft, html: "<p>halo</p>" }} backend={backendTiruan()} addresses={[]} onClose={() => {}} />);
+    const r = document.createRange();
+    r.selectNodeContents(isi());
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(r);
+    fireEvent.click(screen.getByRole("button", { name: "Tautan" }));
+    fireEvent.change(screen.getByLabelText("Alamat tautan"), { target: { value: "javascript:alert(1)" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sisipkan" }));
+    expect(screen.getByRole("alert").textContent).toBe("Alamat tautan ini belum benar.");
+    expect(exec).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Alamat tautan"), { target: { value: "contoh.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sisipkan" }));
+    expect(exec).toHaveBeenCalledWith("createLink", false, "https://contoh.com");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("Balas ke yang salah ditahan sebelum masuk Kotak Keluar", async () => {
+    const b = backendTiruan();
+    render(<Composer draft={{ ...emptyDraft, to: "b@x.test", subject: "S", replyTo: "balas" }} backend={b} addresses={[]} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Kirim" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("balas");
+    expect(b.send).not.toHaveBeenCalled();
+  });
+
+  it("balasan memakai identitas dan tanda tangan draft, di atas kutipan, lalu ikut terkirim", async () => {
+    const b = backendTiruan();
+    const lib = { list: [{ id: "s2", name: "Tim", text: "Tim Uji" }], newId: null, replyId: null, byIdentity: { b: { newId: "s2", replyId: "s2" } } };
+    render(<Composer library={lib} backend={b} addresses={[]} onClose={() => {}}
+      draft={{ ...emptyDraft, to: "b@x.test", subject: "Re: S", inReplyTo: "m", identityId: "b", html: "<p><br></p><p data-quote>Pada x, y menulis:</p><blockquote>lama</blockquote>" }} />);
+    await waitFor(() => expect(isi().textContent).toContain("Tim Uji"));
+    expect(isi().innerHTML.indexOf("Tim Uji")).toBeLessThan(isi().innerHTML.indexOf("data-quote"));
+    expect((screen.getByLabelText("Dari") as HTMLSelectElement).value).toBe("b");
+    fireEvent.click(screen.getByRole("button", { name: "Kirim" }));
+    await waitFor(() => expect(b.send).toHaveBeenCalled());
+    expect((b.send as ReturnType<typeof vi.fn>).mock.calls[0][0].identityId).toBe("b");
+  });
+});
+
+describe("Composer, sebelum kirim", () => {
+  it("menunggu berkas yang masih dibaca, supaya lampirannya ikut", async () => {
+    const b = backendTiruan();
+    const readers: FileReader[] = [];
+    const baca = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (this: FileReader) { readers.push(this); });
+    try {
+      render(<Composer draft={{ ...emptyDraft, to: "budi@contoh.test", subject: "Laporan" }} backend={b} addresses={[]} onClose={() => {}} />);
+      await screen.findByLabelText("Dari");
+      fireEvent.change(document.querySelector("input[type=file]")!, { target: { files: [new File(["isi"], "laporan.txt", { type: "text/plain" })] } });
+      fireEvent.click(screen.getByRole("button", { name: /^Kirim/ }));
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Enter", ctrlKey: true });
+      expect(b.send).not.toHaveBeenCalled();
+      Object.defineProperty(readers[0], "result", { value: "data:text/plain;base64,aXNp" });
+      readers[0].onload!({} as ProgressEvent<FileReader>);
+      await screen.findByText("laporan.txt");
+      fireEvent.click(screen.getByRole("button", { name: /^Kirim/ }));
+      await waitFor(() => expect(b.send).toHaveBeenCalledTimes(1));
+      expect((b.send as ReturnType<typeof vi.fn>).mock.calls[0][0].attachments).toHaveLength(1);
+    } finally { baca.mockRestore(); }
+  });
+
+  it("identitas yang sudah dihapus diganti dengan yang terlihat di layar", async () => {
+    const b = backendTiruan();
+    render(<Composer draft={{ ...emptyDraft, to: "budi@contoh.test", subject: "Halo", identityId: "sudah-dihapus" }} backend={b} addresses={[]} onClose={() => {}} />);
+    const from = await screen.findByLabelText("Dari") as HTMLSelectElement;
+    fireEvent.click(screen.getByRole("button", { name: /^Kirim/ }));
+    await waitFor(() => expect(b.send).toHaveBeenCalled());
+    expect((b.send as ReturnType<typeof vi.fn>).mock.calls[0][0].identityId).toBe(from.value);
   });
 });

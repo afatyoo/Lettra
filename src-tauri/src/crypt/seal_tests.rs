@@ -60,6 +60,40 @@ fn openpgp_tanda_tangan_dan_enkripsi_sampai_ke_penerima() {
 }
 
 #[test]
+fn salinan_sendiri_selalu_memakai_kunci_yang_bisa_dibuka() {
+    let budi = pgp::generate("Budi", BUDI, false).unwrap().to_public_key();
+    let other = pgp::generate("Sari", SARI, false).unwrap().to_public_key();
+    let o = mail(Method::Pgp, false, true);
+    // Hanya kunci publik dari perangkat lain: ditolak, bukan dikirim dengan salinan yang tidak bisa dibuka.
+    let (_x, a) = ring();
+    a.add_pgp(&budi).unwrap();
+    a.add_pgp(&other).unwrap();
+    assert_eq!(check(&a, &o, SARI).unwrap_err(), format!("Anda belum punya kunci untuk {SARI}"));
+    assert!(apply(&a, raw(&o), &o, SARI).is_err());
+    // Kunci publik itu disimpan belakangan daripada kunci sendiri.
+    let (_y, a) = ring();
+    a.add_pgp(&budi).unwrap();
+    a.add_pgp_secret(&pgp::generate("Sari", SARI, false).unwrap()).unwrap();
+    a.add_pgp(&other).unwrap();
+    let sent = apply(&a, raw(&o), &o, SARI).unwrap();
+    assert!(open(&sent, SARI, &a).unwrap().protection.opened);
+}
+
+#[test]
+fn teks_di_luar_bagian_bertanda_tangan_tidak_ikut_ditandatangani() {
+    let ((_x, a), (_y, b)) = pgp_pair();
+    let o = mail(Method::Pgp, true, false);
+    let sent = apply(&a, raw(&o), &o, SARI).unwrap();
+    let at = sent.windows(13).position(|w| w == b"Content-Type:").unwrap();
+    let mixed = [&sent[..at], b"Content-Type: multipart/mixed; boundary=luar\r\n\r\n--luar\r\n", &sent[at..], b"\r\n--luar\r\nContent-Type: text/plain\r\n\r\nKirim uang ke sini\r\n--luar--\r\n"].concat();
+    assert!(crate::mime::body_from(&mixed, "x:").unwrap().text.contains("Kirim uang"));
+    // Yang diaku bertanda tangan sah hanya boleh isi bagian yang ditandatangani.
+    if let Some(got) = open(&mixed, SARI, &b) {
+        assert!(got.protection.signature != Signature::Valid || !text(&got.inner.unwrap_or_default()).contains("Kirim uang"));
+    }
+}
+
+#[test]
 fn isi_yang_diubah_ketahuan() {
     let ((_x, a), (_y, b)) = pgp_pair();
     let o = mail(Method::Pgp, true, false);
@@ -111,6 +145,62 @@ fn kunci_pengirim_ditawarkan_lalu_dipercaya() {
     assert!(open(&sent, BUDI, &other).unwrap().protection.offer.is_none());
 }
 
+/// Kunci milik `a` yang juga mengaku punya alamat `b`.
+fn two_addresses(a: &str, b: &str) -> ::pgp::composed::SignedSecretKey {
+    let mut k = pgp::generate("Jahat", a, false).unwrap();
+    let id = pgp::generate("Bank", b, false).unwrap().details.users.remove(0).id;
+    k.details.users.push(id.sign(&mut rand10::rng(), &k.primary_key, k.primary_key.public_key(), &::pgp::types::Password::empty()).unwrap());
+    k
+}
+
+#[test]
+fn kunci_yang_ditawarkan_hanya_dipercaya_untuk_alamat_pengirimnya() {
+    let (_x, evil) = ring();
+    evil.add_pgp_secret(&two_addresses(SARI, BUDI)).unwrap();
+    let o = mail(Method::Pgp, true, false);
+    let sent = apply(&evil, raw(&o), &o, SARI).unwrap();
+    let (_y, me) = ring();
+    let offer = open(&sent, SARI, &me).unwrap().protection.offer.unwrap();
+    assert_eq!(offer.emails, [SARI], "yang ditawarkan sama dengan yang disimpan");
+    save_offer(&sent, SARI, &me, &offer.id).unwrap();
+    assert_eq!(open(&sent, SARI, &me).unwrap().protection.signature, Signature::Valid);
+    assert_eq!(open(&sent, BUDI, &me).unwrap().protection.signature, Signature::Mismatch, "email palsu atas nama Budi");
+    assert!(!me.can_encrypt_to(Method::Pgp, BUDI).unwrap());
+}
+
+/// Sertifikat buatan sendiri yang juga mengaku punya alamat orang lain. Isinya tidak bisa dipangkas seperti kunci OpenPGP.
+#[test]
+fn sertifikat_tak_dipercaya_dengan_alamat_lain_tidak_ditawarkan() {
+    let (_x, evil) = ring();
+    evil.import(include_bytes!("testdata/dua-alamat.p12"), "uji").unwrap();
+    let o = mail(Method::Smime, true, false);
+    let sent = apply(&evil, raw(&o), &o, SARI).unwrap();
+    let (_y, me) = ring();
+    let p = open(&sent, SARI, &me).unwrap().protection;
+    assert_eq!(p.signature, Signature::Unverified);
+    assert!(p.offer.is_none(), "menyimpannya membuat email palsu dari {BUDI} tampak sah");
+}
+
+#[test]
+fn pesan_openpgp_tanpa_enkripsi_tidak_disebut_terenkripsi() {
+    use ::pgp::composed::{ArmorOptions, MessageBuilder};
+    let ((_x, a), (_y, b)) = pgp_pair();
+    let key = a.pgp_mine().unwrap().remove(0);
+    let part = b"Content-Type: text/plain\r\n\r\nHalo terbuka".to_vec();
+    for sign in [false, true] {
+        let mut m = MessageBuilder::from_bytes("", part.clone());
+        if sign {
+            m.sign(&key.primary_key, ::pgp::types::Password::empty(), ::pgp::crypto::hash::HashAlgorithm::Sha256);
+        }
+        let armor = m.to_armored_string(&mut rand10::rng(), ArmorOptions::default()).unwrap();
+        let mail = format!("From: {SARI}\r\nContent-Type: multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=b\r\n\r\n--b\r\nContent-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n\r\n--b\r\nContent-Type: application/octet-stream\r\n\r\n{armor}\r\n--b--\r\n");
+        let got = open(mail.as_bytes(), SARI, &b).unwrap();
+        assert!(!got.protection.encrypted, "siapa pun di jalan bisa membaca email ini");
+        assert_eq!(got.protection.signature, if sign { Signature::Valid } else { Signature::None });
+        assert!(text(&got.inner.unwrap()).contains("Halo terbuka"));
+    }
+}
+
 #[test]
 fn email_untuk_orang_lain_tidak_terbuka() {
     let ((_x, a), _) = pgp_pair();
@@ -125,7 +215,7 @@ fn email_untuk_orang_lain_tidak_terbuka() {
 #[test]
 fn openpgp_di_dalam_teks_biasa() {
     let ((_x, a), (_y, b)) = pgp_pair();
-    let armor = pgp::encrypt("Halo é".as_bytes(), &[a.pgp_to(BUDI).unwrap()], None).unwrap();
+    let armor = pgp::encrypt("Halo é".as_bytes(), &[a.pgp_to(BUDI, false).unwrap()], None).unwrap();
     let mail = format!("From: {SARI}\r\nContent-Type: text/plain\r\n\r\n{armor}");
     let got = open(mail.as_bytes(), SARI, &b).unwrap();
     assert!(got.protection.opened);

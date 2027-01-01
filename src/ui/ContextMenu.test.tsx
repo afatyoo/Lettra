@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { ContextMenu } from "./ContextMenu";
 
 function setup() {
@@ -43,5 +43,36 @@ describe("ContextMenu", () => {
     const { onClose } = setup();
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("fokus sungguhan ikut item yang disorot, dan menggulir isi menu tidak menutupnya", () => {
+    const { onClose } = setup();
+    const menu = screen.getByRole("menu");
+    expect(document.activeElement).toBe(screen.getByText("Balas"));
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(screen.getByText("Hapus"));
+    fireEvent.scroll(menu);
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.scroll(window);
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("Tab ke item lain lalu Enter menjalankan item itu", () => {
+    const { onBalas, onHapus } = setup();
+    act(() => screen.getByText("Hapus").focus());
+    fireEvent.keyDown(screen.getByText("Hapus"), { key: "Enter" });
+    expect(onHapus).toHaveBeenCalled();
+    expect(onBalas).not.toHaveBeenCalled();
+  });
+
+  it("setelah ditutup, fokus kembali ke tempat semula", () => {
+    const row = document.createElement("button");
+    document.body.append(row);
+    row.focus();
+    const { unmount } = render(<ContextMenu x={1} y={1} onClose={() => {}} items={[{ id: "a", label: "A" }]} />);
+    expect(document.activeElement).not.toBe(row);
+    unmount();
+    expect(document.activeElement).toBe(row);
+    row.remove();
   });
 });

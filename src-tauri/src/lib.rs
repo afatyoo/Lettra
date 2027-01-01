@@ -39,7 +39,11 @@ pub mod pim_sync;
 #[cfg(test)]
 mod pim_live_tests;
 #[cfg(test)]
+mod pim_flow_tests;
+#[cfg(test)]
 mod imap_fault_tests;
+#[cfg(test)]
+mod mail_flow_tests;
 pub mod pop3;
 pub mod pst;
 pub mod pst_recur;
@@ -115,6 +119,10 @@ pub fn run() {
             crypt::commands::crypt_export,
             crypt::commands::crypt_save_sender,
             crypt::commands::crypt_check,
+            crypt::commands::crypt_lookup,
+            crypt::commands::crypt_lookup_save,
+            crypt::commands::draft_seal,
+            crypt::commands::draft_open,
             commands::mail_discover,
             commands::mail_test,
             commands::mail_add,
@@ -217,6 +225,7 @@ pub fn run() {
             commands::save_draft,
             commands::discard_draft,
             commands::save_attachment,
+            commands::save_file,
             commands::open_link,
             commands::app_version,
             commands::open_notification_settings,

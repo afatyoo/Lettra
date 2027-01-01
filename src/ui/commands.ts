@@ -31,7 +31,6 @@ export type CommandContext = {
   targets: Place[];
   mailLabels: LabelDef[];
   canMove: (role: "archive" | "junk") => boolean;
-  canDelete: boolean;
   canSnooze: boolean;
   go: (view: View) => void;
   show: (screen: Screen) => void;
@@ -70,7 +69,7 @@ export function buildCommands(c: CommandContext, typed: string): Command[] {
     }
     if (c.canMove("archive")) add("archive", t("Arsipkan"), () => c.moveRole("archive"), { keys: "E" });
     if (c.canSnooze) add("snooze", t("Tunda…"), c.snooze, { keys: "Z" });
-    if (c.canDelete) add("delete", t("Hapus"), c.remove, { keys: "#" });
+    add("delete", t("Hapus"), c.remove, { keys: "#" });
     if (mails.some((m) => !m.flagged)) add("star", t("Beri bintang"), () => c.flag(true), key("S"));
     if (mails.some((m) => m.flagged)) add("unstar", t("Hapus bintang"), () => c.flag(false), key("S"));
     if (mails.some((m) => m.unread)) add("read", t("Tandai dibaca"), () => c.seen(true));

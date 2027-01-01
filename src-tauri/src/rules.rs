@@ -146,15 +146,81 @@ pub async fn block(a: &Active, email: &str) -> Result<(), String> {
         return Err("Aturan di server dibuat di tempat lain. Buka Pengaturan, Aturan.".into());
     }
     let mut rules = state.rules;
-    if sieve::sudah_diblokir(&rules, email) {
-        if !state.outdated {
-            return Ok(());
-        }
-    } else {
-        let junk = db(a).mailbox_by_role("junk")?.map(|m| m.name);
-        rules.push(sieve::block_rule(email, junk.as_deref()));
+    let junk = db(a).mailbox_by_role("junk")?.map(|m| m.name);
+    if !sieve::add_block(&mut rules, email, junk.as_deref()) && !state.outdated {
+        return Ok(());
     }
     save(a, &rules, false).await.map_err(explain)
+}
+
+// ---------- folder yang ganti nama ----------
+
+/// Folder yang diganti namanya, dengan nama lamanya di aturan.
+pub struct Renamed {
+    old: String,
+    new: String,
+    /// Aturan yang menyebut nama lama memang menuju folder ini, bukan folder lain dengan nama yang sama.
+    first: bool,
+}
+
+impl Renamed {
+    /// Dibuat sebelum namanya diganti.
+    pub fn new(boxes: &[Mailbox], id: &str, name: &str) -> Option<Self> {
+        let old = boxes.iter().find(|b| b.id == id)?.name.clone();
+        let first = boxes.iter().find(|b| b.name == old).is_some_and(|b| b.id == id);
+        Some(Renamed { old, new: name.trim().to_string(), first })
+    }
+
+    fn apply(&self, rules: &[Rule]) -> Vec<Rule> {
+        let mut out = rules.to_vec();
+        for a in out.iter_mut().flat_map(|r| &mut r.actions).filter(|_| self.first) {
+            if let Action::MoveTo { folder } = a {
+                if *folder == self.old {
+                    folder.clone_from(&self.new);
+                }
+            }
+        }
+        out
+    }
+
+    /// Isi skrip Lettra yang baru. `None`: tidak ada yang berubah, atau skripnya dibuat di tempat lain.
+    fn script(&self, old: &str, run: impl Fn(&[Rule]) -> Vec<Rule>) -> Option<String> {
+        let rules = self.apply(&sieve::parse_header(old)?);
+        Some(sieve::generate_with(&rules, &run(&rules), sieve::parse_vacation(old).as_ref())).filter(|text| text != old)
+    }
+}
+
+/// Arahkan aturan ke nama folder yang baru. Dipanggil setelah folder di cache memakai nama barunya.
+pub async fn rename_folder(a: &Active, r: &Renamed) -> Result<(), String> {
+    match place(a).await? {
+        Place::Jmap(s) => {
+            let Some((id, old)) = sieve_remote::own(&s).await? else { return Ok(()) };
+            match r.script(&old, <[Rule]>::to_vec) {
+                Some(text) => sieve_remote::update(&s, &id, text).await,
+                None => Ok(()),
+            }
+        }
+        Place::Manage(mut m) => {
+            if m.list().await?.iter().any(|(n, _)| n == SIEVE_NAME) {
+                // Jalur subfolder ikut berubah bersama induknya, walau namanya sendiri tetap.
+                let boxes = db(a).mailboxes()?;
+                if let Some(text) = r.script(&m.get(SIEVE_NAME).await?, |rules| paths(rules, &boxes)) {
+                    m.put(SIEVE_NAME, &text).await?;
+                }
+            }
+            m.quit().await;
+            Ok(())
+        }
+        Place::Local => {
+            let st = db(a);
+            let old = local(&st)?;
+            let next = r.apply(&old);
+            if next != old {
+                st.set_meta(RULES, &serde_json::to_string(&next).map_err(|e| e.to_string())?)?;
+            }
+            Ok(())
+        }
+    }
 }
 
 // ---------- balasan cuti lewat ManageSieve ----------
@@ -275,8 +341,7 @@ fn matches(r: &Rule, m: &Email) -> bool {
 }
 
 fn act(st: &mut Store, kind: &str, payload: serde_json::Value) -> Result<(), String> {
-    crate::ops::apply_local(st, kind, &payload)?;
-    st.push_op(kind, &payload).map(|_| ())
+    crate::ops::queue_email(st, kind, payload, false)
 }
 
 /// Terapkan semua aturan ke satu email. Pindah selalu terakhir karena id email berubah setelahnya.
@@ -336,8 +401,11 @@ pub fn run(st: &mut Store, pop3: bool) -> Result<bool, String> {
         changed |= run_one(st, &rules, &boxes, m)?;
     }
     if !pop3 {
+        // Yang masih di Kotak Masuk selalu diingat, supaya tidak diperiksa dua kali.
+        let here: std::collections::HashSet<String> = inbox(st, usize::MAX >> 1)?.iter().map(key).collect();
         let skip = done.len().saturating_sub(WINDOW * 2);
-        st.set_meta(DONE, &serde_json::to_string(&done[skip..]).map_err(|e| e.to_string())?)?;
+        let done: Vec<&String> = done.iter().enumerate().filter(|(i, k)| *i >= skip || here.contains(*k)).map(|(_, k)| k).collect();
+        st.set_meta(DONE, &serde_json::to_string(&done).map_err(|e| e.to_string())?)?;
     }
     Ok(changed)
 }

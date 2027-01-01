@@ -205,23 +205,134 @@ pub fn build_create(input: &ContactInput, address_book_id: &str) -> Value {
     card
 }
 
-/// Patch untuk `ContactCard/set update`. Tidak memuat `id`, `uid`, atau `addressBookIds`.
-pub fn build_patch(input: &ContactInput) -> Value {
-    if input.is_group() {
-        return json!({ "name": { "full": input.name.trim() }, "members": members_object(&input.members) });
+/// Label "Lainnya" di form sama dengan tanpa label.
+fn label_of(row: &Labeled) -> Option<&str> {
+    row.label.as_deref().map(str::trim).filter(|l| !l.is_empty() && *l != "other")
+}
+
+pub(crate) fn same_row(a: &Labeled, b: &Labeled) -> bool {
+    a.value.trim() == b.value.trim() && label_of(a) == label_of(b)
+}
+
+/// Baris email atau telepon yang diubah pengguna: baris lama yang hilang beserta penggantinya (label diganti,
+/// atau isian di baris yang sama), dan baris yang benar-benar baru.
+pub(crate) type RowChanges = (Vec<(Labeled, Option<Labeled>)>, Vec<Labeled>);
+
+pub(crate) fn row_changes(before: &[Labeled], now: &[Labeled]) -> RowChanges {
+    let mut fresh: Vec<(usize, Labeled)> = Vec::new();
+    for (i, row) in now.iter().enumerate() {
+        if !row.value.trim().is_empty() && !before.iter().any(|b| same_row(b, row)) {
+            fresh.push((i, row.clone()));
+        }
     }
-    let mut patch = json!({
-        "name": { "full": input.name.trim() },
-        "emails": labeled_object(&input.emails, "e", "address"),
-        "phones": labeled_object(&input.phones, "p", "number"),
-    });
+    let mut gone: Vec<(usize, Labeled, Option<Labeled>)> = Vec::new();
+    for (i, old) in before.iter().enumerate().filter(|(_, old)| !now.iter().any(|row| same_row(old, row))) {
+        let at = fresh.iter().position(|(_, r)| r.value.trim() == old.value.trim());
+        gone.push((i, old.clone(), at.map(|at| fresh.remove(at).1)));
+    }
+    // Baru sesudah semua isi yang sama berpasangan, supaya baris lain tidak merebut pasangannya.
+    for (i, _, next) in gone.iter_mut().filter(|(_, _, next)| next.is_none()) {
+        *next = fresh.iter().position(|(n, _)| *n == *i).map(|at| fresh.remove(at).1);
+    }
+    let gone = gone.into_iter().map(|(_, old, next)| (old, next)).collect();
+    (gone, fresh.into_iter().map(|(_, r)| r).collect())
+}
+
+/// Terapkan perubahan baris ke daftar mentah dari server. Entri yang tidak diubah tetap utuh, termasuk id dan
+/// bagian yang tidak dikenal Lettra. None bila tidak ada yang berubah.
+fn merged_rows(raw: &Value, prefix: &str, field: &str, before: &[Labeled], now: &[Labeled]) -> Option<Value> {
+    let (gone, fresh) = row_changes(before, now);
+    let mut map = raw.as_object().cloned().unwrap_or_default();
+    let find = |map: &serde_json::Map<String, Value>, value: &str| map.iter().find(|(_, e)| e[field].as_str().map(str::trim) == Some(value.trim())).map(|(k, _)| k.clone());
+    let mut add = fresh;
+    for (old, next) in gone {
+        match (find(&map, &old.value), next) {
+            // Isi barunya sudah ada di entri lain.
+            (Some(key), Some(new)) if find(&map, &new.value).is_some_and(|k| k != key) => {
+                map.remove(&key);
+            }
+            (Some(key), Some(new)) => {
+                let entry = &mut map[&key];
+                entry[field] = json!(new.value.trim());
+                if label_of(&old) != label_of(&new) {
+                    let mut contexts = entry["contexts"].as_object().cloned().unwrap_or_default();
+                    if let Some(l) = old.label.as_deref() {
+                        contexts.remove(l);
+                    }
+                    if let Some(l) = label_of(&new) {
+                        contexts.insert(l.to_string(), json!(true));
+                    }
+                    entry["contexts"] = Value::Object(contexts);
+                }
+            }
+            (Some(key), None) => {
+                map.remove(&key);
+            }
+            (None, Some(new)) => add.push(new),
+            (None, None) => {}
+        }
+    }
+    for row in add {
+        // Sudah ditambahkan dari perangkat lain, atau oleh percobaan sebelumnya.
+        if find(&map, &row.value).is_some() {
+            continue;
+        }
+        let key = free_key(&map, prefix);
+        map.insert(key, labeled_object(std::slice::from_ref(&row), "x", field)["x1"].clone());
+    }
+    let out = Value::Object(map);
+    (out != *raw && !(raw.is_null() && out == json!({}))).then_some(out)
+}
+
+fn free_key(map: &serde_json::Map<String, Value>, prefix: &str) -> String {
+    (1..).map(|n| format!("{prefix}{n}")).find(|k| !map.contains_key(k)).unwrap_or_default()
+}
+
+/// Patch untuk `ContactCard/set update`: hanya yang diubah pengguna. `raw` adalah kartu di server sekarang,
+/// `before` kontak saat disunting.
+pub fn build_patch(raw: &Value, before: &Contact, input: &ContactInput) -> Value {
+    let mut patch = serde_json::Map::new();
+    if input.name.trim() != before.name.trim() {
+        patch.insert("name".into(), json!({ "full": input.name.trim() }));
+    }
+    if input.is_group() {
+        let mut members = raw["members"].as_object().cloned().unwrap_or_default();
+        for uid in before.members.iter().filter(|m| !input.members.contains(m)) {
+            members.remove(uid);
+        }
+        for (uid, on) in members_object(&input.members).as_object().into_iter().flatten().filter(|(k, _)| !before.members.contains(k)) {
+            members.insert(uid.clone(), on.clone());
+        }
+        let members = Value::Object(members);
+        if members != raw["members"] && !(raw["members"].is_null() && members == json!({})) {
+            patch.insert("members".into(), members);
+        }
+        return Value::Object(patch);
+    }
+    if let Some(v) = merged_rows(&raw["emails"], "e", "address", &before.emails, &input.emails) {
+        patch.insert("emails".into(), v);
+    }
+    if let Some(v) = merged_rows(&raw["phones"], "p", "number", &before.phones, &input.phones) {
+        patch.insert("phones".into(), v);
+    }
     let organization = input.organization.trim();
-    patch["organizations"] = if organization.is_empty() {
-        json!({})
-    } else {
-        json!({ "o1": { "name": organization } })
-    };
-    patch
+    if organization != before.organization.trim() {
+        let mut map = raw["organizations"].as_object().cloned().unwrap_or_default();
+        let shown = map.iter().find(|(_, o)| o["name"].as_str().unwrap_or_default().trim() == before.organization.trim()).map(|(k, _)| k.clone());
+        match shown {
+            Some(key) if organization.is_empty() => {
+                map.remove(&key);
+            }
+            Some(key) => map[&key]["name"] = json!(organization),
+            None if organization.is_empty() => {}
+            None => {
+                let key = free_key(&map, "o");
+                map.insert(key, json!({ "name": organization }));
+            }
+        }
+        patch.insert("organizations".into(), Value::Object(map));
+    }
+    Value::Object(patch)
 }
 
 fn members_object(list: &[String]) -> Value {
@@ -406,16 +517,41 @@ pub fn default_book(store: &Db) -> Option<String> {
     db(store).meta(BOOK).ok().flatten()
 }
 
+/// Kirim perubahan kontak lama. Kartu dibaca ulang tiap percobaan dan hanya ditulis bila belum berubah sejak
+/// dibaca, supaya perubahan dari perangkat lain tidak tertimpa. Antrean versi lama tidak menyimpan `before`.
+async fn update(s: &Session, account: &str, id: &str, before: Option<&Contact>, input: &ContactInput) -> Result<(), Error> {
+    for _ in 0..4 {
+        let r = s.call("ContactCard/get", json!({ "accountId": account, "ids": [id] })).await?;
+        let raw = r["list"].get(0).ok_or_else(|| Error::Rejected("Kontak ini sudah dihapus di server".into()))?;
+        let patch = match before {
+            Some(b) => build_patch(raw, b, input),
+            None => build_patch(raw, &parse_contact(raw), input),
+        };
+        if patch == json!({}) {
+            return Ok(());
+        }
+        let done = match s.call("ContactCard/set", json!({ "accountId": account, "ifInState": r["state"], "update": { id: patch } })).await {
+            Err(Error::Rejected(m)) if m.starts_with("stateMismatch") => continue,
+            other => other?,
+        };
+        if done["notUpdated"].as_object().is_some_and(|m| !m.is_empty()) {
+            return Err(Error::Rejected(server_error(&done["notUpdated"], id)));
+        }
+        return Ok(());
+    }
+    Err(Error::Offline("Kontak ini sedang diubah di tempat lain".into()))
+}
+
 /// Simpan kontak ke server, lalu perbarui cache. Mengembalikan kontak tersimpan.
-pub async fn save(s: &Session, store: &Db, account: &str, input: &ContactInput) -> Result<Contact, Error> {
+/// `before`: kontak sebelum disunting, untuk mengirim selisihnya saja.
+/// `uid`: selalu sama untuk kontak baru yang sama, supaya percobaan yang diulang tidak membuatnya dua kali.
+pub async fn save(s: &Session, store: &Db, account: &str, input: &ContactInput, before: Option<&Contact>, uid: &str) -> Result<Contact, Error> {
     validate(input).map_err(Error::Rejected)?;
-    let id = match input.id.as_deref().map(str::trim).filter(|i| !i.is_empty()) {
+    let old = input.id.as_deref().map(str::trim).filter(|i| !i.is_empty());
+    let made = if old.is_none() { crate::jmap::id_by_uid(s, "ContactCard", account, uid).await? } else { None };
+    let id = match old.or(made.as_deref()) {
         Some(id) => {
-            let patch = build_patch(input);
-            let r = s.call("ContactCard/set", json!({ "accountId": account, "update": { id: patch } })).await?;
-            if !r["notUpdated"].as_object().map(|m| m.is_empty()).unwrap_or(true) {
-                return Err(Error::Rejected(server_error(&r["notUpdated"], id)));
-            }
+            update(s, account, id, before, input).await?;
             id.to_string()
         }
         None => {
@@ -426,7 +562,8 @@ pub async fn save(s: &Session, store: &Db, account: &str, input: &ContactInput) 
                     default_book(store).ok_or_else(|| Error::Rejected("Akun tidak punya buku alamat".into()))?
                 }
             };
-            let card = build_create(input, &book);
+            let mut card = build_create(input, &book);
+            card["uid"] = json!(uid);
             let r = s.call("ContactCard/set", json!({ "accountId": account, "create": { "c": card } })).await?;
             crate::jmap::created_id(&r, "c").ok_or_else(|| Error::Rejected(server_error(&r["notCreated"], "c")))?
         }
@@ -440,7 +577,8 @@ pub async fn save(s: &Session, store: &Db, account: &str, input: &ContactInput) 
 /// Hapus kontak di server lalu di cache.
 pub async fn delete(s: &Session, store: &Db, account: &str, id: &str) -> Result<(), Error> {
     let r = s.call("ContactCard/set", json!({ "accountId": account, "destroy": [id] })).await?;
-    if !r["notDestroyed"].as_object().map(|m| m.is_empty()).unwrap_or(true) {
+    // Sudah dihapus dari perangkat lain atau pada percobaan sebelumnya.
+    if !r["notDestroyed"].as_object().is_none_or(|m| m.values().all(|e| e["type"] == "notFound")) {
         return Err(Error::Rejected(server_error(&r["notDestroyed"], id)));
     }
     db(store).delete_contacts(&[id.to_string()]).map_err(Error::Rejected)?;
@@ -448,7 +586,7 @@ pub async fn delete(s: &Session, store: &Db, account: &str, id: &str) -> Result<
 }
 
 /// Ambil `type` dan `description` dari jawaban `notCreated`/`notUpdated`/`notDestroyed`.
-fn server_error(v: &Value, key: &str) -> String {
+pub(crate) fn server_error(v: &Value, key: &str) -> String {
     let entry = v.get(key).cloned().unwrap_or(Value::Null);
     let kind = entry["type"].as_str().unwrap_or("error");
     let detail = entry["description"].as_str().unwrap_or("");
@@ -536,12 +674,57 @@ mod tests {
     fn build_patch_tanpa_identitas_dan_buku() {
         let mut i = input("Budi", &[("budi@contoh.test", None)]);
         i.id = Some("x".into());
-        let patch = build_patch(&i);
+        let patch = build_patch(&json!({ "id": "x", "uid": "u" }), &Contact::default(), &i);
         assert!(patch.get("uid").is_none());
         assert!(patch.get("id").is_none());
         assert!(patch.get("addressBookIds").is_none());
         assert_eq!(patch["name"]["full"], "Budi");
         assert_eq!(patch["emails"]["e1"]["address"], "budi@contoh.test");
+    }
+
+    #[test]
+    fn hanya_yang_diubah_yang_dikirim() {
+        let raw = json!({
+            "id": "x", "name": { "full": "Budi", "components": [{ "kind": "given", "value": "Budi" }] },
+            "emails": { "a": { "address": "a@x.test", "contexts": { "work": true }, "pref": 1 }, "b": { "address": "b@x.test", "label": "Lama" } },
+            "phones": { "t": { "number": "021", "features": { "fax": true } } },
+            "organizations": { "o1": { "name": "PT Contoh", "units": [{ "name": "IT" }] }, "o2": { "name": "PT Lain" } }
+        });
+        let before = parse_contact(&raw);
+        let same = ContactInput { id: Some("x".into()), name: before.name.clone(), emails: before.emails.clone(), phones: before.phones.clone(), organization: before.organization.clone(), kind: "individual".into(), members: vec![] };
+        assert_eq!(build_patch(&raw, &before, &same), json!({}));
+
+        // Telepon ditambah: yang lama tetap utuh, email dan nama tidak ikut.
+        let mut i = same.clone();
+        i.phones.push(Labeled { value: "0812".into(), label: Some("private".into()) });
+        assert_eq!(build_patch(&raw, &before, &i), json!({ "phones": { "t": { "number": "021", "features": { "fax": true } }, "p1": { "number": "0812", "contexts": { "private": true } } } }));
+
+        // Isi diganti di baris yang sama, dan satu dihapus.
+        let mut i = same.clone();
+        i.emails = vec![Labeled { value: "baru@x.test".into(), label: Some("private".into()) }];
+        assert_eq!(build_patch(&raw, &before, &i), json!({ "emails": { "a": { "address": "baru@x.test", "contexts": { "private": true }, "pref": 1 } } }));
+
+        // Organisasi lain dan bagian dalamnya tetap.
+        let mut i = same.clone();
+        i.organization = "PT Baru".into();
+        assert_eq!(build_patch(&raw, &before, &i), json!({ "organizations": { "o1": { "name": "PT Baru", "units": [{ "name": "IT" }] }, "o2": { "name": "PT Lain" } } }));
+
+        // Email yang ditambah dari perangkat lain sesudah kontak dibuka tidak terhapus.
+        let mut now = raw.clone();
+        now["emails"]["c"] = json!({ "address": "c@x.test" });
+        let mut i = same;
+        i.emails.remove(1);
+        let p = build_patch(&now, &before, &i);
+        assert_eq!(p["emails"].as_object().unwrap().keys().collect::<Vec<_>>(), ["a", "c"]);
+        // Percobaan ulang sesudah tersimpan tidak menggandakan.
+        let mut i = i.clone();
+        i.emails.push(Labeled { value: "c@x.test".into(), label: None });
+        assert_eq!(build_patch(&now, &before, &i)["emails"].as_object().unwrap().len(), 2);
+        // Baris bergeser sekaligus ganti label: isi yang sama tetap berpasangan.
+        i.emails = vec![Labeled { value: "b@x.test".into(), label: Some("work".into()) }, Labeled { value: "d@x.test".into(), label: None }];
+        let p = build_patch(&raw, &before, &i);
+        assert_eq!(p["emails"]["b"], json!({ "address": "b@x.test", "label": "Lama", "contexts": { "work": true } }));
+        assert!(p["emails"].get("a").is_none() && p["emails"].to_string().contains("d@x.test"), "{p}");
     }
 
     #[test]
@@ -586,9 +769,10 @@ mod tests {
         assert_eq!(card["kind"], "group");
         assert_eq!(card["members"], json!({ "u1": true }));
         assert!(card.get("emails").is_none());
-        let patch = build_patch(&g);
-        assert_eq!(patch["members"], json!({ "u1": true }));
-        assert!(patch.get("emails").is_none());
+        // Anggota yang ditambah dari perangkat lain tidak ikut terbuang.
+        let raw = json!({ "id": "g1", "name": { "full": "Tim" }, "members": { "u2": true, "u9": true } });
+        let before = Contact { name: "Tim".into(), kind: "group".into(), members: vec!["u2".into()], ..Default::default() };
+        assert_eq!(build_patch(&raw, &before, &g), json!({ "members": { "u1": true, "u9": true } }));
     }
 
     #[test]

@@ -80,6 +80,9 @@ fn put_task(st: &Store, t: &Task, from: &str, local_only: bool) -> Result<(), St
     put_local(st, Kind::Tasks, &t.uid, &t.updated, data, &tasks::build_message(t, from), local_only)
 }
 
+/// Antarmuka mengenali teks ini, lalu mengulang simpanan di atas isi terbaru (CHANGED di Tasks.tsx).
+const CHANGED: &str = "Tugas ini sudah diubah di tempat lain";
+
 fn save_task(st: &Store, mut t: Task, from: &str, now: DateTime<Utc>, local_only: bool) -> Result<Task, String> {
     t.title = t.title.trim().to_string();
     let old = if t.uid.is_empty() { None } else { live_tasks(st)?.into_iter().find(|x| x.uid == t.uid) };
@@ -87,6 +90,10 @@ fn save_task(st: &Store, mut t: Task, from: &str, now: DateTime<Utc>, local_only
         t.uid = new_uid();
     } else if old.is_none() {
         return Err("Tugas tidak ditemukan".into());
+    }
+    // `updated` kosong berarti pemanggil tidak meminta pemeriksaan.
+    if old.as_ref().is_some_and(|o| !t.updated.is_empty() && t.updated != o.updated) {
+        return Err(CHANGED.into());
     }
     if t.priority.is_empty() {
         t.priority = "normal".into();
@@ -137,9 +144,12 @@ fn toggle(st: &Store, uid: &str, done: bool, from: &str, now: DateTime<Utc>, loc
     let t = save_task(st, t, from, now, local_only)?;
     let existing = all.iter().find(|x| x.uid == next_uid);
     if !done {
-        // Tugas berikutnya ditarik kembali selama belum disentuh.
-        if let Some(next) = existing.filter(|n| n.status == "todo" && n.updated == n.created) {
-            for child in all.iter().filter(|c| c.parent.as_deref() == Some(next.uid.as_str())) {
+        // Tugas berikutnya ditarik kembali selama ia dan subtugasnya belum disentuh.
+        let fresh = |t: &Task| t.status == "todo" && t.updated == t.created;
+        let copies: HashSet<String> = all.iter().filter(|c| c.parent.as_deref() == Some(uid)).map(|c| derived_uid(&[&c.uid, &next_uid])).collect();
+        let children: Vec<&Task> = all.iter().filter(|c| c.parent.as_deref() == Some(next_uid.as_str())).collect();
+        if let Some(next) = existing.filter(|n| fresh(n) && children.iter().all(|c| fresh(c) && copies.contains(&c.uid))) {
+            for child in children {
                 delete_local(st, Kind::Tasks, &child.uid, now, local_only)?;
             }
             delete_local(st, Kind::Tasks, &next.uid, now, local_only)?;
