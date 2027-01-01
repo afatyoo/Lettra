@@ -129,4 +129,18 @@ describe("nextAfterLogout", () => {
     expect(demo?.account).toBe("kerja@contoh.test");
     expect(demo?.live).toBe(false);
   });
+
+  it("akun IMAP, POP3, atau Exchange bisa ditambah selagi sudah ada akun", async () => {
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: "Akun budi@contoh.test" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Tambah akun…" }));
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "ani@kantor.test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Exchange" }));
+    expect(screen.getByRole("dialog", { name: "Tambah akun" })).toBeTruthy();
+    expect((screen.getByLabelText("Alamat email") as HTMLInputElement).value).toBe("ani@kantor.test");
+    fireEvent.click(screen.getByRole("button", { name: "Kembali" }));
+    expect(screen.getByLabelText("Server")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
 });

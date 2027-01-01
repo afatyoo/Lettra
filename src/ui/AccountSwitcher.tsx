@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { IconCheck, IconChevronDown, IconPlus, IconSettings } from "@tabler/icons-react";
 import type { AccountInfo, AccountSummary, Backend } from "../data/backend";
 import { Avatar } from "./Reader";
+import { MailKinds, MailSetup } from "./MailSetup";
+import type { Protocol } from "../data/mailSetup";
 import { t } from "../i18n";
 
 /** Pemilih akun di bagian atas sidebar: ganti akun, tambah akun, kelola akun. */
@@ -78,6 +80,7 @@ function AddAccountDialog({ backend, onClose, onAdded }: { backend: Backend; onC
   const [server, setServer] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [kind, setKind] = useState<Protocol | null>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };
@@ -99,6 +102,8 @@ function AddAccountDialog({ backend, onClose, onAdded }: { backend: Backend; onC
     }
   }
 
+  if (kind) return <MailSetup dialog initialEmail={email} initialProtocol={kind} onBack={() => setKind(null)} onAdded={onAdded} />;
+
   return (
     <div className="overlay" onClick={onClose}>
       <form className="account-form" role="dialog" aria-modal="true" aria-label={t("Tambah akun")} onClick={(e) => e.stopPropagation()} onSubmit={submit}>
@@ -115,6 +120,7 @@ function AddAccountDialog({ backend, onClose, onAdded }: { backend: Backend; onC
           <button type="button" className="btn-line" onClick={onClose}>{t("Batal")}</button>
           <button type="submit" className="btn-dark" disabled={busy}>{t("Masuk")}</button>
         </div>
+        {backend.live && !busy && <MailKinds onPick={setKind} />}
       </form>
     </div>
   );

@@ -1,8 +1,7 @@
 import { useState } from "react";
-import { IconBuildingSkyscraper, IconInbox, IconMail } from "@tabler/icons-react";
 import { LettraMark } from "./LettraMark";
 import { setLang, t, useLang } from "../i18n";
-import { MailSetup } from "./MailSetup";
+import { MailKinds, MailSetup } from "./MailSetup";
 import type { AddedAccount, Protocol } from "../data/mailSetup";
 
 export function Login({ onLogin, onMailAdded, initialError }: {
@@ -52,12 +51,7 @@ export function Login({ onLogin, onMailAdded, initialError }: {
         )}
         {error && <p className="error" role="alert">{error}</p>}
         <button className="btn-dark" disabled={busy}>{busy ? t("Menunggu login di browser…") : t("Masuk")}</button>
-        <p className="login-kinds-label">{t("Atau tambah akun dengan")}</p>
-        <div className="login-kinds" role="group" aria-label={t("Jenis akun lain")}>
-          <button type="button" onClick={() => setImap("imap")}><IconMail size={16} stroke={1.75} /><span>IMAP</span></button>
-          <button type="button" onClick={() => setImap("pop3")}><IconInbox size={16} stroke={1.75} /><span>POP3</span></button>
-          <button type="button" onClick={() => setImap("ews")}><IconBuildingSkyscraper size={16} stroke={1.75} /><span>Exchange</span></button>
-        </div>
+        <MailKinds onPick={setImap} />
         <div className="login-lang" role="group" aria-label="Language / Bahasa">
           <button type="button" aria-pressed={lang === "en"} className={lang === "en" ? "on" : ""} onClick={() => setLang("en")}>English</button>
           <button type="button" aria-pressed={lang === "id"} className={lang === "id" ? "on" : ""} onClick={() => setLang("id")}>Bahasa Indonesia</button>
