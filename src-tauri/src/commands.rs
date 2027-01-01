@@ -2340,25 +2340,7 @@ fn check_reminders(app: &AppHandle, a: &Active, last_check: chrono::DateTime<chr
     };
     let fired_list: Vec<String> = fired_raw.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default();
     let fired: std::collections::HashSet<String> = fired_list.iter().cloned().collect();
-    let mut alerts = std::collections::HashMap::new();
-    let mut occurrences = Vec::new();
-    let from = now - chrono::Duration::minutes(2) - (now - last_check);
-    for e in &events {
-        alerts.insert(e.id.clone(), e.alerts.clone());
-        let own = crate::occurrence::own_alerts(e);
-        if e.alerts.is_empty() && own.is_empty() {
-            continue;
-        }
-        // Pengingat paling jauh 7 hari sebelum mulai, jadi cari acara sampai 7 hari ke depan.
-        occurrences.extend(recurrence::expand(e, from, now + chrono::Duration::days(8)).into_iter().map(|mut o| {
-            if own.contains_key(&o.local_start) {
-                o.event_id = format!("{}#{}", e.id, o.local_start);
-            }
-            o
-        }));
-        alerts.extend(own.into_iter().map(|(key, a)| (format!("{}#{key}", e.id), a)));
-    }
-    let due = reminders::due_alerts(&occurrences, &alerts, last_check, now, &fired);
+    let due = reminders::due_events(&events, last_check, now, &fired);
     let db = a.db.lock().unwrap_or_else(|p| p.into_inner());
     let _ = db.set_meta(reminders::CHECK_KEY, &now.to_rfc3339());
     if due.is_empty() {
@@ -3118,7 +3100,7 @@ pub fn pst_event_input(e: &crate::pst::PstEvent, calendar_id: &str, organizer: &
     let input: EventInput = serde_json::from_value(json!({
         "calendarId": calendar_id,
         "title": title,
-        "description": e.description.chars().take(10_000).collect::<String>(),
+        "description": e.description.chars().take(calendar::MAX_DESCRIPTION).collect::<String>(),
         "location": e.location.chars().take(200).collect::<String>(),
         "start": start_s,
         "timeZone": tz,

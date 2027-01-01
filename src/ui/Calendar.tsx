@@ -75,7 +75,7 @@ type FormState = {
   /** Seluruh seri di Exchange, dibuka lewat salah satu kejadiannya: tanpa jam, tanggal, dan peserta. */
   wholeSeries: boolean;
   /** Isi asli saat form dibuka; null untuk acara baru. `loaded` null: cache lama, tidak diketahui. */
-  original: { title: string; description: string; location: string; timeZone: string; loaded: boolean | null; alert: string; attendees: { email: string; optional: boolean }[] | null; attendeesMissing: boolean; when: string } | null;
+  original: { title: string; description: string; location: string; timeZone: string; floatingDay: boolean; calendarId: string; loaded: boolean | null; alert: string; attendees: { email: string; optional: boolean }[] | null; attendeesMissing: boolean; when: string } | null;
 };
 
 const REPEAT_OPTIONS: { value: string; text: string }[] = [
@@ -485,7 +485,7 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
       series,
       seriesPart: ev.seriesPart ?? false,
       wholeSeries: whole,
-      original: { title: ev.title ?? occurrence.title, description: ev.description ?? "", location: ev.location ?? "", timeZone, loaded: ev.descriptionLoaded ?? null, alert: alertValue(ev), attendees: own ? people.map((p) => ({ email: p.email, optional: p.role === "optional" })) : null, attendeesMissing: ev.attendeesLoaded === false, when: whenOf(when) },
+      original: { title: ev.title ?? occurrence.title, description: ev.description ?? "", location: ev.location ?? "", timeZone, floatingDay: allDay && !ev.timeZone, calendarId: occurrence.calendarId, loaded: ev.descriptionLoaded ?? null, alert: alertValue(ev), attendees: own ? people.map((p) => ({ email: p.email, optional: p.role === "optional" })) : null, attendeesMissing: ev.attendeesLoaded === false, when: whenOf(when) },
     });
     setDetail(null);
     setError("");
@@ -522,10 +522,13 @@ export function Calendar({ backend, readOnly = false, invites = null, request = 
       ...(form.original && {
         descriptionChanged: form.description !== form.original.description,
         locationChanged: form.location !== form.original.location,
-        ...(form.wholeSeries && { wholeSeries: true, titleChanged: form.title.trim() !== form.original.title.trim() }),
+        ...(form.wholeSeries && { wholeSeries: true }),
+        titleChanged: form.title.trim() !== form.original.title.trim(),
+        calendarChanged: form.calendarId !== form.original.calendarId,
         timeChanged: whenOf(form) !== form.original.when,
         descriptionLoaded: form.original.loaded === true,
-        timeZoneChanged: form.timeZone.trim() !== form.original.timeZone,
+        // Acara seharian tanpa zona yang diberi jam butuh zona.
+        timeZoneChanged: form.timeZone.trim() !== form.original.timeZone || (form.original.floatingDay && !form.allDay),
         alertChanged: form.alert !== form.original.alert,
         ...(form.original.attendees && { attendeesBefore: form.original.attendees }),
       }),

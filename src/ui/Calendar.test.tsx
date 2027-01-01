@@ -482,7 +482,13 @@ describe("Calendar", () => {
     it("menandai deskripsi dan zona yang diubah", async () => {
       const b = await buka(seri({ description: "Lama", descriptionLoaded: true }));
       fireEvent.change(screen.getByLabelText("Deskripsi"), { target: { value: "Baru" } });
-      expect(await simpan(b)).toMatchObject({ description: "Baru", descriptionChanged: true, descriptionLoaded: true, timeZoneChanged: false });
+      expect(await simpan(b)).toMatchObject({ description: "Baru", descriptionChanged: true, descriptionLoaded: true, timeZoneChanged: false, titleChanged: false, calendarChanged: false });
+    });
+
+    it("acara seharian yang diberi jam ikut membawa zonanya", async () => {
+      const b = await buka(seri({ allDay: true, timeZone: null, start: "2026-01-30T00:00:00", duration: "P1D" }));
+      fireEvent.click(screen.getByLabelText("Semua hari"));
+      expect(await simpan(b)).toMatchObject({ allDay: false, timeZoneChanged: true });
     });
 
     it("deskripsi yang belum dimuat tidak bisa diubah dan tidak ditandai", async () => {

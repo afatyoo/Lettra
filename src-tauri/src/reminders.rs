@@ -1,6 +1,6 @@
 //! Pengingat acara dan tugas: hitung pengingat yang jatuh tempo dari cache, tanpa jaringan.
 
-use crate::calendar::{Alert, Occurrence};
+use crate::calendar::{Alert, Event, Occurrence};
 use chrono::{DateTime, Duration, Utc};
 use std::collections::{HashMap, HashSet};
 
@@ -9,6 +9,9 @@ pub const CHECK_KEY: &str = "reminderCheck";
 pub const MAX_FIRED: usize = 500;
 /// Pengingat yang lewat lebih lama dari ini hanya dimunculkan bila acaranya belum selesai.
 pub const CATCH_UP_MINUTES: i64 = 10;
+
+/// Pengingat terjauh sebelum acara yang masih dicari.
+const MAX_EARLY_DAYS: i64 = 400;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DueAlert {
@@ -31,7 +34,7 @@ pub fn due_alerts(
     now: DateTime<Utc>,
     fired: &HashSet<String>,
 ) -> Vec<DueAlert> {
-    let mut out = Vec::new();
+    let mut out: Vec<DueAlert> = Vec::new();
     for occ in occurrences {
         let Some(alerts) = alerts_by_event.get(&occ.event_id) else { continue };
         let Some(start) = utc(&occ.start_utc) else { continue };
@@ -52,14 +55,47 @@ pub fn due_alerts(
             }
             // Id pengingat sering tetap sama ("a1") walau waktunya diganti, jadi waktunya ikut di kunci.
             let set = alert.absolute.clone().unwrap_or_else(|| alert.offset_seconds.to_string());
-            let key = format!("{}|{}|{}|{set}", occ.event_id, occ.local_start, alert.id);
-            if fired.contains(&key) {
+            // Kejadian yang dipindah diingatkan lagi. Pengingat pada waktu tertentu hanya sekali untuk seluruh seri.
+            let at = match &alert.absolute {
+                Some(_) => "",
+                None if occ.all_day => &occ.local_start,
+                None => &occ.start_utc,
+            };
+            let key = format!("{}|{at}|{}|{set}", occ.event_id, alert.id);
+            if fired.contains(&key) || out.iter().any(|d| d.key == key) {
                 continue;
             }
             out.push(DueAlert { key, event_id: occ.event_id.clone(), title: occ.title.clone(), start_utc: occ.start_utc.clone(), all_day: occ.all_day });
         }
     }
     out
+}
+
+/// Pengingat yang jatuh tempo dari semua acara di cache.
+pub fn due_events(events: &[Event], last_check: DateTime<Utc>, now: DateTime<Utc>, fired: &HashSet<String>) -> Vec<DueAlert> {
+    let mut alerts = HashMap::new();
+    let mut occurrences = Vec::new();
+    let from = now - Duration::minutes(2) - (now - last_check);
+    for e in events {
+        alerts.insert(e.id.clone(), e.alerts.clone());
+        let own = crate::occurrence::own_alerts(e);
+        if e.alerts.is_empty() && own.is_empty() {
+            continue;
+        }
+        // Cari acara sejauh pengingat terawalnya; pengingat pada waktu tertentu bisa jauh sebelum acaranya.
+        let all = || e.alerts.iter().chain(own.values().flatten());
+        let early = all().map(|a| -a.offset_seconds).max().unwrap_or(0).clamp(0, MAX_EARLY_DAYS * 86_400);
+        let fixed = all().any(|a| a.absolute.as_deref().and_then(utc).is_some_and(|t| t > last_check && t <= now));
+        let ahead = if fixed { Duration::days(MAX_EARLY_DAYS) } else { Duration::seconds(early) };
+        occurrences.extend(crate::recurrence::expand(e, from, now + ahead + Duration::days(1)).into_iter().map(|mut o| {
+            if own.contains_key(&o.local_start) {
+                o.event_id = format!("{}#{}", e.id, o.local_start);
+            }
+            o
+        }));
+        alerts.extend(own.into_iter().map(|(key, a)| (format!("{}#{key}", e.id), a)));
+    }
+    due_alerts(&occurrences, &alerts, last_check, now, fired)
 }
 
 /// Batas bawah pemeriksaan acara: sejak Lettra terakhir memeriksa, paling jauh sejauh pengingat terawal (7 hari).
@@ -218,13 +254,13 @@ mod tests {
         let o = [occ("e1", "2026-12-03T03:00:00Z", "2026-12-03T10:00:00")];
         let due = due_alerts(&o, &map("e1", vec![offset("a1", -900)]), at("2026-12-03T02:44:00Z"), at("2026-12-03T02:45:30Z"), &HashSet::new());
         assert_eq!(due.len(), 1);
-        assert_eq!(due[0].key, "e1|2026-12-03T10:00:00|a1|-900");
+        assert_eq!(due[0].key, "e1|2026-12-03T03:00:00Z|a1|-900");
     }
 
     #[test]
     fn sudah_dimunculkan_tidak_muncul_lagi() {
         let o = [occ("e1", "2026-12-03T03:00:00Z", "2026-12-03T10:00:00")];
-        let fired = HashSet::from(["e1|2026-12-03T10:00:00|a1|-900".to_string()]);
+        let fired = HashSet::from(["e1|2026-12-03T03:00:00Z|a1|-900".to_string()]);
         let due = due_alerts(&o, &map("e1", vec![offset("a1", -900)]), at("2026-12-03T02:44:00Z"), at("2026-12-03T02:46:00Z"), &fired);
         assert!(due.is_empty());
     }
@@ -232,7 +268,7 @@ mod tests {
     #[test]
     fn pengingat_yang_waktunya_diganti_muncul_lagi() {
         let o = [occ("e1", "2026-12-03T03:00:00Z", "2026-12-03T10:00:00")];
-        let fired = HashSet::from(["e1|2026-12-03T10:00:00|a1|-900".to_string()]);
+        let fired = HashSet::from(["e1|2026-12-03T03:00:00Z|a1|-900".to_string()]);
         let due = due_alerts(&o, &map("e1", vec![offset("a1", -300)]), at("2026-12-03T02:54:30Z"), at("2026-12-03T02:55:00Z"), &fired);
         assert_eq!(due.len(), 1);
     }
@@ -287,10 +323,10 @@ mod tests {
     #[test]
     fn kemunculan_berulang_punya_kunci_sendiri() {
         let o = [occ("e1", "2026-12-03T03:00:00Z", "2026-12-03T10:00:00"), occ("e1", "2026-12-10T03:00:00Z", "2026-12-10T10:00:00")];
-        let fired = HashSet::from(["e1|2026-12-03T10:00:00|a1|-900".to_string()]);
+        let fired = HashSet::from(["e1|2026-12-03T03:00:00Z|a1|-900".to_string()]);
         let due = due_alerts(&o, &map("e1", vec![offset("a1", -900)]), at("2026-12-10T02:40:00Z"), at("2026-12-10T02:46:00Z"), &fired);
         assert_eq!(due.len(), 1);
-        assert_eq!(due[0].key, "e1|2026-12-10T10:00:00|a1|-900");
+        assert_eq!(due[0].key, "e1|2026-12-10T03:00:00Z|a1|-900");
     }
 
     #[test]

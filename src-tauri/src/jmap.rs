@@ -249,6 +249,19 @@ impl Session {
 
 }
 
+/// Id acara atau kontak menurut uid. Server yang tidak bisa mencari uid dianggap belum punya.
+pub async fn id_by_uid(s: &Session, kind: &str, account: &str, uid: &str) -> Result<Option<String>, Error> {
+    let id = match s.call(&format!("{kind}/query"), json!({ "accountId": account, "filter": { "uid": uid } })).await {
+        Ok(r) => r["ids"][0].as_str().map(str::to_string),
+        Err(Error::Rejected(_)) => None,
+        Err(e) => return Err(e),
+    };
+    let Some(id) = id else { return Ok(None) };
+    // Server yang mengabaikan saringannya bisa menjawab dengan item lain.
+    let r = s.call(&format!("{kind}/get"), json!({ "accountId": account, "ids": [id], "properties": ["id", "uid"] })).await?;
+    Ok((r["list"][0]["uid"] == uid).then_some(id))
+}
+
 /// Id yang diberikan server untuk objek yang baru dibuat. Jawaban `set` berbentuk
 /// `created: {"<kunci dari klien>": {"id": "<id server>", ...}}`: kunci bukan id.
 pub fn created_id(response: &Value, key: &str) -> Option<String> {
