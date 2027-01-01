@@ -984,10 +984,12 @@ fn prune_found(st: &Store, folder: &str, uv: u32, from: u32) -> Result<(), Error
 /// Kirim antrean aksi ke server IMAP, dengan aturan yang sama dengan `ops::flush`:
 /// aksi yang tertimpa dibuang, aksi yang ditolak dibatalkan dan dilaporkan.
 pub async fn flush(s: &mut ImapSession, store: &Db) -> Result<Vec<String>, Error> {
-    let queued = crate::ops::ready(&db(store))?;
+    let mut queued = crate::ops::ready(&db(store))?;
     if queued.is_empty() {
         return Ok(Vec::new());
     }
+    // Setelah dipindah UID-nya berubah, dan tanda untuk UID lama diabaikan server tanpa galat. Jadi tanda dikirim dulu.
+    queued.sort_by_key(|o| matches!(o.kind.as_str(), "move" | "junk" | "destroy"));
     let caps = caps(s).await;
     let mut problems = Vec::new();
     let mut cleared: HashSet<String> = HashSet::new();

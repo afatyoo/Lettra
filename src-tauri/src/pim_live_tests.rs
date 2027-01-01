@@ -2602,6 +2602,35 @@ async fn pim_live_item_baru_tidak_ganda_ews() {
     }
 }
 
+/// IMAP: email yang dipindah lalu ditandai tetap tertandai di folder barunya, dan yang dipindah lalu dihapus benar-benar hilang.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_pindah_lalu_aksi_lain_imap() {
+    use crate::ops::queue_email;
+    let d = tempfile::tempdir().unwrap();
+    let a = imap(d.path());
+    let tag = format!("beruntun{}", chrono::Utc::now().timestamp_millis());
+    let mail = put_mail(&a, &a, &tag).await;
+    let trash = a.db.lock().unwrap().mailbox_by_role("trash").unwrap().unwrap();
+    {
+        let mut st = a.db.lock().unwrap();
+        queue_email(&mut st, "move", serde_json::json!({ "id": mail.id, "mailbox": trash.id }), false).unwrap();
+        queue_email(&mut st, "flag", serde_json::json!({ "id": mail.id, "value": true }), false).unwrap();
+        queue_email(&mut st, "label", serde_json::json!({ "id": mail.id, "label": "proyek", "value": true }), false).unwrap();
+    }
+    pull(&a).await;
+    let found: Vec<_> = a.db.lock().unwrap().emails_in(&trash.id, 1000).unwrap().into_iter().filter(|m| m.subject == tag).collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].flagged && found[0].keywords.iter().any(|k| k == "$label-proyek"), "{:?}", found[0]);
+    {
+        let mut st = a.db.lock().unwrap();
+        queue_email(&mut st, "move", serde_json::json!({ "id": found[0].id, "mailbox": "INBOX" }), false).unwrap();
+        queue_email(&mut st, "destroy", serde_json::json!({ "id": found[0].id }), false).unwrap();
+    }
+    pull(&a).await;
+    assert!(places(&a, &["INBOX", &trash.name], &tag).await.is_empty());
+}
+
 /// Email besar dengan susunan bertumpuk dalam tidak menjatuhkan aplikasi saat dibuka lewat IMAP.
 #[tokio::test]
 #[ignore = "butuh server uji lokal"]
