@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { IconCheck, IconX } from "@tabler/icons-react";
 import { t } from "../i18n";
 import { translateRust } from "../locales/errors";
@@ -79,7 +79,15 @@ export function MailSetup({ onBack, onAdded, initialEmail = "", initialProtocol 
   const [result, setResult] = useState<TestResult | null>(null);
   const [ewsSource, setEwsSource] = useState<"autodiscover" | "guess" | "none" | null>(null);
 
-  const edit = (next: MailConf) => { setConf(next); setResult(null); };
+  /** Naik tiap isian berubah: hasil tes yang masih berjalan untuk isian lama tidak dipakai. */
+  const turn = useRef(0);
+  const stale = () => { turn.current += 1; setResult(null); };
+  const edit = (next: MailConf) => { setConf(next); stale(); };
+  function changeEmail(next: string) {
+    const follow = (s: ServerConf) => (s.username === email ? { ...s, username: next } : s);
+    if (conf) edit({ ...conf, incoming: follow(conf.incoming), smtp: follow(conf.smtp) });
+    setEmail(next); setError("");
+  }
 
   async function find(e: React.FormEvent) {
     e.preventDefault();
@@ -110,8 +118,10 @@ export function MailSetup({ onBack, onAdded, initialEmail = "", initialProtocol 
     if (!next) return;
     if (!password) { setError(t("Password harus diisi")); return; }
     setBusy("test"); setError(""); setResult(null);
+    const now = turn.current;
     try {
-      setResult(await testMail(next, password));
+      const r = await testMail(next, password);
+      if (turn.current === now) setResult(r);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -168,10 +178,10 @@ export function MailSetup({ onBack, onAdded, initialEmail = "", initialProtocol 
         <p>{t("Untuk server email yang belum mendukung JMAP.")}</p>
         <div className="mail-creds">
         <label className="login-field"><span>{t("Alamat email")}</span>
-          <input type="email" value={email} autoFocus onChange={(e) => { setEmail(e.target.value); setError(""); }} placeholder={t("nama@perusahaan.co.id")} />
+          <input type="email" value={email} autoFocus onChange={(e) => changeEmail(e.target.value)} placeholder={t("nama@perusahaan.co.id")} />
         </label>
         <label className="login-field"><span>{t("Password")}</span>
-          <input type="password" value={password} onChange={(e) => { setPassword(e.target.value); setResult(null); }} autoComplete="current-password" />
+          <input type="password" value={password} onChange={(e) => { setPassword(e.target.value); stale(); }} autoComplete="current-password" />
         </label>
         </div>
         {!conf && <button className="btn-dark" disabled={busy !== ""}>{busy === "find" ? t("Mencari pengaturan…") : t("Cari pengaturan server")}</button>}
