@@ -2520,3 +2520,51 @@ async fn pim_live_kirim_utuh_ews() {
 async fn pim_live_kirim_utuh_pop3() {
     kirim_utuh(pop3).await;
 }
+
+/// Mengosongkan Sampah tidak menghapus email yang juga ada di folder lain, dan percakapan diambil dengan `Thread/get`.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_kosongkan_sampah_jmap() {
+    let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, raw) = (jmap(d1.path()), imap(d2.path()));
+    let tag = format!("sampah{}", chrono::Utc::now().timestamp_millis());
+    let (both, only) = (put_mail(&a, &raw, &format!("{tag} dua")).await, put_mail(&a, &raw, &format!("{tag} satu")).await);
+    let s = a.session().await.unwrap();
+    let role = |r: &str| a.db.lock().unwrap().mailbox_by_role(r).unwrap().unwrap().id;
+    let (inbox, trash) = (role("inbox"), role("trash"));
+    let r = s.call("Email/set", serde_json::json!({ "update": { &both.id: { "mailboxIds": { &inbox: true, &trash: true } }, &only.id: { "mailboxIds": { &trash: true } } } })).await.unwrap();
+    assert!(r["notUpdated"].as_object().is_none_or(|m| m.is_empty()), "{r}");
+    crate::mail_remote::empty_folder(&s, &trash).await.unwrap();
+    let r = s.call("Email/get", serde_json::json!({ "ids": [both.id, only.id], "properties": ["mailboxIds", "threadId"] })).await.unwrap();
+    assert_eq!(r["notFound"], serde_json::json!([only.id]));
+    assert_eq!(r["list"][0]["mailboxIds"], serde_json::json!({ inbox: true }));
+    let t = crate::sync::thread(Some(&s), &a.db, r["list"][0]["threadId"].as_str().unwrap()).await.unwrap();
+    assert!(t.iter().any(|m| m.id == both.id));
+    erase(&raw, &tag).await;
+}
+
+/// Exchange memberi id baru saat email dipindah: aksi sesudahnya tetap kena email yang sama dan labelnya ikut.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_pindah_lalu_aksi_lain_ews() {
+    use crate::ops::queue_email;
+    let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, raw) = (ews(d1.path()), imap(d2.path()));
+    let tag = format!("beruntun{}", chrono::Utc::now().timestamp_millis());
+    let mail = put_mail(&a, &raw, &tag).await;
+    let trash = a.db.lock().unwrap().mailbox_by_role("trash").unwrap().unwrap();
+    {
+        let mut st = a.db.lock().unwrap();
+        queue_email(&mut st, "label", serde_json::json!({ "id": mail.id, "label": "proyek", "value": true }), false).unwrap();
+        queue_email(&mut st, "move", serde_json::json!({ "id": mail.id, "mailbox": trash.id }), false).unwrap();
+        queue_email(&mut st, "flag", serde_json::json!({ "id": mail.id, "value": true }), false).unwrap();
+    }
+    pull(&a).await;
+    pull(&a).await;
+    let found: Vec<_> = a.db.lock().unwrap().emails_in(&trash.id, 1000).unwrap().into_iter().filter(|m| m.subject == tag).collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].flagged && found[0].keywords.iter().any(|k| k == "$label-proyek"), "{:?}", found[0]);
+    a.db.lock().unwrap().push_op("destroy", &serde_json::json!({ "id": found[0].id })).unwrap();
+    pull(&a).await;
+    assert!(places(&raw, &["INBOX", &trash.name], &tag).await.is_empty());
+}
