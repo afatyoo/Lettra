@@ -138,7 +138,7 @@ pub fn save_offer(raw: &[u8], from: &str, ring: &Ring, id: &str) -> Result<KeyIn
         return Err(gone());
     }
     match o.offered.ok_or_else(gone)? {
-        Offered::Pgp(k) => ring.add_pgp(&k),
+        Offered::Pgp(k) => ring.add_found(*k),
         Offered::Smime(chain) => ring.add_smime(&chain, None),
     }
 }
@@ -148,7 +148,7 @@ fn carried_keys(raw: &[u8], from: &str) -> Vec<SignedPublicKey> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let from = from.trim().to_ascii_lowercase();
     let mut out = Vec::new();
-    let Some(m) = MessageParser::default().parse(raw) else { return out };
+    let Some(m) = crate::mime::parse(raw) else { return out };
     for a in m.attachments().filter(|a| a.content_type().is_some_and(|c| c.subtype().is_some_and(|s| s.eq_ignore_ascii_case("pgp-keys")))).take(3) {
         out.extend(pgp::read_keys(a.contents()).into_iter().filter_map(|k| if let pgp::Found::Public(k) = k { Some(k) } else { None }));
     }
@@ -162,6 +162,8 @@ fn carried_keys(raw: &[u8], from: &str) -> Vec<SignedPublicKey> {
         }
     }
     let now = Utc::now();
+    // Alamat lain di kunci itu tidak dibuktikan oleh email ini, jadi tidak ikut ditawarkan atau dipercaya.
+    let mut out: Vec<SignedPublicKey> = out.into_iter().map(|k| pgp::only_for(k, &from)).collect();
     out.retain(|k| {
         let c = pgp::check(k, now);
         c.emails.contains(&from) && !c.revoked && !c.expired(now)
@@ -277,6 +279,7 @@ fn open_pgp(data: &[u8], ctx: &Context, depth: usize, inline: bool) -> Opened {
             o
         }
         Ok(p) => {
+            o.protection.encrypted = p.encrypted;
             judge_pgp(&mut o, p.verdict, ctx, |keys| {
                 ctx.ring.pgp_mine().and_then(|mine| pgp::decrypt(data, &mine, keys)).map(|p| p.verdict).unwrap_or(Verdict::Bad)
             });
@@ -355,7 +358,8 @@ fn judge_smime(o: &mut Opened, v: smime::Verdict, ctx: &Context) {
     if i.expired && p.signature == Signature::Unverified {
         p.problem = Some("Sertifikat pengirim sudah kedaluwarsa".into());
     }
-    if !saved {
+    // Alamat lain di sertifikat yang penerbitnya tidak dipercaya tidak dibuktikan oleh email ini.
+    if !saved && (i.emails.len() == 1 || p.signature == Signature::Valid) {
         o.offered = Some(Offered::Smime(chain));
     }
 }

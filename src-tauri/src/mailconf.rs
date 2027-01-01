@@ -1,5 +1,6 @@
 //! Pengaturan server untuk akun IMAP/POP3 + SMTP: jenis keamanan, pencarian otomatis
 //! (autoconfig, ISPDB, SRV) dan tes koneksi. Sinkronisasi email ada di modul lain.
+use lettre::transport::smtp::client::AsyncSmtpConnection;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::pin::Pin;
@@ -730,18 +731,8 @@ pub async fn fetch_cert(s: &ServerConf, kind: &str) -> Result<CertInfo, String> 
 
 // ---------- SMTP ----------
 
-pub fn smtp_transport(s: &ServerConf, password: &str) -> Result<lettre::AsyncSmtpTransport<lettre::Tokio1Executor>, String> {
-    use lettre::transport::smtp::authentication::Credentials;
-    use lettre::{AsyncSmtpTransport, Tokio1Executor};
-    let host = s.host.trim();
-    let builder = match s.security {
-        Security::Tls => AsyncSmtpTransport::<Tokio1Executor>::relay(host),
-        Security::Starttls => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(host),
-        Security::None => Ok(AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host)),
-    }
-    .map_err(|e| format!("Pengaturan SMTP tidak valid: {e}"))?;
-    Ok(builder.port(s.port).timeout(Some(TIMEOUT)).credentials(Credentials::new(s.username.clone(), password.to_string())).build())
-}
+/// Batas menyambung sampai selesai login. Ada server yang sengaja lambat menyapa.
+const SMTP_LOGIN: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 60 });
 
 /// Kegagalan SMTP: `permanent` berarti ditolak server (jangan dicoba ulang otomatis).
 #[derive(Debug)]
@@ -756,8 +747,14 @@ impl From<String> for SmtpFail {
     }
 }
 
+/// Galat "client" berarti email ini tidak bisa diterima server sama sekali (misalnya alamat ber-Unicode).
 fn smtp_fail(e: lettre::transport::smtp::Error) -> SmtpFail {
-    SmtpFail { permanent: e.is_permanent(), message: e.to_string() }
+    SmtpFail { permanent: e.is_permanent() || e.is_client(), message: e.to_string() }
+}
+
+fn login_fail(e: lettre::transport::smtp::Error) -> SmtpFail {
+    let f = smtp_fail(e);
+    if f.permanent { SmtpFail { message: format!("Login SMTP ditolak: {}", f.message), ..f } } else { f }
 }
 
 /// Aliran TLS milik Lettra untuk lettre (lettre butuh trait-nya sendiri).
@@ -795,15 +792,31 @@ impl lettre::transport::smtp::client::AsyncTokioStream for SmtpTls {
     }
 }
 
-/// Koneksi SMTP lewat TLS milik Lettra, dipakai bila sertifikat server di-pin pengguna.
-async fn pinned_smtp(s: &ServerConf, password: &str) -> Result<lettre::transport::smtp::client::AsyncSmtpConnection, SmtpFail> {
-    // Server yang diam tidak boleh menahan antrean dan sinkron.
-    tokio::time::timeout(TIMEOUT, pinned_login(s, password)).await.unwrap_or_else(|_| Err("Server SMTP tidak menjawab".to_string().into()))
+/// Koneksi SMTP yang sudah login. Server yang diam tidak boleh menahan antrean selamanya.
+pub async fn smtp_open(s: &ServerConf, password: &str) -> Result<AsyncSmtpConnection, SmtpFail> {
+    let login = async { if s.pinned_cert.is_some() { pinned_login(s, password).await } else { plain_login(s, password).await } };
+    tokio::time::timeout(SMTP_LOGIN, login).await.unwrap_or_else(|_| Err("Server SMTP tidak menjawab".to_string().into()))
 }
 
-async fn pinned_login(s: &ServerConf, password: &str) -> Result<lettre::transport::smtp::client::AsyncSmtpConnection, SmtpFail> {
+async fn plain_login(s: &ServerConf, password: &str) -> Result<AsyncSmtpConnection, SmtpFail> {
+    use lettre::transport::smtp::authentication::{Credentials, DEFAULT_MECHANISMS};
+    use lettre::transport::smtp::client::TlsParameters;
+    use lettre::transport::smtp::extension::ClientId;
+    let (host, me) = (s.host.trim(), ClientId::default());
+    let params = || TlsParameters::new(host.to_string()).map_err(|e| format!("Pengaturan SMTP tidak valid: {e}"));
+    // Di tahap ini emailnya belum dikirim, jadi kegagalan selain login selalu boleh dicoba lagi.
+    let fail = |e: lettre::transport::smtp::Error| SmtpFail { permanent: false, message: if is_cert_error(&e.to_string()) { CERT_ERROR.into() } else { e.to_string() } };
+    let wrap = if s.security == Security::Tls { Some(params()?) } else { None };
+    let mut c = AsyncSmtpConnection::connect_tokio1((host, s.port), Some(TIMEOUT), &me, wrap, None).await.map_err(fail)?;
+    if s.security == Security::Starttls {
+        c.starttls(params()?, &me).await.map_err(fail)?;
+    }
+    c.auth(DEFAULT_MECHANISMS, &Credentials::new(s.username.clone(), password.to_string())).await.map_err(login_fail)?;
+    Ok(c)
+}
+
+async fn pinned_login(s: &ServerConf, password: &str) -> Result<AsyncSmtpConnection, SmtpFail> {
     use lettre::transport::smtp::authentication::{Credentials, Mechanism};
-    use lettre::transport::smtp::client::AsyncSmtpConnection;
     use lettre::transport::smtp::extension::ClientId;
     let host = s.host.trim();
     let plain = tcp(host, s.port).await?;
@@ -826,36 +839,22 @@ async fn pinned_login(s: &ServerConf, password: &str) -> Result<lettre::transpor
     };
     let stream = tls(host, s.pinned_cert.as_deref(), plain).await?;
     let mut c = AsyncSmtpConnection::connect_with_transport(Box::new(SmtpTls(stream, if s.security == Security::Starttls { b"220 siap\r\n" } else { b"" })), &ClientId::Domain("lettra".into())).await.map_err(smtp_fail)?;
-    c.auth(&[Mechanism::Plain, Mechanism::Login], &Credentials::new(s.username.clone(), password.to_string())).await.map_err(|e| SmtpFail { permanent: true, message: format!("Login SMTP ditolak: {e}") })?;
+    c.auth(&[Mechanism::Plain, Mechanism::Login], &Credentials::new(s.username.clone(), password.to_string())).await.map_err(login_fail)?;
     Ok(c)
 }
 
-/// Kirim satu email mentah lewat SMTP: lettre biasa, atau koneksi ber-pin.
-pub async fn smtp_send_raw(s: &ServerConf, password: &str, envelope: &lettre::address::Envelope, raw: &[u8]) -> Result<(), SmtpFail> {
-    use lettre::AsyncTransport;
-    if s.pinned_cert.is_some() {
-        let mut c = pinned_smtp(s, password).await?;
-        c.send(envelope, raw).await.map_err(smtp_fail)?;
-        let _ = c.quit().await;
-        return Ok(());
-    }
-    smtp_transport(s, password)?.send_raw(envelope, raw).await.map(|_| ()).map_err(smtp_fail)
+/// Serahkan satu email mentah lewat koneksi yang sudah login. Batasnya longgar: server boleh 10 menit memeriksa isi email.
+pub async fn smtp_send(c: &mut AsyncSmtpConnection, envelope: &lettre::address::Envelope, raw: &[u8]) -> Result<(), SmtpFail> {
+    let limit = Duration::from_secs(600 + raw.len() as u64 / 20_000);
+    tokio::time::timeout(limit, c.send(envelope, raw)).await.map_err(|_| "Server SMTP tidak menjawab".to_string())?.map_err(smtp_fail)?;
+    let _ = tokio::time::timeout(Duration::from_secs(3), c.quit()).await;
+    Ok(())
 }
 
 pub async fn test_smtp(s: &ServerConf, password: &str) -> Result<(), String> {
-    if s.pinned_cert.is_some() {
-        let mut c = pinned_smtp(s, password).await.map_err(|e| e.message)?;
-        let _ = c.quit().await;
-        return Ok(());
-    }
-    let t = smtp_transport(s, password)?;
-    match t.test_connection().await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err("Server SMTP tidak menjawab".into()),
-        Err(e) if is_cert_error(&e.to_string()) => Err(CERT_ERROR.into()),
-        Err(e) if e.is_permanent() => Err(format!("Login SMTP ditolak: {e}")),
-        Err(e) => Err(format!("SMTP gagal: {e}")),
-    }
+    let mut c = smtp_open(s, password).await.map_err(|e| if e.permanent || e.message == CERT_ERROR || s.pinned_cert.is_some() { e.message } else { format!("SMTP gagal: {}", e.message) })?;
+    let _ = tokio::time::timeout(Duration::from_secs(3), c.quit()).await;
+    Ok(())
 }
 
 /// Tes server penerimaan dan pengiriman bersamaan. Password SMTP sama dengan penerimaan.

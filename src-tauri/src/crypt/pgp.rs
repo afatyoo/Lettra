@@ -7,7 +7,7 @@ use ::pgp::composed::{
 };
 use ::pgp::crypto::{ecc_curve::ECCCurve, hash::HashAlgorithm, public_key::PublicKeyAlgorithm, sym::SymmetricKeyAlgorithm};
 use ::pgp::packet::{PublicKey, PublicSubkey, Signature, SignatureType};
-use ::pgp::types::{CompressionAlgorithm, KeyDetails, Password, SigningKey, Tag};
+use ::pgp::types::{CompressionAlgorithm, KeyDetails, KeyVersion, Password, SigningKey, Tag};
 use chrono::{DateTime, Utc};
 use std::io::Read;
 
@@ -101,6 +101,10 @@ pub fn check(k: &SignedPublicKey, now: DateTime<Utc>) -> Checked {
             best = rank;
             flags = Some(sig);
         }
+    }
+    // Kunci v6 menaruh kegunaan dan masa berlakunya di tanda tangan langsung (RFC 9580 bagian 5.2.3.10).
+    if p.version() == KeyVersion::V6 {
+        flags = newest(&k.details.direct_signatures, |s| s.typ() == Some(SignatureType::Key) && s.verify_key(p).is_ok()).or(flags);
     }
     // Tanpa satu pun tanda tangan diri yang sah, kunci ini tidak bisa dipakai apa pun.
     let Some(flags) = flags else {
@@ -407,6 +411,8 @@ pub fn verify(data: &[u8], signature: &[u8], known: &[SignedPublicKey]) -> Verdi
 
 pub struct Plain {
     pub data: Vec<u8>,
+    /// `false`: pesannya hanya dibungkus atau ditandatangani, siapa pun bisa membacanya.
+    pub encrypted: bool,
     pub verdict: Verdict,
 }
 
@@ -415,7 +421,8 @@ pub fn decrypt(data: &[u8], mine: &[SignedSecretKey], known: &[SignedPublicKey])
     let bad = |_| -> String { "Pesan OpenPGP rusak atau tidak dikenal".into() };
     let armored = data.windows(27).take(4096).any(|w| w == b"-----BEGIN PGP MESSAGE-----");
     let msg = if armored { Message::from_armor(data).map(|x| x.0).map_err(bad)? } else { Message::from_bytes(data).map_err(bad)? };
-    let mut msg = if msg.is_encrypted() {
+    let encrypted = msg.is_encrypted();
+    let mut msg = if encrypted {
         let pw = Password::empty();
         msg.decrypt_with_keys(vec![&pw], mine.iter().collect()).map_err(|e| match e {
             ::pgp::errors::Error::MissingKey { .. } => "Email ini dienkripsi untuk kunci yang tidak ada di Lettra".to_string(),
@@ -449,7 +456,7 @@ pub fn decrypt(data: &[u8], mine: &[SignedSecretKey], known: &[SignedPublicKey])
         }
         _ => Verdict::None,
     };
-    Ok(Plain { data: out, verdict })
+    Ok(Plain { data: out, encrypted, verdict })
 }
 
 #[cfg(test)]
@@ -545,6 +552,18 @@ mod tests {
         let text = armor_secret(&lock(sari, "sandi uji").unwrap()).unwrap();
         let back = unlock(secret_from(&text).unwrap(), "sandi uji").unwrap();
         assert_eq!(decrypt(one.as_bytes(), &[back], &[]).unwrap().data, b"rahasia");
+    }
+
+    /// Kunci v6 (RFC 9580) menaruh kegunaan dan masa berlakunya di tanda tangan langsung, bukan di User ID.
+    #[test]
+    fn kunci_v6_mengikuti_tanda_tangan_langsungnya() {
+        let params = SecretKeyParamsBuilder::default().version(KeyVersion::V6).key_type(KeyType::Ed25519).can_certify(true).can_sign(true).primary_user_id("Sari <sari@contoh.test>".into()).build().unwrap();
+        let k = params.generate(&mut rand10::rng()).unwrap();
+        let p = k.to_public_key();
+        let c = check(&p, Utc::now());
+        assert!(c.can_sign(Utc::now()));
+        let s = sign(&k, b"halo").unwrap();
+        assert_eq!(verify(b"halo", s.as_bytes(), &[p.clone()]), Verdict::Good(fingerprint(&p)));
     }
 
     #[test]

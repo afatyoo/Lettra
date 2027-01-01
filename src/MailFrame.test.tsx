@@ -33,13 +33,13 @@ describe("MailFrame", () => {
     const open = vi.fn();
     const { container } = render(<MailFrame html="<a href='https://a.test'>a</a>" allowRemote={false} onOpenLink={open} />);
     const frame = container.querySelector("iframe")!;
-    const msg = { lettra: "link", href: "https://a.test/" };
+    const msg = { lettra: "link", href: "https://a.test/", text: "a" };
 
     window.dispatchEvent(new MessageEvent("message", { data: msg, source: window }));
     expect(open).not.toHaveBeenCalled();
 
     window.dispatchEvent(new MessageEvent("message", { data: msg, source: frame.contentWindow }));
-    expect(open).toHaveBeenCalledWith("https://a.test/", "");
+    expect(open).toHaveBeenCalledWith("https://a.test/", "a");
 
     window.dispatchEvent(new MessageEvent("message", { data: { lettra: "link", href: "javascript:alert(1)" }, source: frame.contentWindow }));
     expect(open).toHaveBeenCalledTimes(1);

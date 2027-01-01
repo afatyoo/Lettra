@@ -1659,7 +1659,7 @@ async fn pim_live_undangan_dijawab_lewat_email() {
 async fn guest_sends(g: &Active, subject: &str, receipt: bool) {
     g.db.lock().unwrap().set_meta("setting.displayName", "Tamu Uji").unwrap();
     let o = crate::ops::Outgoing { to: var("LETTRA_LIVE_USER"), subject: subject.into(), html: "<p>Isi</p>".into(), text: "Isi".into(), request_receipt: receipt, message_id: format!("{}@lettra.test", crate::auth::pkce::random_token()), ..Default::default() };
-    crate::smtp::deliver(&g.db, g.mail().unwrap(), &g.password().unwrap(), &g.account.email, &o, &[]).await.unwrap();
+    crate::smtp::deliver(&g.db, g.mail().unwrap(), &g.password().unwrap(), &g.account.email, None, &o, &[]).await.unwrap();
 }
 
 /// Satu putaran seperti `commands::refresh`: antrean, sinkron, lalu aturan lokal.
@@ -2567,4 +2567,38 @@ async fn pim_live_pindah_lalu_aksi_lain_ews() {
     a.db.lock().unwrap().push_op("destroy", &serde_json::json!({ "id": found[0].id })).unwrap();
     pull(&a).await;
     assert!(places(&raw, &["INBOX", &trash.name], &tag).await.is_empty());
+}
+
+/// Tanda milik Lettra diterima server Exchange, dan itemnya ditemukan lagi bila jawaban pembuatannya hilang.
+#[tokio::test]
+#[ignore = "butuh server uji lokal"]
+async fn pim_live_item_baru_tidak_ganda_ews() {
+    let d = tempfile::tempdir().unwrap();
+    let a = ews(d.path());
+    let e = a.ews().unwrap();
+    let tag = format!("ganda{}", chrono::Utc::now().timestamp_millis());
+    let event = serde_json::json!({ "calendarId": "calendar", "title": tag, "description": "", "location": "", "start": "2027-03-01T09:00:00", "timeZone": "Asia/Jakarta", "duration": "PT1H", "allDay": false, "repeat": "none", "repeatCount": null });
+    let contact = serde_json::json!({ "name": tag, "emails": (1..5).map(|i| serde_json::json!({ "value": format!("{tag}.{i}@lettra.test") })).collect::<Vec<_>>(), "phones": [], "organization": "" });
+    for (kind, mut payload, folder, item) in [("event_save", event, "calendar", "CalendarItem"), ("contact_save", contact, "contacts", "Contact")] {
+        payload["tempId"] = format!("local-{kind}-{tag}").into();
+        let id = a.db.lock().unwrap().push_op(kind, &payload).unwrap();
+        let op = a.db.lock().unwrap().ops().unwrap().into_iter().find(|o| o.id == id).unwrap();
+        crate::ews_pim::execute(&e, &a.db, &op).await.unwrap();
+        // Seolah-olah jawabannya tidak pernah sampai.
+        a.db.lock().unwrap().set_meta(&format!("ews.making.{}", op.payload["tempId"].as_str().unwrap()), &op.payload.to_string()).unwrap();
+        crate::ews_pim::execute(&e, &a.db, &op).await.unwrap();
+        a.db.lock().unwrap().delete_op(id).unwrap();
+        let body = format!(r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>AllProperties</t:BaseShape></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="500" Offset="0" BasePoint="Beginning"/><m:ParentFolderIds><t:DistinguishedFolderId Id="{folder}"/></m:ParentFolderIds></m:FindItem>"#);
+        let root = e.tree(&body).await.unwrap();
+        let mut all = Vec::new();
+        root.find_all(item, &mut all);
+        let mine: Vec<_> = all.into_iter().filter(|n| [n.text_of("Subject"), n.text_of("DisplayName")].iter().any(|t| *t == tag)).collect();
+        println!("{kind}: {} item", mine.len());
+        for n in &mine {
+            let id = n.find("ItemId").and_then(|i| i.attr("Id")).unwrap();
+            let del = format!(r#"<m:DeleteItem DeleteType="HardDelete" SendMeetingCancellations="SendToNone"><m:ItemIds><t:ItemId Id="{}"/></m:ItemIds></m:DeleteItem>"#, crate::ews::esc(id));
+            e.tree(&del).await.unwrap();
+        }
+        assert_eq!(mine.len(), 1, "{kind}");
+    }
 }

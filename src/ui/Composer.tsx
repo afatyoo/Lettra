@@ -46,6 +46,8 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
   const [size, setSize] = useState(() => (draft.files ?? []).reduce((n, f) => n + Math.floor((f.data.length * 3) / 4), 0));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  /** Berkas yang masih dibaca: dikirim sekarang berarti berangkat tanpa lampirannya. */
+  const [reading, setReading] = useState(0);
   const [min, setMin] = useState(false);
   const [big, setBig] = useState(false);
   const [link, setLink] = useState<string | null>(null);
@@ -161,7 +163,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
   useEffect(() => {
     backend.identities().then((list) => {
       setIdentities(list);
-      if (list.length > 0) setFromId((old) => old || list[0].id);
+      if (list.length > 0) setFromId((old) => (list.some((i) => i.id === old) ? old : list[0].id));
       // Identitas pengirim punya pilihan tanda tangan sendiri: pakai itu, bukan pilihan umum.
       const first = list.find((i) => i.id === draft.identityId) ?? list[0];
       if (first && library.byIdentity?.[first.id] && !draft.saved && !typed.current) gantiBlok(signatureBlock(signatureFor(library, kind, first.id)));
@@ -229,11 +231,14 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
     const extra = list.reduce((n, f) => n + f.size, 0);
     if (size + extra > MAX_ATTACH) { setError(t("Total lampiran maksimal 20 MB.")); return; }
     const added: Upload[] = [];
+    setReading((n) => n + 1);
     try {
       for (const f of list) added.push({ name: f.name, mime: f.type || "application/octet-stream", data: await readBase64(f) });
     } catch {
       setError(t("Berkas tidak bisa dibaca. Folder tidak bisa dilampirkan, jadikan zip dulu."));
       return;
+    } finally {
+      setReading((n) => n - 1);
     }
     setError("");
     setSize((n) => n + extra);
@@ -241,7 +246,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
   }
 
   async function send() {
-    if (busy) return;
+    if (busy || reading) return;
     const wrong = wrongAddresses(to, cc, bcc, replyTo);
     if (wrong.length) { setError(t("Alamat ini belum benar: {names}", { names: wrong.join(", ") })); return; }
     // Penjelasannya sudah tampil di atas tombol, jadi cukup ditegaskan.
@@ -342,13 +347,14 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
             if (!berkas) return;
             if (berkas.size > MAX_IMAGE) { setError(t("Gambar paling besar 2 MB.")); return; }
             if (size + berkas.size > MAX_ATTACH) { setError(t("Total lampiran maksimal 20 MB.")); return; }
+            setReading((n) => n + 1);
             void readBase64(berkas).then((data) => {
               const cid = `img-${Date.now()}`;
               document.execCommand("insertHTML", false, `<img data-cid="${cid}" src="data:${berkas.type};base64,${data}">`);
               touched();
               setImages((old) => [...old, { name: `gambar-${old.length + 1}.png`, mime: berkas.type, data, cid }]);
               setSize((n) => n + berkas.size);
-            });
+            }).finally(() => setReading((n) => n - 1));
             return;
           }
           e.preventDefault();
@@ -453,7 +459,7 @@ export function Composer({ draft, backend, addresses, onClose, onHeld, onSchedul
       {stored === "memory" && <p className="error composer-error" role="alert">{t("Penyimpanan penuh, jadi draft ini belum tersimpan di komputer. Kirim emailnya atau buang draft lain sebelum menutup Lettra.")}</p>}
       {error && <p className="error composer-error" role="alert">{error}</p>}
       <div className="composer-foot">
-        <button className="send" onClick={send} disabled={busy} title={modKey("Enter")}>{sendAt ? t("Jadwalkan") : t("Kirim")}{" "}<IconSend size={15} /></button>
+        <button className="send" onClick={send} disabled={busy || reading > 0} title={modKey("Enter")}>{sendAt ? t("Jadwalkan") : t("Kirim")}{" "}<IconSend size={15} /></button>
         <button className="icon-btn" aria-label={t("Tebal")} onMouseDown={(e) => e.preventDefault()} onClick={() => format("bold")}><IconBold size={17} /></button>
         <button className="icon-btn" aria-label={t("Miring")} onMouseDown={(e) => e.preventDefault()} onClick={() => format("italic")}><IconItalic size={17} /></button>
         <button className="icon-btn" aria-label={t("Daftar")} onMouseDown={(e) => e.preventDefault()} onClick={() => format("insertUnorderedList")}><IconList size={17} /></button>

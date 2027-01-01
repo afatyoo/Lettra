@@ -137,7 +137,9 @@ pub async fn append(s: &mut ImapSession, folder: &str, flags: &str, raw: &[u8]) 
 }
 
 pub fn send_error(e: crate::mailconf::SmtpFail) -> Error {
-    if e.permanent {
+    if e.permanent && e.message.starts_with("Login SMTP ditolak") {
+        Error::Rejected(e.message)
+    } else if e.permanent {
         Error::Rejected(format!("Server SMTP menolak: {}", e.message))
     } else {
         Error::Offline(format!("SMTP: {}", e.message))
@@ -161,14 +163,26 @@ fn own_copy(raw: Vec<u8>, bcc: &str) -> Result<Vec<u8>, Error> {
 }
 
 /// Susun lalu kirim lewat SMTP. Mengembalikan email yang terkirim (untuk disalin ke Terkirim).
-pub async fn deliver(store: &Db, conf: &MailConf, password: &str, email: &str, o: &Outgoing, files: &[(String, String, Vec<u8>, Option<String>)]) -> Result<Vec<u8>, Error> {
+/// `None`: email dari antrean (`op`) sudah dibuang pengguna.
+pub async fn deliver(store: &Db, conf: &MailConf, password: &str, email: &str, op: Option<&Op>, o: &Outgoing, files: &[(String, String, Vec<u8>, Option<String>)]) -> Result<Option<Vec<u8>>, Error> {
     let mut message = build(sender(store, email)?, o, files)?;
     if let Some(refs) = thread_root(&db(store), o) {
         message.headers_mut().insert_raw(raw_header("References", refs));
     }
     let raw = crate::crypt::seal::apply_global(message.formatted(), o, email)?;
-    crate::mailconf::smtp_send_raw(&conf.smtp, password, message.envelope(), &raw).await.map_err(send_error)?;
-    own_copy(raw, &o.bcc)
+    let copy = own_copy(raw.clone(), &o.bcc)?;
+    // Server yang tidak terjangkau dikenali sebelum email dicatat sedang dikirim, jadi tetap dicoba lagi sendiri.
+    let mut c = crate::mailconf::smtp_open(&conf.smtp, password).await.map_err(send_error)?;
+    if let Some(op) = op {
+        if !crate::outbox::begin(store, op)? {
+            return Ok(None);
+        }
+    }
+    let result = crate::mailconf::smtp_send(&mut c, message.envelope(), &raw).await.map_err(send_error);
+    if let Some(op) = op {
+        crate::outbox::end(store, op, &result)?;
+    }
+    result.map(|()| Some(copy))
 }
 
 /// Lampiran yang ikut di antrean (base64). Akun POP3 tidak bisa mengambil lampiran dari server.
@@ -186,20 +200,6 @@ pub fn local_files(o: &Outgoing) -> Result<Vec<(String, String, Vec<u8>, Option<
         .collect()
 }
 
-/// `deliver` untuk email dari antrean. `None`: emailnya sudah dibuang pengguna.
-pub async fn deliver_queued(store: &Db, conf: &MailConf, password: &str, email: &str, op: &Op, o: &Outgoing, files: &[(String, String, Vec<u8>, Option<String>)]) -> Result<Option<Vec<u8>>, Error> {
-    if crate::outbox::is_scheduled(op) {
-        // Server yang tidak terjangkau dikenali sebelum email dicatat sedang dikirim, jadi tetap dicoba lagi sendiri.
-        crate::mailconf::test_smtp(&conf.smtp, password).await.map_err(|m| if m.starts_with("Login SMTP ditolak") { Error::Rejected(m) } else { Error::Offline(m) })?;
-    }
-    if !crate::outbox::begin(store, op)? {
-        return Ok(None);
-    }
-    let result = deliver(store, conf, password, email, o, files).await;
-    crate::outbox::end(store, op, &result)?;
-    result.map(Some)
-}
-
 /// Kirim satu email dari antrean.
 pub async fn send_queued(s: &mut ImapSession, store: &Db, conf: &MailConf, password: &str, op: &Op) -> Result<(), Error> {
     let o: Outgoing = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
@@ -211,7 +211,7 @@ pub async fn send_queued(s: &mut ImapSession, store: &Db, conf: &MailConf, passw
         }
     }
     let files = files(s, &o).await?;
-    let Some(raw) = deliver_queued(store, conf, password, &email, op, &o, &files).await? else { return Ok(()) };
+    let Some(raw) = deliver(store, conf, password, &email, Some(op), &o, &files).await? else { return Ok(()) };
     // Gagal menyimpan salinan tidak membatalkan email yang sudah terkirim.
     let problem = match sent {
         Some(sent) => append(s, &sent, "(\\Seen)", &raw).await.err().map(|e| {
@@ -376,7 +376,7 @@ mod tests {
         db(&store).upsert_emails(std::slice::from_ref(&m)).unwrap();
         db(&store).set_body(&m.id, &crate::mime::body_from(parent, "x:").unwrap()).unwrap();
 
-        let copy = deliver(&store, &conf, "p", "budi@contoh.test", &keluar(), &[]).await.unwrap();
+        let copy = deliver(&store, &conf, "p", "budi@contoh.test", None, &keluar(), &[]).await.unwrap().unwrap();
         let (rcpt, wire) = server.await.unwrap();
         assert_eq!(rcpt.iter().filter(|r| r.contains("rahasia@contoh.test")).count(), 1);
         assert!(wire.contains("Subject:") && !wire.contains("rahasia@contoh.test") && !wire.to_lowercase().contains("bcc:"), "BCC bocor: {wire}");
@@ -385,6 +385,132 @@ mod tests {
         assert!(wire.contains("References: <akar@contoh.test> <m1@contoh.test>"), "{wire}");
         assert_eq!(wire.matches("References:").count(), 1);
         assert_eq!(crate::mime::email_from(copy.as_bytes(), "y", "Sent", "", 1, vec![]).thread_id, m.thread_id);
+    }
+
+    /// Server SMTP tiruan untuk banyak koneksi. `mode`: "putus" menutup koneksi tanpa menjawab isi email, "diam" tidak pernah menyapa.
+    async fn smtp_server(mode: &'static str) -> (MailConf, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let smtp = crate::mailconf::ServerConf { host: "127.0.0.1".into(), port: l.local_addr().unwrap().port(), security: crate::mailconf::Security::None, username: "u".into(), pinned_cert: None };
+        let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = got.clone();
+        tokio::spawn(async move {
+            while let Ok((c, _)) = l.accept().await {
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    let mut s = BufReader::new(c);
+                    if mode == "diam" {
+                        return tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+                    }
+                    let _ = s.write_all(b"220 siap\r\n").await;
+                    let (mut data, mut in_data, mut line) = (String::new(), false, String::new());
+                    while s.read_line(&mut line).await.unwrap_or(0) > 0 {
+                        let l = line.trim_end();
+                        let answer = if in_data && l == "." {
+                            seen.lock().unwrap().push(std::mem::take(&mut data));
+                            in_data = false;
+                            if mode == "putus" {
+                                return;
+                            }
+                            "250 diterima\r\n"
+                        } else if in_data {
+                            data.push_str(&line);
+                            ""
+                        } else if l.starts_with("EHLO") {
+                            "250-tiruan\r\n250 AUTH PLAIN\r\n"
+                        } else if l.starts_with("AUTH") {
+                            "235 masuk\r\n"
+                        } else if l == "DATA" {
+                            in_data = true;
+                            "354 lanjut\r\n"
+                        } else {
+                            "250 ya\r\n"
+                        };
+                        let _ = s.write_all(answer.as_bytes()).await;
+                        line.clear();
+                    }
+                });
+            }
+        });
+        (MailConf { protocol: crate::mailconf::Protocol::Pop3, incoming: smtp.clone(), smtp, pop_delete: false, ews_url: None }, got)
+    }
+
+    fn antre(store: &Db, to: &str) -> i64 {
+        crate::ops::queue_send(&db(store), "budi@contoh.test", Outgoing { to: to.into(), subject: "Uji".into(), html: "<p>Halo</p>".into(), text: "Halo".into(), ..Default::default() }).unwrap()
+    }
+
+    async fn putaran(store: &Db, conf: &MailConf) -> Option<Error> {
+        crate::outbox::run_due(store, |op| async move { crate::pop3::send_queued(store, conf, "p", "budi@contoh.test", &op).await }).await.1
+    }
+
+    #[tokio::test]
+    async fn jawaban_hilang_setelah_isi_dikirim_tidak_mengirim_dua_kali() {
+        let (conf, got) = smtp_server("putus").await;
+        let store: Db = std::sync::Mutex::new(Store::memory().unwrap());
+        let id = antre(&store, "sari@contoh.test");
+        for _ in 0..3 {
+            putaran(&store, &conf).await;
+        }
+        assert_eq!(got.lock().unwrap().len(), 1, "email yang sama sampai lebih dari sekali");
+        let op = db(&store).ops().unwrap().into_iter().find(|o| o.id == id).unwrap();
+        assert!(op.error.unwrap().contains("terputus"), "pengguna yang memutuskan");
+    }
+
+    #[tokio::test]
+    async fn server_tidak_terjangkau_dicoba_lagi_sendiri() {
+        let (mut conf, got) = smtp_server("").await;
+        let store: Db = std::sync::Mutex::new(Store::memory().unwrap());
+        antre(&store, "sari@contoh.test");
+        let port = std::mem::replace(&mut conf.smtp.port, 1);
+        for _ in 0..3 {
+            assert!(matches!(putaran(&store, &conf).await, Some(Error::Offline(_))));
+        }
+        conf.smtp.port = port;
+        assert_eq!(putaran(&store, &conf).await, None);
+        assert_eq!(got.lock().unwrap().len(), 1);
+        assert!(db(&store).ops().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn alamat_yang_tidak_didukung_server_tidak_menahan_email_lain() {
+        let (conf, got) = smtp_server("").await;
+        let store: Db = std::sync::Mutex::new(Store::memory().unwrap());
+        antre(&store, "jürgen@contoh.test");
+        antre(&store, "sari@contoh.test");
+        putaran(&store, &conf).await;
+        assert_eq!(got.lock().unwrap().len(), 1);
+        let left = db(&store).ops().unwrap();
+        assert!(left.len() == 1 && left[0].error.is_some(), "{left:?}");
+    }
+
+    #[tokio::test]
+    async fn server_yang_diam_tidak_menahan_antrean_selamanya() {
+        let (conf, _) = smtp_server("diam").await;
+        let store: Db = std::sync::Mutex::new(Store::memory().unwrap());
+        antre(&store, "sari@contoh.test");
+        let r = tokio::time::timeout(std::time::Duration::from_secs(20), putaran(&store, &conf)).await;
+        assert!(matches!(r, Ok(Some(Error::Offline(_)))), "{r:?}");
+    }
+
+    #[test]
+    fn lampiran_teks_sampai_tanpa_berubah() {
+        for data in [&b"a\nb\n"[..], b"a\r\nb", b"#!/bin/sh\necho halo\n", b"a\rb", b"satu \n"] {
+            let files = vec![("a.txt".to_string(), "text/plain".to_string(), data.to_vec(), None), ("b.txt".to_string(), "text/plain".to_string(), data.to_vec(), Some("x".to_string()))];
+            let raw = build("budi@contoh.test".parse().unwrap(), &keluar(), &files).unwrap().formatted();
+            let bare = raw.iter().enumerate().any(|(i, b)| *b == b'\n' && (i == 0 || raw[i - 1] != b'\r'));
+            assert!(!bare, "LF tanpa CR di email: {data:?}");
+            let m = mail_parser::MessageParser::default().parse(&raw).unwrap();
+            assert!(m.attachments().filter(|a| a.contents() == data).count() >= 1, "{data:?}");
+        }
+    }
+
+    #[test]
+    fn nama_dan_id_berisi_baris_baru_tidak_menambah_header() {
+        let evil = "x\r\nBcc: jahat@contoh.test\r\nX-Sisip: 1";
+        let o = Outgoing { in_reply_to: Some(evil.into()), subject: evil.into(), ..keluar() };
+        let files = vec![(evil.to_string(), "text/plain".to_string(), b"a".to_vec(), None), ("b".to_string(), "image/png".to_string(), b"a".to_vec(), Some(evil.to_string()))];
+        let raw = String::from_utf8(build("budi@contoh.test".parse().unwrap(), &o, &files).unwrap().formatted()).unwrap();
+        assert!(!raw.contains("\nX-Sisip") && !raw.contains("\nBcc:"), "{raw}");
     }
 
     #[test]

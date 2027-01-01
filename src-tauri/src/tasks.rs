@@ -7,7 +7,7 @@ use crate::recurrence::{collect_rule, format_local, local_to_utc, parse_local, w
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, SecondsFormat, Utc, Weekday};
 use chrono_tz::Tz;
-use mail_parser::{HeaderForm, MessageParser, MimeHeaders};
+use mail_parser::{HeaderForm, MimeHeaders};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -544,7 +544,7 @@ fn header(msg: &mail_parser::Message<'_>, name: &'static str) -> Option<String> 
 
 /// None bila email ini bukan tugas Lettra atau VTODO-nya rusak.
 pub fn parse_message(raw: &[u8], id: &str) -> Option<Task> {
-    let msg = MessageParser::default().parse(raw)?;
+    let msg = crate::mime::parse(raw)?;
     if !header(&msg, "X-Lettra-Type")?.eq_ignore_ascii_case("task") {
         return None;
     }
@@ -975,6 +975,7 @@ fn next_task_in(done: &Task, new_uid: &str, now: DateTime<Utc>, local: Option<Tz
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mail_parser::MessageParser;
 
     const FROM: &str = "tyo@example.com";
 

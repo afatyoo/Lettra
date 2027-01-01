@@ -747,8 +747,11 @@ export function Mailbox({ backend: chosen, initialNotice = "", onAccount }: { ba
       const me = (account ?? backend.account).toLowerCase();
       // Dibalas dari alamat yang menerimanya; tanda tangannya dipasang jendela tulis.
       const got = splitAddresses(`${m.to},${m.cc}`).map((x) => parseAddress(x).email.toLowerCase());
-      const as = (await mailer(account).identities().catch(() => [])).find((i) => got.includes(i.email.toLowerCase()));
-      const mine = m.fromEmail.toLowerCase() === me;
+      const ids = await mailer(account).identities().catch(() => []);
+      const from = m.fromEmail.toLowerCase();
+      const own = ids.find((i) => i.email.toLowerCase() === from);
+      const as = own ?? ids.find((i) => got.includes(i.email.toLowerCase()));
+      const mine = from === me || !!own;
       const to = mine ? m.to : m.replyTo || m.fromEmail;
       const emailOf = (x: string) => parseAddress(x).email.toLowerCase();
       const taken = new Set([me, ...(as ? [as.email.toLowerCase()] : []), ...splitAddresses(to).map(emailOf)]);

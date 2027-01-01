@@ -489,6 +489,47 @@ async fn exchange_suntingan_dan_hapusan_selama_acara_baru_dikirim_tidak_hilang()
     }
 }
 
+/// Exchange membuat itemnya, tetapi jawabannya tidak sampai. Percobaan berikutnya mengenalinya, termasuk bila sudah disunting.
+#[tokio::test]
+async fn exchange_item_baru_tidak_ganda_bila_jawaban_hilang() {
+    for (kind, edit) in [("event_save", false), ("event_save", true), ("contact_save", false)] {
+        let mark: Arc<Mutex<Option<String>>> = Default::default();
+        let m2 = mark.clone();
+        let (base, log) = http(move |_, body| {
+            let name = ["CreateItem", "UpdateItem", "FindItem", "GetItem"].into_iter().find(|n| body.contains(&format!("<m:{n}"))).unwrap_or("Lain");
+            let value = |x: &str| x.split("<t:Value>").nth(1).and_then(|x| x.split('<').next()).map(str::to_string);
+            if name == "CreateItem" {
+                *m2.lock().unwrap() = value(body);
+                return (503, String::new());
+            }
+            let found = m2.lock().unwrap().clone().unwrap_or_default();
+            let tag = if kind == "event_save" { "CalendarItem" } else { "Contact" };
+            (200, format!(r#"<s:Envelope xmlns:s="s" xmlns:m="m" xmlns:t="t"><s:Body><m:{name}Response><m:ResponseMessages><m:{name}ResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:{tag}><t:ItemId Id="X1"/><t:ExtendedProperty><t:Value>{found}</t:Value></t:ExtendedProperty></t:{tag}></m:Items></m:{name}ResponseMessage></m:ResponseMessages></m:{name}Response></s:Body></s:Envelope>"#))
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let conf = mail_conf(&base, true);
+        let a = for_test(dir.path(), Account { email: "ews@uji.test".into(), server: base.parse().unwrap(), mail: Some(conf.clone()) }, "x");
+        let ews = crate::ews::Ews::new(&conf, "x").unwrap();
+        let input = if kind == "event_save" { new_event() } else { json!({ "name": "Sari", "emails": [{ "value": "sari@uji.test" }], "phones": [], "organization": "" }) };
+        let id = queue_save(&a, kind, input).unwrap();
+        assert!(matches!(crate::ews::flush(&ews, &a.db).await, Err(crate::jmap::Error::Offline(_))));
+        if edit {
+            let mut v = new_event();
+            v["id"] = json!(id);
+            v["title"] = json!("Diganti");
+            queue_save(&a, kind, v).unwrap();
+        }
+        for _ in 0..2 {
+            assert_eq!(crate::ews::flush(&ews, &a.db).await.unwrap(), Vec::<String>::new());
+        }
+        let log = log.lock().unwrap();
+        assert_eq!(log.iter().filter(|l| l.contains("<m:CreateItem")).count(), 1, "{kind} dibuat dua kali");
+        assert_eq!(log.iter().any(|l| l.contains("<m:UpdateItem") && l.contains("Diganti")), edit);
+        assert!(a.db.lock().unwrap().ops().unwrap().is_empty());
+    }
+}
+
 #[tokio::test]
 async fn gabung_kontak_carddav_membawa_isi_yang_tidak_ditampilkan() {
     let store: Arc<Mutex<std::collections::HashMap<String, String>>> = Default::default();

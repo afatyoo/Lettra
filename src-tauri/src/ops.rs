@@ -348,6 +348,15 @@ async fn import_protected(s: &Session, drafts: &str, identity: &Value, o: &Outgo
     r["created"]["m"]["id"].as_str().map(str::to_string).ok_or_else(|| Error::Rejected("Email gagal dibuat".into()))
 }
 
+/// Identitas yang dipilih pengguna. Yang sudah dihapus dari server tidak diganti diam-diam dengan alamat lain.
+fn pick_identity<'a>(list: &'a [Value], wanted: &str) -> Result<&'a Value, Error> {
+    let first = list.first().ok_or_else(|| Error::Rejected("Akun tidak punya identitas pengirim".into()))?;
+    if wanted.is_empty() {
+        return Ok(first);
+    }
+    list.iter().find(|i| i["id"].as_str() == Some(wanted)).ok_or_else(|| Error::Rejected("Alamat pengirim yang dipilih sudah tidak ada di akun ini. Pilih Ubah, lalu kirim dari alamat lain.".into()))
+}
+
 async fn send(s: &Session, store: &Db, o: &Outgoing) -> Result<(), Error> {
     let (drafts, sent) = {
         let st = db(store);
@@ -359,13 +368,7 @@ async fn send(s: &Session, store: &Db, o: &Outgoing) -> Result<(), Error> {
 
     let identities = s.call("Identity/get", json!({})).await?;
     let list = identities["list"].as_array().cloned().unwrap_or_default();
-    let wanted = o.identity_id.as_deref().unwrap_or_default();
-    let identity = list
-        .iter()
-        .find(|i| !wanted.is_empty() && i["id"].as_str() == Some(wanted))
-        .or_else(|| list.first())
-        .ok_or_else(|| Error::Rejected("Akun tidak punya identitas pengirim".into()))?
-        .clone();
+    let identity = pick_identity(&list, o.identity_id.as_deref().unwrap_or_default())?.clone();
     let identity_id = identity["id"].as_str().unwrap_or_default().to_string();
     let identity_email = identity["email"].as_str().unwrap_or_default().to_string();
 
@@ -861,6 +864,15 @@ mod tests {
 
     fn op(id: i64, kind: &str, payload: Value) -> Op {
         Op { id, kind: kind.into(), payload, error: None }
+    }
+
+    #[test]
+    fn identitas_yang_sudah_dihapus_tidak_diganti_diam_diam() {
+        let list = [json!({ "id": "a", "email": "utama@x.test" }), json!({ "id": "b", "email": "tim@x.test" })];
+        assert_eq!(super::pick_identity(&list, "b").unwrap()["email"], "tim@x.test");
+        assert_eq!(super::pick_identity(&list, "").unwrap()["email"], "utama@x.test");
+        assert!(matches!(super::pick_identity(&list, "hilang"), Err(crate::jmap::Error::Rejected(_))));
+        assert!(super::pick_identity(&[], "").is_err());
     }
 
     #[test]

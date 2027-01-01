@@ -4,6 +4,33 @@ use crate::store::{Attachment, Body, Email};
 use std::borrow::Cow;
 use mail_parser::{Address, Encoding, HeaderValue, Message, MessageParser, MessagePart, MimeHeaders, PartType};
 
+/// Email yang sudah diurai. `Message` dibuang secara rekursif, jadi email di dalam email yang bertumpuk ribuan
+/// lapis menghabiskan stack dan menjatuhkan aplikasi. Di sini isinya dibongkar satu per satu.
+pub struct Parsed<'x>(Message<'x>);
+
+impl<'x> std::ops::Deref for Parsed<'x> {
+    type Target = Message<'x>;
+    fn deref(&self) -> &Message<'x> {
+        &self.0
+    }
+}
+
+impl Drop for Parsed<'_> {
+    fn drop(&mut self) {
+        let mut todo = std::mem::take(&mut self.0.parts);
+        while let Some(p) = todo.pop() {
+            if let PartType::Message(mut m) = p.body {
+                todo.append(&mut m.parts);
+            }
+        }
+    }
+}
+
+/// Urai email utuh dari luar. Pakai ini, bukan `MessageParser::parse` langsung.
+pub fn parse(raw: &[u8]) -> Option<Parsed<'_>> {
+    MessageParser::default().parse(raw).map(Parsed)
+}
+
 fn addr_list(a: Option<&Address>) -> Vec<(String, String)> {
     let Some(a) = a else { return Vec::new() };
     a.iter()
@@ -93,7 +120,7 @@ pub fn head_has_attachment(head: &[u8]) -> bool {
 
 /// Lampiran sungguhan di email utuh, tanpa menghitung bagian tanda tangannya.
 pub fn raw_has_attachment(raw: &[u8]) -> bool {
-    MessageParser::default().parse(raw).is_none_or(|m| has_attachment(&m))
+    parse(raw).is_none_or(|m| has_attachment(&m))
 }
 
 fn has_attachment(msg: &Message) -> bool {
@@ -110,8 +137,7 @@ fn has_attachment(msg: &Message) -> bool {
 
 /// Email untuk daftar, dari header saja atau email lengkap. `received_at` dalam RFC 3339 UTC.
 pub fn email_from(raw: &[u8], id: &str, mailbox: &str, received_at: &str, size: u64, keywords: Vec<String>) -> Email {
-    let parser = MessageParser::default();
-    let msg = parser.parse(raw).or_else(|| parser.parse_headers(raw));
+    let msg = parse(raw).or_else(|| MessageParser::default().parse_headers(raw).map(Parsed));
     let Some(msg) = msg else {
         return Email { id: id.into(), thread_id: format!("t:{id}"), mailbox_ids: vec![mailbox.into()], received_at: received_at.into(), size, unread: !keywords.iter().any(|k| k == "$seen"), keywords, ..Default::default() };
     };
@@ -159,7 +185,7 @@ pub fn decode_part(encoding: &str, data: &[u8]) -> Vec<u8> {
     }
     let mut one = format!("Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: {}\r\n\r\n", encoding.trim()).into_bytes();
     one.extend_from_slice(data);
-    let Some(m) = MessageParser::default().parse(&one[..]) else { return data.to_vec() };
+    let Some(m) = parse(&one) else { return data.to_vec() };
     m.parts.first().map(|p| p.contents().to_vec()).unwrap_or_default()
 }
 
@@ -188,7 +214,7 @@ pub fn readable(data: &[u8]) -> String {
 
 /// Isi email lengkap. `blob_prefix` + nomor lampiran menjadi `blob_id`, dipakai untuk mengunduh lagi.
 pub fn body_from(raw: &[u8], blob_prefix: &str) -> Option<Body> {
-    let msg = MessageParser::default().parse(raw)?;
+    let msg = parse(raw)?;
     // Isi bisa terpotong beberapa bagian, misalnya teks, lampiran, lalu teks lagi (Apple Mail) atau kaki milis.
     let texts: Vec<String> = (0..msg.text_body.len()).filter_map(|i| msg.body_text(i)).filter(|t| !t.trim().is_empty()).map(|t| t.into_owned()).collect();
     let text = texts.join("\n");
@@ -250,7 +276,7 @@ pub fn body_from(raw: &[u8], blob_prefix: &str) -> Option<Body> {
 
 /// Isi satu lampiran (nomor urut dari `body_from`) beserta nama dan jenisnya.
 pub fn attachment(raw: &[u8], index: usize) -> Option<(String, String, Vec<u8>)> {
-    let msg = MessageParser::default().parse(raw)?;
+    let msg = parse(raw)?;
     let part = msg.attachments().nth(index)?;
     let mime = part.content_type().map(|c| match c.subtype() {
         Some(s) => format!("{}/{}", c.ctype(), s),
@@ -264,6 +290,23 @@ mod tests {
     use super::*;
 
     const RAW: &[u8] = b"From: \"Budi, S\" <budi@contoh.test>\r\nTo: Sari <sari@contoh.test>, ani@contoh.test\r\nSubject: =?UTF-8?B?UmFwYXQgw6c=?=\r\nMessage-ID: <m2@contoh.test>\r\nIn-Reply-To: <m1@contoh.test>\r\nReferences: <m0@contoh.test> <m1@contoh.test>\r\nDisposition-Notification-To: budi@contoh.test\r\nList-Unsubscribe: <https://contoh.test/u>, <mailto:u@contoh.test>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHalo   semua,\r\nrapat besok.\r\n--b\r\nContent-Type: application/pdf; name=\"a.pdf\"\r\nContent-Disposition: attachment; filename=\"a.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nSGFp\r\n--b--\r\n";
+
+    /// Email jahat tidak boleh menjatuhkan aplikasi: stack habis tidak bisa ditangkap.
+    #[test]
+    fn susunan_yang_sangat_dalam_tidak_menjatuhkan_aplikasi() {
+        let nested = "Content-Type: message/rfc822\r\n\r\n".repeat(20_000) + "Content-Type: text/plain\r\n\r\nhalo";
+        let multi: String = (0..2_000).map(|i| format!("Content-Type: multipart/mixed; boundary=b{i}\r\n\r\n--b{i}\r\n")).collect();
+        let html = format!("Content-Type: text/html\r\n\r\n{}halo", "<div>".repeat(2_000));
+        for raw in [nested, multi, html] {
+            // Sama dengan stack thread tokio.
+            std::thread::Builder::new().stack_size(2 << 20).spawn(move || {
+                let b = body_from(raw.as_bytes(), "x:").unwrap();
+                crate::sanitize::clean(&b.html, false);
+                email_from(raw.as_bytes(), "x", "INBOX", "", 1, vec![]);
+                attachment(raw.as_bytes(), 0);
+            }).unwrap().join().unwrap();
+        }
+    }
 
     #[test]
     fn email_dari_header_dan_isi() {

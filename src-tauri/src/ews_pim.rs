@@ -94,11 +94,13 @@ pub fn group_xml(input: &ContactInput) -> String {
 
 pub fn contact_xml(input: &ContactInput) -> String {
     let name = esc(input.name.trim());
-    let mut x = format!("<t:Contact><t:FileAs>{name}</t:FileAs><t:DisplayName>{name}</t:DisplayName>");
+    let mut x = format!("<t:FileAs>{name}</t:FileAs><t:DisplayName>{name}</t:DisplayName>");
     if !input.organization.trim().is_empty() {
         x.push_str(&format!("<t:CompanyName>{}</t:CompanyName>", esc(input.organization.trim())));
     }
-    let emails: Vec<&Labeled> = input.emails.iter().filter(|e| !e.value.trim().is_empty()).take(3).collect();
+    let mut emails: Vec<&Labeled> = input.emails.iter().filter(|e| !e.value.trim().is_empty()).collect();
+    // Exchange hanya punya tiga tempat email dan satu tempat per jenis nomor. Sisanya masuk catatan kontak, bukan hilang.
+    let mut rest: Vec<&str> = emails.split_off(emails.len().min(3)).iter().map(|e| e.value.trim()).collect();
     if !emails.is_empty() {
         x.push_str("<t:EmailAddresses>");
         for (i, e) in emails.iter().enumerate() {
@@ -112,13 +114,15 @@ pub fn contact_xml(input: &ContactInput) -> String {
         if let Some(k) = phone_key(p.label.as_deref(), &used) {
             used.push(k);
             phones.push_str(&format!(r#"<t:Entry Key="{k}">{}</t:Entry>"#, esc(p.value.trim())));
+        } else {
+            rest.push(p.value.trim());
         }
     }
     if !phones.is_empty() {
         x.push_str(&format!("<t:PhoneNumbers>{phones}</t:PhoneNumbers>"));
     }
-    x.push_str("</t:Contact>");
-    x
+    let notes = if rest.is_empty() { String::new() } else { format!(r#"<t:Body BodyType="Text">{}</t:Body>"#, esc(&rest.join("\n"))) };
+    format!("<t:Contact>{notes}{x}</t:Contact>")
 }
 
 async fn contacts(ews: &Ews) -> Result<(String, Vec<Contact>), Error> {
@@ -754,19 +758,71 @@ pub fn hide_series(st: &mut crate::store::Store, id: &str) -> Result<(), String>
     st.delete_events(&ids)
 }
 
+/// Tanda milik Lettra di item baru, untuk mengenalinya lagi bila jawaban pembuatannya hilang.
+const MARK: &str = r#"<t:ExtendedFieldURI DistinguishedPropertySetId="PublicStrings" PropertyName="LettraId" PropertyType="String"/>"#;
+
+/// Sisipkan tanda sebelum isian khusus jenis itemnya: urutan elemen di Exchange tetap.
+fn marked(item: String, mark: &str) -> String {
+    let Some(at) = ["<t:Start>", "<t:FileAs>", "<t:DisplayName>"].iter().find_map(|t| item.find(t)).filter(|_| !mark.is_empty()) else { return item };
+    format!("{}<t:ExtendedProperty>{MARK}<t:Value>{}</t:Value></t:ExtendedProperty>{}", &item[..at], esc(mark), &item[at..])
+}
+
+/// Id item dari percobaan sebelumnya (`op`), bila ternyata sampai.
+async fn find_made(ews: &Ews, store: &crate::sync::Db, op: &crate::store::Op, mark: &str) -> Result<Option<String>, Error> {
+    let folder = if op.kind == "event_save" { "calendar" } else { "contacts" };
+    let body = format!(
+        r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{MARK}</t:AdditionalProperties></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="10" Offset="0" BasePoint="Beginning"/><m:Restriction><t:IsEqualTo>{MARK}<t:FieldURIOrConstant><t:Constant Value="{}"/></t:FieldURIOrConstant></t:IsEqualTo></m:Restriction><m:ParentFolderIds><t:DistinguishedFolderId Id="{folder}"/></m:ParentFolderIds></m:FindItem>"#,
+        esc(mark)
+    );
+    let root = match ews.tree(&body).await {
+        Ok(root) => root,
+        // Server tanpa dukungan tanda sendiri, misalnya Stalwart.
+        Err(Error::Rejected(_)) => return find_alike(ews, store, op, mark).await,
+        Err(e) => return Err(e),
+    };
+    let mut items = Vec::new();
+    for kind in ["CalendarItem", "Contact", "DistributionList"] {
+        root.find_all(kind, &mut items);
+    }
+    // Server bisa mengabaikan pembatas pencarian, jadi tandanya diperiksa lagi.
+    Ok(items.into_iter().find(|n| n.find("Value").is_some_and(|v| v.text.trim() == mark)).and_then(made_id))
+}
+
+/// Item yang isinya sama persis dan belum pernah dilihat Lettra. Cache tidak disinkronkan selama ada perubahan yang
+/// menunggu, jadi item dari percobaan sebelumnya pasti belum ada di sana.
+async fn find_alike(ews: &Ews, store: &crate::sync::Db, op: &crate::store::Op, temp: &str) -> Result<Option<String>, Error> {
+    let bad = |e: serde_json::Error| Error::Rejected(e.to_string());
+    if op.kind == "event_save" {
+        let input: EventInput = serde_json::from_value(op.payload.clone()).map_err(bad)?;
+        let at = |start: &str, zone: Option<&str>| crate::recurrence::parse_local(start).map(|s| utc_of(s, zone));
+        let same = |e: &Event| e.title.trim() == input.title.trim() && e.all_day == input.all_day && at(&e.start, e.time_zone.as_deref()) == at(&input.start, input.time_zone.as_deref());
+        if db(store).events()?.iter().any(|e| e.id != temp && same(e)) {
+            return Ok(None);
+        }
+        return Ok(existing_events(ews).await?.into_iter().find(same).map(|e| e.id));
+    }
+    let input: ContactInput = serde_json::from_value(op.payload.clone()).map_err(bad)?;
+    let mails = |l: &[Labeled]| l.iter().map(|e| e.value.trim().to_lowercase()).filter(|e| !e.is_empty()).take(3).collect::<std::collections::BTreeSet<_>>();
+    let same = |c: &Contact| (c.kind == "group") == input.is_group() && c.name.trim() == input.name.trim() && mails(&c.emails) == mails(&input.emails);
+    if db(store).contacts(None)?.iter().any(|c| c.id != temp && same(c)) {
+        return Ok(None);
+    }
+    Ok(contacts(ews).await?.1.into_iter().find(same).map(|c| c.id))
+}
+
 /// Id yang diberikan Exchange untuk item yang baru dibuat.
 fn made_id(root: &Node) -> Option<String> {
     root.find("ItemId").and_then(|n| n.attr("Id")).map(str::to_string)
 }
 
 /// Some: id acara yang baru dibuat.
-async fn save_event(ews: &Ews, input: &EventInput) -> Result<Option<String>, Error> {
+async fn save_event(ews: &Ews, input: &EventInput, mark: &str) -> Result<Option<String>, Error> {
     let invites = send_mode(input);
     match input.id.as_deref().filter(|i| !i.is_empty() && !i.starts_with("local-")) {
         None => {
             let body = format!(
                 r#"<m:CreateItem SendMeetingInvitations="{invites}"><m:SavedItemFolderId><t:DistinguishedFolderId Id="calendar"/></m:SavedItemFolderId><m:Items>{}</m:Items></m:CreateItem>"#,
-                event_xml(input)?
+                marked(event_xml(input)?, mark)
             );
             let root = ews.tree(&body).await?;
             // Hapus kejadian yang dikecualikan; gagal di sini tidak menggagalkan simpan.
@@ -939,12 +995,12 @@ async fn update_contact(ews: &Ews, id: &str, before: Option<&Contact>, input: &C
 }
 
 /// Some: id kontak yang baru dibuat.
-async fn save_contact(ews: &Ews, input: &ContactInput, before: Option<&Contact>) -> Result<Option<String>, Error> {
+async fn save_contact(ews: &Ews, input: &ContactInput, before: Option<&Contact>, mark: &str) -> Result<Option<String>, Error> {
     let old = input.id.as_deref().filter(|i| !i.is_empty() && !i.starts_with("local-"));
     if let (Some(id), false) = (old, input.is_group()) {
         return update_contact(ews, id, before, input).await.map(|_| None);
     }
-    let item = if input.kind == "group" { group_xml(input) } else { contact_xml(input) };
+    let item = marked(if input.kind == "group" { group_xml(input) } else { contact_xml(input) }, mark);
     let body = format!(r#"<m:CreateItem><m:SavedItemFolderId><t:DistinguishedFolderId Id="contacts"/></m:SavedItemFolderId><m:Items>{item}</m:Items></m:CreateItem>"#);
     let made = made_id(&ews.tree(&body).await?);
     // Grup: buat yang baru dulu, baru hapus yang lama (tidak ada data hilang bila gagal di tengah).
@@ -954,14 +1010,40 @@ async fn save_contact(ews: &Ews, input: &ContactInput, before: Option<&Contact>)
     Ok(made)
 }
 
-/// Jalankan satu aksi kontak/acara dari antrean.
+/// Jalankan satu aksi kontak/acara dari antrean. Item baru yang jawaban pembuatannya hilang dicari dulu, supaya tidak
+/// dibuat dan diundang dua kali.
 pub async fn execute(ews: &Ews, store: &crate::sync::Db, op: &crate::store::Op) -> Result<(), Error> {
+    let db = || db(store);
+    let filled = |k: &str| op.payload[k].as_str().is_some_and(|v| !v.is_empty());
+    if !matches!(op.kind.as_str(), "contact_save" | "event_save") || filled("id") || !filled("tempId") {
+        return execute_marked(ews, store, op, "").await;
+    }
+    let mark = op.payload["tempId"].as_str().unwrap_or_default();
+    let key = format!("ews.making.{mark}");
+    let before = db().meta(&key)?.and_then(|v| serde_json::from_str(&v).ok());
+    if let Some(payload) = before {
+        let first = crate::store::Op { payload, ..op.clone() };
+        if let Some(id) = find_made(ews, store, &first, mark).await? {
+            // Yang disunting sejak percobaan itu menyusul sebagai perubahan.
+            crate::ops::after_create(store, &first, &id)?;
+            return Ok(db().remove_meta(&key)?);
+        }
+    }
+    db().set_meta(&key, &op.payload.to_string())?;
+    let result = execute_marked(ews, store, op, mark).await;
+    if !matches!(result, Err(Error::Offline(_))) {
+        db().remove_meta(&key)?;
+    }
+    result
+}
+
+async fn execute_marked(ews: &Ews, store: &crate::sync::Db, op: &crate::store::Op, mark: &str) -> Result<(), Error> {
     let id = op.payload["id"].as_str().unwrap_or_default();
     match op.kind.as_str() {
         "contact_save" => {
             let input: ContactInput = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
             let before = serde_json::from_value::<Contact>(op.payload["before"].clone()).ok();
-            match save_contact(ews, &input, before.as_ref()).await? {
+            match save_contact(ews, &input, before.as_ref(), mark).await? {
                 Some(id) => crate::ops::after_create(store, op, &id),
                 None => Ok(()),
             }
@@ -969,7 +1051,7 @@ pub async fn execute(ews: &Ews, store: &crate::sync::Db, op: &crate::store::Op) 
         "contact_delete" => delete(ews, id, None).await,
         "event_save" => {
             let input: EventInput = serde_json::from_value(op.payload.clone()).map_err(|e| Error::Rejected(e.to_string()))?;
-            match save_event(ews, &input).await? {
+            match save_event(ews, &input, mark).await? {
                 Some(id) => crate::ops::after_create(store, op, &id),
                 None => Ok(()),
             }

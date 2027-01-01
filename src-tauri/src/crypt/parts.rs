@@ -107,7 +107,7 @@ pub fn children<'a>(body: &'a [u8], boundary: &str) -> Vec<&'a [u8]> {
 
 /// Isi satu bagian setelah base64 atau quoted-printable dibuka.
 pub fn decoded(part: &[u8]) -> Vec<u8> {
-    MessageParser::default().parse(part).and_then(|m| m.parts.first().map(|p| p.contents().to_vec())).unwrap_or_default()
+    crate::mime::parse(part).and_then(|m| m.parts.first().map(|p| p.contents().to_vec())).unwrap_or_default()
 }
 
 /// Pembatas acak yang tidak mungkin muncul di isi.
