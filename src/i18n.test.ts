@@ -22,6 +22,14 @@ describe("t", () => {
     expect(locale()).toBe("en-GB");
   });
 
+  it("bahasa Inggris: satu benda memakai bentuk tunggal", () => {
+    setLang("en");
+    expect(t("{n} email ditandai dibaca.", { n: 1 })).toBe("1 email marked as read.");
+    expect(t("{n} email ditandai dibaca.", { n: 2 })).toBe("2 emails marked as read.");
+    expect(t("{v0} anggota", { v0: 1 })).toBe("1 member");
+    expect(t("Template {n}", { n: 1 })).toBe("Template 1");
+  });
+
   it("teks tanpa terjemahan tidak hilang", () => {
     setLang("en");
     expect(t("Teks yang belum ada di kamus")).toBe("Teks yang belum ada di kamus");
