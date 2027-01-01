@@ -358,7 +358,8 @@ fn judge_smime(o: &mut Opened, v: smime::Verdict, ctx: &Context) {
     if i.expired && p.signature == Signature::Unverified {
         p.problem = Some("Sertifikat pengirim sudah kedaluwarsa".into());
     }
-    if !saved {
+    // Alamat lain di sertifikat yang penerbitnya tidak dipercaya tidak dibuktikan oleh email ini.
+    if !saved && (i.emails.len() == 1 || p.signature == Signature::Valid) {
         o.offered = Some(Offered::Smime(chain));
     }
 }

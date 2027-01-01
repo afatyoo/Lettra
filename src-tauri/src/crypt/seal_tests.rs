@@ -168,6 +168,19 @@ fn kunci_yang_ditawarkan_hanya_dipercaya_untuk_alamat_pengirimnya() {
     assert!(!me.can_encrypt_to(Method::Pgp, BUDI).unwrap());
 }
 
+/// Sertifikat buatan sendiri yang juga mengaku punya alamat orang lain. Isinya tidak bisa dipangkas seperti kunci OpenPGP.
+#[test]
+fn sertifikat_tak_dipercaya_dengan_alamat_lain_tidak_ditawarkan() {
+    let (_x, evil) = ring();
+    evil.import(include_bytes!("testdata/dua-alamat.p12"), "uji").unwrap();
+    let o = mail(Method::Smime, true, false);
+    let sent = apply(&evil, raw(&o), &o, SARI).unwrap();
+    let (_y, me) = ring();
+    let p = open(&sent, SARI, &me).unwrap().protection;
+    assert_eq!(p.signature, Signature::Unverified);
+    assert!(p.offer.is_none(), "menyimpannya membuat email palsu dari {BUDI} tampak sah");
+}
+
 #[test]
 fn pesan_openpgp_tanpa_enkripsi_tidak_disebut_terenkripsi() {
     use ::pgp::composed::{ArmorOptions, MessageBuilder};
