@@ -116,6 +116,10 @@ Linux
 
 * Update the D-Bus library (`zbus`) to a version that fixes a known vulnerability (RUSTSEC-2026-0752): it could stop answering other programs.
 
+All systems
+
+* Update the library that cleans the HTML of emails (`ammonia`) for RUSTSEC-2026-0756. Lettra does not use the affected part.
+
 ## 0.1.3 (December 2026)
 
 ### New
